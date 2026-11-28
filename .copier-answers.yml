@@ -1,4 +1,4 @@
-_commit: 0356ad6
+_commit: ff8812f
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -11,6 +11,7 @@ node_version: '24'
 project_description: 音声認識でYouTube Liveにコメント投稿
 project_name: voice-live-comment
 project_version: 1.6.1
+repo_template_policy_ruleset_source: false
 use_chrome_extension: true
 use_dependabot_github_actions: true
 use_docker: false
