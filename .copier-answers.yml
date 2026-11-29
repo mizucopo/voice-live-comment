@@ -1,4 +1,4 @@
-_commit: a728f53
+_commit: 78416da
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -13,6 +13,7 @@ project_name: voice-live-comment
 project_version: 1.6.1
 repo_template_policy_ruleset_source: false
 use_chrome_extension: true
+use_dependabot_docker_compose: false
 use_dependabot_github_actions: true
 use_docker: false
 use_gh_actions_bandit: false
@@ -26,4 +27,8 @@ use_repo_template_policy: true
 use_rust: false
 use_tauri: false
 use_version_management: true
+vitest_coverage: true
+vitest_environment: jsdom
+vitest_setup_files:
+- ./tests/setup.ts
 repo_template_tauri_branding_assets_created: false

@@ -22,15 +22,15 @@
     "@rollup/plugin-commonjs": "^29.0.3",
     "@rollup/plugin-node-resolve": "^16.0.3",
     "@types/chrome": "^0.3.7",
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@types/node": "^24.13.3",
+    "@vitest/coverage-v8": "^5.1.0",
     "jsdom": "^31.0.1",
-    "oxlint": "^1.94.0",
+    "oxlint": "^1.91.0",
     "oxlint-tsgolint": "^7.0.2006",
-    "prettier": "^3.10.1",
+    "prettier": "^3.9.10",
     "rollup": "^4.68.7",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.0"
+    "vitest": "^5.1.0"
   },
   "dependencies": {
     "onnxruntime-web": "^1.31.1"
