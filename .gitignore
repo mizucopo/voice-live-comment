@@ -58,3 +58,6 @@ docs/superpowers/
 # ONNX Runtime / Silero VAD
 /lib/
 /models/
+
+# Repository-local workflow tools
+.tools/
