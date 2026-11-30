@@ -13,6 +13,7 @@
   ]);
   const rowSelector = "yt-live-chat-text-message-renderer";
   const maxMessages = 400;
+  const loginMessage = "投稿するには「Googleログイン」を押し、ログイン後に接続し直してください。";
 
   function matchesWatchUrl(url, videoId) {
     return (
@@ -277,9 +278,11 @@
       return { ...snapshot, message };
     }
 
-    if (state.wrongRoute || !matchesWatchUrl(new URL(window.location.href), videoId)) {
+    const watchUrl = new URL(window.location.href);
+    if (watchUrl.pathname === "/signin") return unavailable(loginMessage);
+    if (state.wrongRoute || !matchesWatchUrl(watchUrl, videoId)) {
       return unavailable(
-        "接続先の配信ページを確認できません。Chrome でログインを完了するか、アプリから接続し直してください。",
+        "接続先の配信ページを確認できません。配信 URL を確認し、接続し直してください。",
       );
     }
 
@@ -292,7 +295,9 @@
     const frame = watchPage?.querySelector("ytd-live-chat-frame iframe#chatframe");
     const chatDocument = frame?.contentDocument;
     if (!shown(frame) || !chatDocument) {
-      return unavailable("専用 Chrome の視聴ページでライブチャットを開いてください。");
+      return unavailable(
+        "ライブチャットを確認できません。配信 URL を確認し、ログインが必要な場合は「Googleログイン」を押してから接続し直してください。",
+      );
     }
 
     // YouTube usually uses an opaque continuation URL. The iframe must be inside the
@@ -319,7 +324,9 @@
           mode.switchToLive.click();
         }
       }
-      return unavailable("専用 Chrome のチャット表示を「チャット」に切り替えてください。");
+      return unavailable(
+        "ライブチャットへの切り替えを確認しています。接続できない場合は接続し直してください。",
+      );
     }
 
     const items = app.querySelector("yt-live-chat-item-list-renderer #items");
@@ -353,8 +360,7 @@
     if (action === "snapshot") {
       collect(observation);
       snapshot.messages = [...observation.messages.values()];
-      if (!snapshot.identityKnown)
-        snapshot.message = "専用 Chrome で YouTube にログインしてください。";
+      if (!snapshot.identityKnown) snapshot.message = loginMessage;
       else if (!snapshot.canPost) snapshot.message = "このライブチャットには現在投稿できません。";
       return snapshot;
     }
@@ -367,7 +373,7 @@
     }
     if (action === "prepare") {
       if (input.textContent.trim())
-        return outcome("blocked", "専用 Chrome のチャット入力欄に下書きがあります。");
+        return outcome("blocked", "チャット入力欄に下書きがあります。配信に接続し直してください。");
       state.draft = { token: data.token, input, text: data.text };
       fireInput(input, data.text, "insertText");
       return outcome("prepared", "");

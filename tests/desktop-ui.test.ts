@@ -130,4 +130,24 @@ describe("Voice Live Comment の投稿操作", () => {
     mocks.recognize("再接続後の候補");
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
   });
+
+  it("ログインが切れたら投稿を止め、ボタンを押すまでログイン用 Chrome を開かない", async () => {
+    await connect();
+    await enableAutomatic();
+
+    const message = "投稿するには「Googleログイン」を押し、ログイン後に接続し直してください。";
+    snapshot = { ...snapshot, canPost: false, identityKnown: false, account: "", message };
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(find("#connection-status").textContent).toBe(message);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+    mocks.recognize("ログイン切れ後の候補");
+    expect(find<HTMLButtonElement>("#send").disabled).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("open_login");
+
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
+  });
 });

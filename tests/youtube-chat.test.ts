@@ -194,14 +194,40 @@ describe("the Chrome live chat bridge", () => {
     expect(pickMode).not.toHaveBeenCalled();
   });
 
-  it("does not assume authorship when account identity is unavailable", () => {
+  it("prompts for login and blocks posting after the account is lost", () => {
     const page = fixture();
+    const signedIn = page.ready();
     page.composer.remove();
-    expect(page.ready()).toMatchObject({ ready: true, canPost: false });
-    expect(page.call().messages).toMatchObject([
-      { own: false, ownershipKnown: false },
-      { own: false, ownershipKnown: false },
-    ]);
+    expect(page.ready()).toMatchObject({
+      ready: true,
+      canPost: false,
+      message: expect.stringContaining("Googleログイン"),
+      messages: [
+        { own: false, ownershipKnown: false },
+        { own: false, ownershipKnown: false },
+      ],
+    });
+    expect(
+      page.call("prepare", { epoch: signedIn.epoch, text: "投稿内容", token: "1" }).status,
+    ).toBe("blocked");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("offers the login action when the watch page has no chat or redirects to sign-in", () => {
+    const page = fixture();
+    document.querySelector("iframe#chatframe")?.remove();
+    expect(page.call()).toMatchObject({
+      ready: false,
+      canPost: false,
+      message: expect.stringContaining("Googleログイン"),
+    });
+
+    page.navigate("https://www.youtube.com/signin");
+    expect(page.call()).toMatchObject({
+      ready: false,
+      canPost: false,
+      message: expect.stringContaining("Googleログイン"),
+    });
   });
 
   it("compares handles before photos and suspends posting if the account is changing", () => {
