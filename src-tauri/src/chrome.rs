@@ -338,6 +338,9 @@ impl Session {
         };
 
         let mut cdp = Cdp::connect(endpoint).map_err(chrome_error)?;
+        let version: BrowserVersion = cdp
+            .call("Browser.getVersion", json!({}), None)
+            .map_err(chrome_error)?;
         // Only attach to the tab returned from our own CreateTarget request.
         let target: CreatedTarget = cdp
             .call("Target.createTarget", json!({ "url": "about:blank" }), None)
@@ -349,6 +352,13 @@ impl Session {
                 None,
             )
             .map_err(chrome_error)?;
+        // YouTube Live Chat rejects the HeadlessChrome product name even on current Chrome.
+        cdp.call::<Value>(
+            "Emulation.setUserAgentOverride",
+            json!({ "userAgent": version.user_agent.replace("HeadlessChrome/", "Chrome/") }),
+            Some(&attached.session_id),
+        )
+        .map_err(chrome_error)?;
         session.attached = attached.session_id;
         session.cdp = Some(cdp);
         Ok(session)
@@ -486,6 +496,12 @@ impl Drop for Session {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserVersion {
+    user_agent: String,
 }
 
 #[derive(Deserialize)]
