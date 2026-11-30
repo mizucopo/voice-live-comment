@@ -17,6 +17,7 @@ vi.mock("../src/desktop-recognition.js", () => ({
   listMicrophones: async () => [],
 }));
 
+const streamUrl = "https://www.youtube.com/watch?v=abcdefghijk";
 const initialSnapshot: ChatSnapshot = {
   ready: true,
   canPost: true,
@@ -29,6 +30,7 @@ const initialSnapshot: ChatSnapshot = {
 };
 let snapshot: ChatSnapshot;
 let confirmSend: boolean;
+let enableRequest: Promise<void> | undefined;
 
 function find<T extends HTMLElement>(selector: string): T {
   const target = document.querySelector<T>(selector);
@@ -36,17 +38,17 @@ function find<T extends HTMLElement>(selector: string): T {
   return target;
 }
 
-async function connect(): Promise<void> {
-  find<HTMLInputElement>("#stream-url").value = "https://www.youtube.com/watch?v=abcdefghijk";
+async function connect(url = streamUrl): Promise<void> {
+  find<HTMLInputElement>("#stream-url").value = url;
   find<HTMLFormElement>("#connection-form").dispatchEvent(
     new Event("submit", { cancelable: true }),
   );
-  await vi.waitFor(() => expect(find<HTMLInputElement>("#automatic").disabled).toBe(false));
+  await vi.waitFor(() => expect(find("#connection-status").dataset.active).toBe("true"));
 }
 
 async function enableAutomatic(): Promise<void> {
   find<HTMLInputElement>("#automatic").click();
-  await vi.waitFor(() => expect(find<HTMLInputElement>("#automatic").checked).toBe(true));
+  await vi.waitFor(() => expect(find("#automatic-status").dataset.active).toBe("true"));
 }
 
 async function openDesktop(): Promise<void> {
@@ -56,17 +58,26 @@ async function openDesktop(): Promise<void> {
   await import("../src/main.js");
 }
 
+async function restartDesktop(): Promise<void> {
+  vi.clearAllTimers();
+  mocks.invoke.mockClear();
+  await openDesktop();
+}
+
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
   snapshot = initialSnapshot;
   confirmSend = false;
-  mocks.invoke.mockImplementation(async (command) => {
+  enableRequest = undefined;
+  mocks.invoke.mockImplementation(async (command, args) => {
     switch (command) {
       case "connect_chat":
-        return { session: 1, target: "https://www.youtube.com/watch?v=abcdefghijk" };
+        return { session: 1, target: args?.url };
       case "chat_snapshot":
         return snapshot;
+      case "set_automatic":
+        return args?.enabled ? enableRequest : undefined;
       case "submit_comment":
         return confirmSend
           ? { status: "sent", message: "送信しました。" }
@@ -124,11 +135,8 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(editor.value).toBe("修正した文");
   });
 
-  it("明示的に ON にすると自動送信し、設定が残る次回起動では下書きに戻る", async () => {
+  it("保存済みの ON は次回起動で投稿先を確認してから復元する", async () => {
     confirmSend = true;
-    const language = find<HTMLInputElement>("#language");
-    language.value = "en-US";
-    language.dispatchEvent(new Event("change"));
     await connect();
     await enableAutomatic();
 
@@ -143,17 +151,101 @@ describe("Voice Live Comment の投稿操作", () => {
     });
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("");
 
-    vi.clearAllTimers();
-    mocks.invoke.mockClear();
-    await openDesktop();
-    expect(find<HTMLInputElement>("#language").value).toBe("en-US");
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
+    expect(find("#automatic-status").dataset.active).toBe("false");
+    snapshot = { ...initialSnapshot, canPost: false, identityKnown: false, account: "" };
     await connect();
 
+    mocks.recognize("確認前の候補");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+
+    snapshot = initialSnapshot;
+    await vi.advanceTimersByTimeAsync(1000);
+    mocks.recognize("次回起動の候補");
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("submit_comment", {
+        session: 1,
+        text: "次回起動の候補",
+        automatic: true,
+        revision: 1,
+        expectedEpoch: initialSnapshot.epoch,
+      }),
+    );
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("確認前の候補");
+  });
+
+  it.each([
+    { previousState: "旧版の設定に自動投稿がない", switchOff: false },
+    { previousState: "直前の起動で手動で OFF にした", switchOff: true },
+  ])("$previousState 場合は再起動後も下書きにする", async ({ switchOff }) => {
+    const language = find<HTMLInputElement>("#language");
+    language.value = "en-US";
+    language.dispatchEvent(new Event("change"));
+    if (switchOff) {
+      await connect();
+      await enableAutomatic();
+      find<HTMLInputElement>("#automatic").click();
+    }
+
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#language").value).toBe("en-US");
+    await connect();
     mocks.recognize("次回起動の候補");
     expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("次回起動の候補");
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+  });
+
+  it("保存済みの ON は接続前に OFF にできる", async () => {
+    await connect();
+    await enableAutomatic();
+    await restartDesktop();
+    find<HTMLInputElement>("#automatic").click();
+    await connect();
+    mocks.recognize("手動の候補");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("手動の候補");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+  });
+
+  it("前回と別の配信に接続すると保存済みの ON を解除する", async () => {
+    await connect();
+    await enableAutomatic();
+    await restartDesktop();
+    await connect("https://www.youtube.com/watch?v=lmnopqrstuv");
+    mocks.recognize("別の配信の候補");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("別の配信の候補");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+  });
+
+  it("投稿先の確認が失われた後に有効化の応答が届いても ON に戻らない", async () => {
+    await connect();
+    await enableAutomatic();
+    await restartDesktop();
+    enableRequest = new Promise((resolve) => window.setTimeout(resolve, 2000));
+    await connect();
+    expect(mocks.invoke).toHaveBeenCalledWith("set_automatic", {
+      session: 1,
+      revision: 1,
+      enabled: true,
+    });
+    snapshot = { ...snapshot, epoch: "changed" };
+    await vi.advanceTimersByTimeAsync(2000);
+    mocks.recognize("切り替え後の候補");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("切り替え後の候補");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
   });
 
   it("送信結果が不明なら自動投稿を解除して、後続候補も自動では送らない", async () => {
@@ -174,6 +266,8 @@ describe("Voice Live Comment の投稿操作", () => {
       mocks.invoke.mock.calls.filter(([command]) => command === "submit_comment"),
     ).toHaveLength(1);
     expect(find<HTMLTextAreaElement>("#comment").value).toContain("手動の候補");
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
   });
 
   it("接続先の確認世代が変わると自動投稿を解除する", async () => {

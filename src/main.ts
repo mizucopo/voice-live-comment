@@ -14,6 +14,7 @@ type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
 
 const POLL_MS = 750;
 const COMMENT_LENGTH = 200;
+const AUTOMATIC_TARGET_SETTING = "automatic-target";
 
 function element<T extends HTMLElement>(selector: string): T {
   const item = document.querySelector<T>(selector);
@@ -57,6 +58,7 @@ let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
 let automatic = false;
+let restoreAutomaticFor = localStorage.getItem(AUTOMATIC_TARGET_SETTING);
 let arming = false;
 let automaticRevision = 0;
 let pendingSend: Connection | undefined;
@@ -150,12 +152,11 @@ function updateControls(): void {
   disconnectButton.disabled = connecting;
   const targetVerified = !connecting && canPost;
   sendButton.disabled = !targetVerified || !!pendingSend || !editor.value.trim();
-  autoToggle.disabled = connecting || arming || (!automatic && !targetVerified);
-  autoToggle.checked = automatic;
+  autoToggle.checked = automatic || !!restoreAutomaticFor;
+  autoToggle.disabled = connecting || arming || (!autoToggle.checked && !targetVerified);
   autoStatus.dataset.active = String(automatic);
-  autoStatus.textContent = automatic
-    ? `ON · ${snapshot?.title || connection?.target || ""}`
-    : "OFF";
+  if (automatic) autoStatus.textContent = `ON · ${snapshot?.title || connection?.target || ""}`;
+  else autoStatus.textContent = restoreAutomaticFor ? "ON · 投稿先の確認待ち" : "OFF";
 }
 
 async function stopAutomatic(message = ""): Promise<void> {
@@ -163,6 +164,8 @@ async function stopAutomatic(message = ""): Promise<void> {
   const wasEnabled = automatic || arming;
   automatic = false;
   arming = false;
+  restoreAutomaticFor = null;
+  localStorage.removeItem(AUTOMATIC_TARGET_SETTING);
   for (const candidate of pendingAutomatic.splice(0)) appendDraft(candidate);
   updateControls();
   if (message) showMessage(sendStatus, message);
@@ -193,7 +196,7 @@ async function openStream(): Promise<void> {
   if (!requestedUrl) return;
 
   connecting = true;
-  await stopAutomatic();
+  if (connection) await stopAutomatic();
   connection = undefined;
   resetChat();
   updateControls();
@@ -203,6 +206,9 @@ async function openStream(): Promise<void> {
 
   try {
     connection = await invoke<Connection>("connect_chat", { url: requestedUrl });
+    if (restoreAutomaticFor && restoreAutomaticFor !== connection.target) {
+      void stopAutomatic("配信が変わったため、自動投稿を停止しました。");
+    }
     const seen = seenByTarget.get(connection.target) ?? new Set<string>();
     seenByTarget.set(connection.target, seen);
     chat = new ChatReadout(seen);
@@ -220,7 +226,7 @@ async function openStream(): Promise<void> {
 async function openLogin(): Promise<void> {
   if (connecting) return;
   connecting = true;
-  await stopAutomatic();
+  if (connection) await stopAutomatic();
   connection = undefined;
   resetChat();
   updateControls();
@@ -277,6 +283,8 @@ async function pollChat(active: Connection): Promise<void> {
     setConnectionStatus(next.message || status, next.ready);
     if ((automatic || arming) && (!canPost || documentChanged || accountChanged)) {
       void stopAutomatic("投稿先を確認できなくなったため、自動投稿を停止しました。");
+    } else if (restoreAutomaticFor && !arming && canPost) {
+      void startAutomatic();
     }
     const result = chat.observe(next, speechMode);
     if (result.changed) renderChat();
@@ -421,30 +429,33 @@ async function drainAutomatic(): Promise<void> {
   }
 }
 
-async function switchAutomatic(): Promise<void> {
-  if (!autoToggle.checked) {
-    await stopAutomatic();
-    return;
-  }
+async function startAutomatic(): Promise<void> {
   const active = connection;
-  if (!active || connecting || !canPost) return;
+  if (!active || connecting || !canPost || arming) return;
+  const revision = ++automaticRevision;
   arming = true;
   updateControls();
   try {
     await invoke("set_automatic", {
       session: active.session,
-      revision: ++automaticRevision,
+      revision,
       enabled: true,
     });
-    if (active === connection && arming) {
+    if (active === connection && revision === automaticRevision) {
+      localStorage.setItem(AUTOMATIC_TARGET_SETTING, active.target);
+      restoreAutomaticFor = null;
       automatic = true;
       showMessage(sendStatus);
     }
   } catch (error) {
-    if (active === connection) showMessage(sendStatus, errorMessage(error));
+    if (active === connection && revision === automaticRevision) {
+      await stopAutomatic(errorMessage(error));
+    }
   } finally {
-    arming = false;
-    updateControls();
+    if (active === connection && revision === automaticRevision) {
+      arming = false;
+      updateControls();
+    }
   }
 }
 
@@ -517,7 +528,10 @@ sendButton.addEventListener("click", async () => {
   await transmit(editor.value.trim(), false);
   void drainAutomatic();
 });
-autoToggle.addEventListener("change", () => void switchAutomatic());
+autoToggle.addEventListener("change", () => {
+  if (autoToggle.checked) void startAutomatic();
+  else void stopAutomatic();
+});
 readout.addEventListener("change", (event) => {
   const value = (event.target as HTMLInputElement).value;
   if (value !== "body" && value !== "author-body" && value !== "off") return;
@@ -550,4 +564,5 @@ if (isTauri()) {
       shortcut.textContent = `${shortcutLabel} · この画面内`;
     });
 }
+updateControls();
 void populateMicrophones(false);
