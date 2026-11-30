@@ -28,6 +28,7 @@ const initialSnapshot: ChatSnapshot = {
   messages: [],
 };
 let snapshot: ChatSnapshot;
+let confirmSend: boolean;
 
 function find<T extends HTMLElement>(selector: string): T {
   const target = document.querySelector<T>(selector);
@@ -48,13 +49,18 @@ async function enableAutomatic(): Promise<void> {
   await vi.waitFor(() => expect(find<HTMLInputElement>("#automatic").checked).toBe(true));
 }
 
-beforeEach(async () => {
+async function openDesktop(): Promise<void> {
   vi.resetModules();
-  vi.useFakeTimers();
-  localStorage.clear();
   const html = readFileSync("index.html", "utf8");
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  await import("../src/main.js");
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  localStorage.clear();
   snapshot = initialSnapshot;
+  confirmSend = false;
   mocks.invoke.mockImplementation(async (command) => {
     switch (command) {
       case "connect_chat":
@@ -62,12 +68,14 @@ beforeEach(async () => {
       case "chat_snapshot":
         return snapshot;
       case "submit_comment":
-        return { status: "unknown", message: "送信結果を確認できません。" };
+        return confirmSend
+          ? { status: "sent", message: "送信しました。" }
+          : { status: "unknown", message: "送信結果を確認できません。" };
       default:
         return undefined;
     }
   });
-  await import("../src/main.js");
+  await openDesktop();
 });
 
 afterEach(() => {
@@ -76,7 +84,8 @@ afterEach(() => {
 });
 
 describe("Voice Live Comment の投稿操作", () => {
-  it("初期状態の認識結果は送らず、編集した本文を明示操作で送信する", async () => {
+  it("初回起動では認識結果を下書きにして、編集した本文を手動で送信できる", async () => {
+    confirmSend = true;
     const automatic = find<HTMLInputElement>("#automatic");
     expect(automatic.checked).toBe(false);
     expect(automatic.disabled).toBe(true);
@@ -84,6 +93,8 @@ describe("Voice Live Comment の投稿操作", () => {
     mocks.recognize("認識された文");
     const editor = find<HTMLTextAreaElement>("#comment");
     expect(editor.value).toBe("認識された文");
+    expect(automatic.checked).toBe(false);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
 
     editor.value = "修正した文";
@@ -97,7 +108,52 @@ describe("Voice Live Comment の投稿操作", () => {
         expectedEpoch: initialSnapshot.epoch,
       }),
     );
+    await vi.waitFor(() => expect(editor.value).toBe(""));
+  });
+
+  it("手動送信の結果が不明なら編集した下書きを残す", async () => {
+    await connect();
+    mocks.recognize("認識された文");
+    const editor = find<HTMLTextAreaElement>("#comment");
+    editor.value = "修正した文";
+    find<HTMLButtonElement>("#send").click();
+
+    await vi.waitFor(() =>
+      expect(find("#send-status").textContent).toBe("送信結果を確認できません。"),
+    );
     expect(editor.value).toBe("修正した文");
+  });
+
+  it("明示的に ON にすると自動送信し、設定が残る次回起動では下書きに戻る", async () => {
+    confirmSend = true;
+    const language = find<HTMLInputElement>("#language");
+    language.value = "en-US";
+    language.dispatchEvent(new Event("change"));
+    await connect();
+    await enableAutomatic();
+
+    mocks.recognize("最初の起動の候補");
+    await vi.waitFor(() => expect(find("#send-status").textContent).toBe("送信しました。"));
+    expect(mocks.invoke).toHaveBeenCalledWith("submit_comment", {
+      session: 1,
+      text: "最初の起動の候補",
+      automatic: true,
+      revision: 1,
+      expectedEpoch: initialSnapshot.epoch,
+    });
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("");
+
+    vi.clearAllTimers();
+    mocks.invoke.mockClear();
+    await openDesktop();
+    expect(find<HTMLInputElement>("#language").value).toBe("en-US");
+    await connect();
+
+    mocks.recognize("次回起動の候補");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("次回起動の候補");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
   });
 
   it("送信結果が不明なら自動投稿を解除して、後続候補も自動では送らない", async () => {
