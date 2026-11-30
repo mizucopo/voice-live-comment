@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib import error, parse, request
 
 POLICY = ".github/release.json"
+TAURI_NUMBERING_TAG = "Repo Template Tauri Release "
 LEVELS = {"patch", "minor", "major"}
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 # The first nonnumeric prerelease character uniquely splits the identifier.
@@ -331,6 +332,19 @@ def get_field(data, keys):
     return data
 
 
+def lock_package_index(data, spec):
+    matches = [
+        index
+        for index, package in enumerate(data.get("package", []))
+        if package.get("name") == spec["package"]
+        and (not spec.get("package_manifest") or "source" not in package)
+    ]
+    if not matches and spec.get("optional_package"):
+        return None
+    require(len(matches) == 1, f"Missing or ambiguous root package in {spec['path']}")
+    return matches[0]
+
+
 def read_field(blob, spec):
     text = blob.decode()
     if spec["format"] == "text":
@@ -341,13 +355,8 @@ def read_field(blob, spec):
         return text.strip()
     data = json.loads(text) if spec["format"] == "json" else tomllib.loads(text)
     if spec["format"] == "toml-lock":
-        packages = [
-            p for p in data.get("package", []) if p.get("name") == spec["package"]
-        ]
-        require(
-            len(packages) == 1, f"Missing or ambiguous root package in {spec['path']}"
-        )
-        return packages[0]["version"]
+        index = lock_package_index(data, spec)
+        return data["package"][index]["version"] if index is not None else None
     return get_field(data, spec["key"])
 
 
@@ -386,9 +395,50 @@ def json_field_span(text, keys, index=0):
     raise PreparationError("JSON version field was not found")
 
 
+def cargo_dependency_ids(packages, name):
+    matches = [package for package in packages if package["name"] == name]
+    versions = [package["version"] for package in matches]
+    if len(matches) == 1:
+        return [name]
+    identifiers = []
+    for package in matches:
+        version = package["version"]
+        identifier = f"{name} {version}"
+        if "source" in package and versions.count(version) > 1:
+            identifier += f" ({package['source']})"
+        identifiers.append(identifier)
+    return identifiers
+
+
+def update_cargo_dependency_ids(text, previous, packages, name):
+    # Cargo qualifies dependency references when crates share a name or version.
+    current = cargo_dependency_ids(packages, name)
+    replacements = {
+        old: new for old, new in zip(previous, current, strict=True) if old != new
+    }
+    if not replacements:
+        return text
+    for package in packages:
+        if "dependencies" in package:
+            package["dependencies"] = [
+                replacements.get(dependency, dependency)
+                for dependency in package["dependencies"]
+            ]
+    return re.sub(
+        r'^([ \t]*)"([^"\n]+)"(?=,[ \t]*$)',
+        lambda match: (
+            match[1] + json.dumps(replacements[match[2]])
+            if match[2] in replacements
+            else match[0]
+        ),
+        text,
+        flags=re.M,
+    )
+
+
 def write_field(blob, spec, value):
     old = read_field(blob, spec)
-    if old == value:
+    if old == value or (old is None and spec.get("optional_package")):
         return blob
     if spec["format"] == "text":
         return (value + "\n").encode()
@@ -401,25 +451,34 @@ def write_field(blob, spec, value):
         require(json.loads(updated) == expected, "Unexpected JSON version changes")
         return updated.encode()
     text = blob.decode()
+    expected = tomllib.loads(text)
     if spec["format"] == "toml-lock":
         chunks = re.split(r"(?=^\[\[package\]\]\s*$)", text, flags=re.M)
-        candidates = [
-            i
-            for i, chunk in enumerate(chunks)
-            if re.search(
-                r'^name\s*=\s*"' + re.escape(spec["package"]) + r'"\s*$', chunk, re.M
-            )
-        ]
-        require(len(candidates) == 1, f"Ambiguous lock package: {spec['path']}")
-        i = candidates[0]
-        chunks[i], count = re.subn(
+        packages = expected["package"]
+        require(
+            len(chunks) == len(packages) + 1,
+            f"Cannot locate packages in {spec['path']}",
+        )
+        index = lock_package_index(expected, spec)
+        package_block = index + 1
+        chunks[package_block], count = re.subn(
             r'^version\s*=\s*"[^"\n]*"',
             f'version = "{value}"',
-            chunks[i],
+            chunks[package_block],
             count=1,
             flags=re.M,
         )
         text = "".join(chunks)
+        previous_ids = (
+            cargo_dependency_ids(packages, spec["package"])
+            if spec.get("package_manifest")
+            else ()
+        )
+        packages[index]["version"] = value
+        if previous_ids:
+            text = update_cargo_dependency_ids(
+                text, previous_ids, packages, spec["package"]
+            )
     else:
         section = ".".join(spec["key"][:-1])
         pattern = r"(^\[" + re.escape(section) + r"\][^\n]*\n)(.*?)(?=^\[|\Z)"
@@ -433,20 +492,14 @@ def write_field(blob, spec, value):
             flags=re.M,
         )
         text = text[: match.start(2)] + body + text[match.end(2) :]
+        get_field(expected, spec["key"][:-1])[spec["key"][-1]] = value
     require(
         count == 1 and read_field(text.encode(), spec) == value,
         f"Cannot safely update {spec['path']}",
     )
-    # Parsing before/after and restoring the old value proves no other TOML data
-    # changed.
-    before, after = tomllib.loads(blob.decode()), tomllib.loads(text)
-    if spec["format"] == "toml-lock":
-        next(p for p in after["package"] if p["name"] == spec["package"])["version"] = (
-            old
-        )
-    else:
-        get_field(after, spec["key"][:-1])[spec["key"][-1]] = old
-    require(before == after, f"Unexpected TOML changes in {spec['path']}")
+    require(
+        expected == tomllib.loads(text), f"Unexpected TOML changes in {spec['path']}"
+    )
     return text.encode()
 
 
@@ -532,12 +585,10 @@ class Git:
             .strip()
         )
 
-    def tag_object(self, commit, tag):
+    def tag_object(self, commit, tag, tag_numbering=False):
         ident = self.text("var", "GIT_COMMITTER_IDENT")
-        data = (
-            f"object {commit}\ntype commit\ntag {tag}\n"
-            f"tagger {ident}\n\nRelease {tag}\n"
-        )
+        subject = f"{TAURI_NUMBERING_TAG}{tag}" if tag_numbering else f"Release {tag}"
+        data = f"object {commit}\ntype commit\ntag {tag}\ntagger {ident}\n\n{subject}\n"
         return self.command("mktag", data=data.encode()).decode().strip()
 
 
@@ -582,11 +633,16 @@ def read_version(git, tree, policy, allow_missing=False, allow_legacy_prefix=Fal
 def update_versions(git, tree, policy, version, revision):
     changes = {}
     for spec in policy["version"]["sources"] + policy["version"].get("locks", []):
-        blob = changes.get(
-            spec["path"], git.blob(tree, spec["path"], spec.get("optional", False))
-        )
-        if blob is not None:
-            changes[spec["path"]] = write_field(blob, spec, version)
+        path = spec["path"]
+        blob = changes.get(path)
+        if blob is None:
+            blob = git.blob(tree, path, spec.get("optional", False))
+        if blob is None:
+            continue
+        if manifest := spec.get("package_manifest"):
+            manifest_data = tomllib.loads(git.blob(tree, manifest).decode())
+            spec = {**spec, "package": manifest_data["package"]["name"]}
+        changes[path] = write_field(blob, spec, version)
     if revision is not None:
         changes[policy["version"]["revision_path"]] = (revision + "\n").encode()
     return git.patch_tree(tree, changes)
@@ -779,6 +835,14 @@ def policy_at(git, commit):
             type(policy["publication"]["github_release_prerelease"]) is bool,
             "github_release_prerelease must be boolean",
         )
+    if "tauri_tag_numbering" in policy["publication"]:
+        require(
+            policy["publication"]["tauri_tag_numbering"] is True
+            and version["scheme"] == "semver"
+            and policy["publication"]["github_release"] is True
+            and not policy["publication"]["images"],
+            "Tag-only numbering requires a Tauri SemVer Release",
+        )
     return policy
 
 
@@ -847,7 +911,57 @@ def record_at(git, commit):
     )
     require(changed <= allowed, "Release commit changes files outside version metadata")
     fields["commit"] = commit
+    if policy["publication"].get("tauri_tag_numbering"):
+        fields["tag_numbering"] = True
     return fields
+
+
+def numbered_tags(git):
+    rows = git.command(
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)"
+        "%00%(contents:subject)",
+        "refs/tags",
+    ).split(b"\n")
+    tags = []
+    marker = TAURI_NUMBERING_TAG.encode()
+    for row in rows:
+        if not row:
+            continue
+        ref, oid, kind, commit, subject = row.split(b"\0", 4)
+        if kind != b"tag" or not subject.startswith(marker):
+            continue
+        tag = ref.removeprefix(b"refs/tags/").decode()
+        commit = commit.decode()
+        require(
+            SHA.fullmatch(commit) and subject == marker + tag.encode(),
+            f"Invalid Tauri numbering tag: {tag}",
+        )
+        tags.append((ref, oid, tag, commit))
+    if not tags:
+        return []
+    remote_rows = git.command("ls-remote", "--refs", "--tags", "origin").split(b"\n")
+    remote = {ref: oid for oid, ref in (row.split(b"\t") for row in remote_rows if row)}
+    result = []
+    for ref, oid, tag, commit in tags:
+        require(remote.get(ref) == oid, f"Tauri numbering tag changed: {tag}")
+        annotation = git.text("cat-file", "tag", oid.decode())
+        headers = annotation.split("\n\n", 1)[0].splitlines()
+        require(
+            headers[:3] == [f"object {commit}", "type commit", f"tag {tag}"],
+            f"Tauri numbering tag does not point directly to its commit: {tag}",
+        )
+        record = record_at(git, commit)
+        require(
+            record and record.get("tag_numbering") and record["Tag"] == tag,
+            f"Tauri tag does not match a numbering record: {tag}",
+        )
+        result.append(record)
+    return result
+
+
+def numbering_source(record):
+    return record["Source"] if record.get("tag_numbering") else record["commit"]
 
 
 def records(git, main):
@@ -858,11 +972,27 @@ def records(git, main):
         "--grep=^Repo-Template-Release: 1$",
         main,
     )
-    return [
+    history = [
         record
         for commit in commits.splitlines()
         if (record := record_at(git, commit)) is not None
+        and not record.get("tag_numbering")
     ]
+    tags = numbered_tags(git)
+    if not tags:
+        return history
+    positions = {sha: index for index, sha in enumerate(git.ancestors(main))}
+    history.extend(tags)
+    sources = [numbering_source(record) for record in history]
+    require(
+        set(sources) <= positions.keys() and len(sources) == len(set(sources)),
+        "Tauri numbering tags must identify distinct commits on main",
+    )
+    require(
+        len({record["Run"] for record in history}) == len(history),
+        "Ambiguous numbering records for the same run",
+    )
+    return sorted(history, key=lambda record: positions[numbering_source(record)])
 
 
 def publication_at(git, commit, policy=None):
@@ -1080,12 +1210,30 @@ def prepared(git, record):
         == record["commit"],
         "Reserved release tag does not point to its numbering commit",
     )
+    if record.get("tag_numbering"):
+        ref = "refs/tags/" + record["Tag"]
+        marker = git.text("for-each-ref", "--format=%(contents:subject)", ref)
+        require(
+            marker == TAURI_NUMBERING_TAG + record["Tag"],
+            "Reserved Tauri release tag is missing its numbering marker",
+        )
+        verify_tag_snapshot(git, record)
     return {
         "publish": "true",
         "release_sha": record["commit"],
         "release_tag": record["Tag"],
         "version": record["Version"],
     }
+
+
+def verify_tag_snapshot(git, record):
+    source = record["Source"]
+    policy = policy_at(git, source)
+    tree = update_versions(git, source, policy, record["Version"], None)
+    require(
+        tree == git.text("rev-parse", record["commit"] + "^{tree}"),
+        "Tauri numbering tag contains changes beyond generated version metadata",
+    )
 
 
 def verify_squash_merge(git, gh, commit, pr):
@@ -1188,6 +1336,8 @@ def preparation_input(git, gh, run_id, control_commit=None):
             # The newer push has its own queued run with the updated workflow.
             return None
     last = history[0] if history else None
+    if last and last.get("tag_numbering"):
+        verify_tag_snapshot(git, last)
     policy = policy_at(git, main)
     input_commits = None
     if (
@@ -1206,7 +1356,7 @@ def preparation_input(git, gh, run_id, control_commit=None):
         return {"main": main, "authored": True}
     introduction = None
     if last:
-        boundary = last["commit"]
+        boundary = numbering_source(last)
     else:
         introductions = git.text(
             "log",
@@ -1294,6 +1444,7 @@ def prepare(git, gh, run_id, control_commit=None):
             return prepared(git, candidate["record"])
         main = candidate["main"]
         policy = policy_at(git, main)
+        tag_numbering = policy["publication"].get("tauri_tag_numbering", False)
         version = read_version(git, main, policy)
         revision_path = policy["version"].get("revision_path")
         revision = (
@@ -1316,11 +1467,16 @@ def prepare(git, gh, run_id, control_commit=None):
             numbers = [candidate["pr"]["number"]]
             level, last = candidate["level"], candidate["last"]
             baseline = candidate["baseline"]
+            baseline_policy = policy
+            if last and policy["version"].get("use_recorded_version_sources") is True:
+                recorded_policy = policy_at(git, baseline)
+                if recorded_policy["version"]["scheme"] == policy["version"]["scheme"]:
+                    baseline_policy = recorded_policy
             base_version = (
                 read_version(
                     git,
                     baseline,
-                    policy,
+                    baseline_policy,
                     allow_missing=not last,
                     allow_legacy_prefix=not last
                     and baseline != candidate["introduction"],
@@ -1338,8 +1494,14 @@ def prepare(git, gh, run_id, control_commit=None):
                 if baseline and revision_path
                 else revision
             )
+            last_source_version = base_version
+            if last and last.get("tag_numbering"):
+                source_policy = policy_at(git, last["Source"])
+                last_source_version = read_version(git, last["Source"], source_policy)
             explicit = (
-                version if version != base_version and not revision_path else None
+                version
+                if not revision_path and version != last_source_version
+                else None
             )
             # The seed revision is not a release record. For projects that
             # formerly reserved the bare tag, probe r0 first on the initial run
@@ -1367,15 +1529,21 @@ def prepare(git, gh, run_id, control_commit=None):
             f"Release-Version: {version}\nRelease-PRs: {','.join(map(str, numbers))}\n"
         )
         commit = git.commit(tree, main, message)
-        tag = git.tag_object(commit, plan["release_tag"])
+        tag_name = plan["release_tag"]
+        refs = []
+        if tag_numbering:
+            if git.fetch_main() != main:
+                continue
+            history = records(git, main)
+            if next(iter(history), None) != candidate["last"]:
+                continue
+            tag = git.tag_object(commit, tag_name, tag_numbering=True)
+        else:
+            tag = git.tag_object(commit, tag_name)
+            refs.append(f"{commit}:refs/heads/main")
+        refs.append(f"{tag}:refs/tags/{tag_name}")
         try:
-            git.command(
-                "push",
-                "--atomic",
-                "origin",
-                f"{commit}:refs/heads/main",
-                f"{tag}:refs/tags/{plan['release_tag']}",
-            )
+            git.command("push", "--atomic", "origin", *refs)
         except PreparationError:
             # A timeout may have followed a successful push. Verify before retrying.
             current = git.fetch_main()
