@@ -1,8 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import { GrokSttProvider } from "../../src/stt/grok-stt-provider.js";
-import { chromeMocks, mockRuntime } from "../setup.js";
-
-const chrome = chromeMocks;
 
 describe("GrokSttProvider", () => {
   let provider: GrokSttProvider;
@@ -10,19 +7,15 @@ describe("GrokSttProvider", () => {
 
   beforeEach(() => {
     mockFetch = vi.fn();
-    global.fetch = mockFetch;
-    provider = new GrokSttProvider("test-xai-key", "ja-JP", ["配信名", "コメント"]);
+    provider = new GrokSttProvider("test-xai-key", "ja-JP", ["配信名", "コメント"], mockFetch);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("sendAudio でservice workerへGrok STT変換を依頼する", async () => {
-    mockRuntime.sendMessage.mockResolvedValue({
-      ok: true,
-      text: "こんにちは",
-    });
+  it("Grok STTにPCM音声・言語・ワードブーストを送り、結果を通知する", async () => {
+    mockFetch.mockResolvedValue(Response.json({ text: "こんにちは" }));
 
     const onResult = vi.fn();
     provider.onResult(onResult);
@@ -30,19 +23,29 @@ describe("GrokSttProvider", () => {
     const audioBlob = new Blob(["fake-audio"], { type: "audio/l16;rate=16000" });
     await provider.sendAudio(audioBlob);
 
-    expect(mockFetch).not.toHaveBeenCalled();
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
-      type: "GROK_STT_RECOGNIZE",
-      apiKey: "test-xai-key",
-      audioBase64: btoa("fake-audio"),
-      language: "ja-JP",
-      boostPhrases: ["配信名", "コメント"],
-    });
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(
+      "https://api.x.ai/v1/stt",
+      expect.objectContaining({
+        method: "POST",
+        headers: { Authorization: "Bearer test-xai-key" },
+      }),
+    );
+    const body = mockFetch.mock.calls[0]?.[1]?.body;
+    if (!(body instanceof FormData)) throw new Error("multipartリクエストが送信されていません");
+    expect(provider.recordingFormat).toBe("pcm16");
+    expect(body.get("language")).toBe("ja");
+    expect(body.get("audio_format")).toBe("pcm");
+    expect(body.get("sample_rate")).toBe("16000");
+    expect(body.getAll("keyterm")).toEqual(["配信名", "コメント"]);
+    const file = body.get("file");
+    if (!(file instanceof File)) throw new Error("音声ファイルが送信されていません");
+    expect(file.type).toBe("audio/l16;rate=16000");
+    expect(file.size).toBe(audioBlob.size);
     expect(onResult).toHaveBeenCalledWith("こんにちは");
   });
 
   it("APIキー未設定でsendAudio呼び出し時にエラー", async () => {
-    provider = new GrokSttProvider("", "ja-JP", []);
+    provider = new GrokSttProvider("", "ja-JP", [], mockFetch);
     const onError = vi.fn<(error: Error) => void>();
     provider.onError(onError);
 
@@ -50,14 +53,10 @@ describe("GrokSttProvider", () => {
 
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
     expect(mockFetch).not.toHaveBeenCalled();
-    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
   });
 
-  it("service workerが返したエラーでonErrorを呼び出す", async () => {
-    mockRuntime.sendMessage.mockResolvedValue({
-      ok: false,
-      error: "Grok STT API error 400: unsupported audio",
-    });
+  it("Grok STT APIが返したエラーでonErrorを呼び出す", async () => {
+    mockFetch.mockResolvedValue(new Response("unsupported audio", { status: 400 }));
 
     const onError = vi.fn<(error: Error) => void>();
     provider.onError(onError);

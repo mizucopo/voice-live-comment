@@ -1,0 +1,553 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { ChatReadout, type ChatSnapshot, type SpeechMode } from "./chat-readout.js";
+import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
+import {
+  DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
+  normalizeRecognitionVolumeThreshold,
+} from "./recognition-volume-gate.js";
+import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
+
+type Connection = { session: number; target: string };
+type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
+
+const POLL_MS = 750;
+const COMMENT_LENGTH = 200;
+
+function element<T extends HTMLElement>(selector: string): T {
+  const item = document.querySelector<T>(selector);
+  if (!item) throw new Error(`Missing element: ${selector}`);
+  return item;
+}
+
+const connectionForm = element<HTMLFormElement>("#connection-form");
+const urlInput = element<HTMLInputElement>("#stream-url");
+const connectButton = element<HTMLButtonElement>("#connect");
+const disconnectButton = element<HTMLButtonElement>("#disconnect");
+const loginButton = element<HTMLButtonElement>("#open-login");
+const connectionStatus = element("#connection-status");
+const targetTitle = element("#target-title");
+const chatEmpty = element("#chat-empty");
+const chatMessages = element<HTMLOListElement>("#chat-messages");
+const microphone = element<HTMLSelectElement>("#microphone");
+const refreshMics = element<HTMLButtonElement>("#refresh-mics");
+const provider = element<HTMLSelectElement>("#provider");
+const apiKey = element<HTMLInputElement>("#api-key");
+const language = element<HTMLInputElement>("#language");
+const threshold = element<HTMLInputElement>("#threshold");
+const wordBoost = element<HTMLTextAreaElement>("#word-boost");
+const dictionary = element<HTMLTextAreaElement>("#dictionary");
+const inputLevel = element<HTMLMeterElement>("#input-level");
+const recognitionStatus = element("#recognition-status");
+const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
+const shortcut = element("#shortcut");
+const recognitionError = element("#recognition-error");
+const editor = element<HTMLTextAreaElement>("#comment");
+const sendButton = element<HTMLButtonElement>("#send");
+const sendStatus = element("#send-status");
+const autoToggle = element<HTMLInputElement>("#automatic");
+const autoStatus = element("#automatic-status");
+const readout = element<HTMLFieldSetElement>("#readout");
+const speechError = element("#speech-error");
+
+let connection: Connection | undefined;
+let connecting = false;
+let chat = new ChatReadout();
+let snapshot: ChatSnapshot | undefined;
+let canPost = false;
+let automatic = false;
+let arming = false;
+let automaticRevision = 0;
+let pendingSend: Connection | undefined;
+let hasGlobalShortcut = false;
+const pendingAutomatic: string[] = [];
+const seenByTarget = new Map<string, Set<string>>();
+
+const savedMode = localStorage.getItem("speech-mode");
+let speechMode: SpeechMode =
+  savedMode === "author-body" || savedMode === "off" ? savedMode : "body";
+element<HTMLInputElement>(`#readout input[value="${speechMode}"]`).checked = true;
+
+const savedSettings: [HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, string][] = [
+  [provider, "google"],
+  [language, "ja-JP"],
+  [threshold, String(DEFAULT_RECOGNITION_VOLUME_THRESHOLD)],
+  [wordBoost, ""],
+  [dictionary, ""],
+];
+for (const [field, defaultValue] of savedSettings) {
+  field.value = localStorage.getItem(field.id) ?? defaultValue;
+  field.addEventListener("change", () => localStorage.setItem(field.id, field.value));
+}
+
+let speaking = false;
+let speechRevision = 0;
+const speechQueue: string[] = [];
+
+const recognition = new DesktopRecognition(
+  {
+    onStateChange: (state) => {
+      recognitionStatus.textContent = {
+        idle: "停止中",
+        starting: "マイクを開いています",
+        listening: "認識中",
+        stopping: "停止しています",
+      }[state];
+      recognitionStatus.dataset.active = String(state === "listening");
+      recognitionButton.textContent =
+        state === "idle" || state === "stopping" ? "認識を開始" : "認識を停止";
+      recognitionButton.disabled = state === "stopping";
+      microphone.disabled = state !== "idle";
+      apiKey.disabled = state !== "idle";
+      provider.disabled = state !== "idle";
+      language.disabled = state !== "idle";
+      threshold.disabled = state !== "idle";
+      wordBoost.disabled = state !== "idle";
+      refreshMics.disabled = state !== "idle";
+      if (state === "listening") void populateMicrophones(false);
+      if (state === "idle") {
+        inputLevel.value = 0;
+        if (automatic || arming) void stopAutomatic("音声認識が停止しました。");
+      }
+    },
+    onLevel: (level) => {
+      inputLevel.value = level;
+    },
+    onResult: (text) => {
+      const result = applyDictionary(text, parseDictionaryRules(dictionary.value)).trim();
+      if (!result) return;
+      if (!automatic || result.length > COMMENT_LENGTH) {
+        appendDraft(result);
+        return;
+      }
+      pendingAutomatic.push(result);
+      void drainAutomatic();
+    },
+    onError: (error) => showMessage(recognitionError, errorMessage(error)),
+  },
+  (url, init) => tauriFetch(url, { ...init, maxRedirections: 0 }),
+);
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function showMessage(target: HTMLElement, message = ""): void {
+  target.textContent = message;
+  target.hidden = message === "";
+}
+
+function setConnectionStatus(message: string, active = false): void {
+  connectionStatus.textContent = message;
+  connectionStatus.dataset.active = String(active);
+}
+
+function updateControls(): void {
+  connectButton.disabled = connecting;
+  loginButton.disabled = connecting;
+  disconnectButton.hidden = !connection;
+  disconnectButton.disabled = connecting;
+  const targetVerified = !connecting && canPost;
+  sendButton.disabled = !targetVerified || !!pendingSend || !editor.value.trim();
+  autoToggle.disabled = connecting || arming || (!automatic && !targetVerified);
+  autoToggle.checked = automatic;
+  autoStatus.dataset.active = String(automatic);
+  autoStatus.textContent = automatic
+    ? `ON · ${snapshot?.title || connection?.target || ""}`
+    : "OFF";
+}
+
+async function stopAutomatic(message = ""): Promise<void> {
+  const active = connection;
+  const wasEnabled = automatic || arming;
+  automatic = false;
+  arming = false;
+  for (const candidate of pendingAutomatic.splice(0)) appendDraft(candidate);
+  updateControls();
+  if (message) showMessage(sendStatus, message);
+  if (active && wasEnabled) {
+    try {
+      await invoke("set_automatic", {
+        session: active.session,
+        revision: ++automaticRevision,
+        enabled: false,
+      });
+    } catch (error) {
+      if (connection === active) showMessage(sendStatus, errorMessage(error));
+    }
+  }
+}
+
+function resetChat(): void {
+  snapshot = undefined;
+  canPost = false;
+  chat = new ChatReadout();
+  renderChat();
+  stopSpeech();
+}
+
+async function openStream(): Promise<void> {
+  if (connecting) return;
+  const requestedUrl = urlInput.value.trim();
+  if (!requestedUrl) return;
+
+  connecting = true;
+  await stopAutomatic();
+  connection = undefined;
+  resetChat();
+  updateControls();
+  targetTitle.textContent = "";
+  showMessage(sendStatus);
+  setConnectionStatus("専用 Chrome を開いています");
+
+  try {
+    connection = await invoke<Connection>("connect_chat", { url: requestedUrl });
+    const seen = seenByTarget.get(connection.target) ?? new Set<string>();
+    seenByTarget.set(connection.target, seen);
+    chat = new ChatReadout(seen);
+    targetTitle.textContent = connection.target;
+    setConnectionStatus("チャットを確認中");
+    void pollChat(connection);
+  } catch (error) {
+    setConnectionStatus(errorMessage(error));
+  } finally {
+    connecting = false;
+    updateControls();
+  }
+}
+
+async function openLogin(): Promise<void> {
+  if (connecting) return;
+  connecting = true;
+  await stopAutomatic();
+  connection = undefined;
+  resetChat();
+  updateControls();
+  targetTitle.textContent = "";
+  showMessage(sendStatus);
+  setConnectionStatus("ログイン用 Chrome を開いています");
+  try {
+    await invoke("open_login");
+    setConnectionStatus("ログインしたら専用 Chrome を終了し、「接続」を押してください");
+  } catch (error) {
+    setConnectionStatus(errorMessage(error));
+  } finally {
+    connecting = false;
+    updateControls();
+  }
+}
+
+async function disconnect(): Promise<void> {
+  const active = connection;
+  if (!active || connecting) return;
+  connecting = true;
+  await stopAutomatic();
+  connection = undefined;
+  resetChat();
+  targetTitle.textContent = "";
+  showMessage(sendStatus);
+  setConnectionStatus("切断しています");
+  updateControls();
+  try {
+    await invoke("disconnect_chat", { session: active.session });
+    setConnectionStatus("未接続");
+  } catch (error) {
+    setConnectionStatus(errorMessage(error));
+  } finally {
+    connecting = false;
+    updateControls();
+  }
+}
+
+async function pollChat(active: Connection): Promise<void> {
+  try {
+    const next = await invoke<ChatSnapshot>("chat_snapshot", { session: active.session });
+    if (connection !== active || connecting) return;
+    const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
+    const accountChanged = snapshot?.account !== next.account;
+    if (!next.ready || documentChanged || accountChanged) stopSpeech();
+    snapshot = next;
+    canPost = next.ready && next.canPost;
+    targetTitle.textContent = next.title ? `${next.title} · ${active.target}` : active.target;
+    let status = "専用 Chrome のライブチャットを確認してください";
+    if (next.ready) {
+      status = canPost ? "ライブチャットに接続中" : "閲覧中 · 投稿できません";
+    }
+    setConnectionStatus(next.message || status, next.ready);
+    if ((automatic || arming) && (!canPost || documentChanged || accountChanged)) {
+      void stopAutomatic("投稿先を確認できなくなったため、自動投稿を停止しました。");
+    }
+    const result = chat.observe(next, speechMode);
+    if (result.changed) renderChat();
+    if (result.speech.length) {
+      speechQueue.push(...result.speech);
+      void drainSpeech();
+    }
+  } catch (error) {
+    if (connection !== active) return;
+    canPost = false;
+    chat.markUnverified();
+    stopSpeech();
+    void stopAutomatic();
+    setConnectionStatus(errorMessage(error));
+  } finally {
+    if (connection === active) {
+      updateControls();
+      window.setTimeout(() => void pollChat(active), POLL_MS);
+    }
+  }
+}
+
+function renderChat(): void {
+  const nearBottom =
+    chatMessages.scrollHeight - chatMessages.clientHeight - chatMessages.scrollTop < 60;
+  const rows = chat.visibleMessages();
+  chatEmpty.hidden = rows.length > 0;
+  chatMessages.replaceChildren(
+    ...rows.map((message) => {
+      const row = document.createElement("li");
+      row.className = "chat-row";
+      row.dataset.own = String(message.own);
+      const avatar = document.createElement("span");
+      avatar.className = "avatar";
+      avatar.ariaHidden = "true";
+      avatar.textContent = message.own ? "自" : (Array.from(message.author)[0] ?? "―");
+      const content = document.createElement("div");
+      const author = document.createElement("span");
+      author.className = "author";
+      author.textContent = message.own ? `自分 · ${message.author}` : message.author;
+      content.append(author);
+      if (message.timestamp) {
+        const time = document.createElement("span");
+        time.className = "timestamp";
+        time.textContent = message.timestamp;
+        content.append(time);
+      }
+      const body = document.createElement("p");
+      body.textContent = message.text;
+      content.append(body);
+      row.append(avatar, content);
+      return row;
+    }),
+  );
+  if (nearBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function stopSpeech(): void {
+  if (!speaking && !speechQueue.length) return;
+  speechQueue.length = 0;
+  speechRevision += 1;
+  void invoke("cancel_speech", { revision: speechRevision }).catch((error: unknown) => {
+    showMessage(speechError, errorMessage(error));
+  });
+}
+
+async function drainSpeech(): Promise<void> {
+  if (speaking) return;
+  speaking = true;
+  try {
+    while (speechQueue.length) {
+      const text = speechQueue.shift();
+      if (!text || speechMode === "off") break;
+      const revision = speechRevision;
+      try {
+        await invoke("speak_comment", { revision, text });
+        showMessage(speechError);
+      } catch (error) {
+        if (revision === speechRevision) showMessage(speechError, errorMessage(error));
+      }
+    }
+  } finally {
+    speaking = false;
+  }
+}
+
+function appendDraft(text: string): void {
+  editor.value = editor.value.trimEnd() ? `${editor.value.trimEnd()}\n${text}` : text;
+  updateControls();
+}
+
+async function transmit(text: string, useAutomatic: boolean): Promise<boolean> {
+  const active = connection;
+  if (!active || connecting || !canPost || pendingSend || (useAutomatic && !automatic)) {
+    return false;
+  }
+  if (text.length > COMMENT_LENGTH) {
+    showMessage(sendStatus, `${COMMENT_LENGTH} 文字以内に編集してください。`);
+    return false;
+  }
+
+  const expectedEpoch = snapshot?.epoch;
+  if (!expectedEpoch) return false;
+
+  const originalDraft = editor.value;
+  pendingSend = active;
+  updateControls();
+  showMessage(sendStatus, "送信結果を確認しています");
+  try {
+    const result = await invoke<SendOutcome>("submit_comment", {
+      session: active.session,
+      text,
+      automatic: useAutomatic,
+      revision: automaticRevision,
+      expectedEpoch,
+    });
+    if (active !== connection) return false;
+    if (result.status === "sent") {
+      if (!useAutomatic && editor.value === originalDraft) editor.value = "";
+      showMessage(sendStatus, result.message || "送信しました。");
+      return true;
+    }
+    await stopAutomatic(result.message);
+    return false;
+  } catch (error) {
+    if (active === connection) await stopAutomatic(errorMessage(error));
+    return false;
+  } finally {
+    if (pendingSend === active) pendingSend = undefined;
+    updateControls();
+  }
+}
+
+async function drainAutomatic(): Promise<void> {
+  while (pendingAutomatic.length) {
+    if (!automatic || pendingSend) return;
+    const text = pendingAutomatic.shift();
+    if (text && !(await transmit(text, true))) {
+      appendDraft(text);
+      break;
+    }
+  }
+}
+
+async function switchAutomatic(): Promise<void> {
+  if (!autoToggle.checked) {
+    await stopAutomatic();
+    return;
+  }
+  const active = connection;
+  if (!active || connecting || !canPost) return;
+  arming = true;
+  updateControls();
+  try {
+    await invoke("set_automatic", {
+      session: active.session,
+      revision: ++automaticRevision,
+      enabled: true,
+    });
+    if (active === connection && arming) {
+      automatic = true;
+      showMessage(sendStatus);
+    }
+  } catch (error) {
+    if (active === connection) showMessage(sendStatus, errorMessage(error));
+  } finally {
+    arming = false;
+    updateControls();
+  }
+}
+
+async function populateMicrophones(requestAccess: boolean): Promise<void> {
+  try {
+    const selected = microphone.value;
+    const microphones = await listMicrophones({ requestAccess });
+    microphone.replaceChildren(
+      new Option("既定のマイク", ""),
+      ...microphones.map(({ id, label }) => new Option(label, id)),
+    );
+    if (microphones.some(({ id }) => id === selected)) microphone.value = selected;
+  } catch (error) {
+    if (requestAccess) showMessage(recognitionError, errorMessage(error));
+  }
+}
+
+async function toggleRecognition(): Promise<void> {
+  if (recognition.state === "stopping") return;
+  if (recognition.state !== "idle") {
+    void stopAutomatic("認識を停止しました。");
+    try {
+      await recognition.stop();
+    } catch (error) {
+      showMessage(recognitionError, errorMessage(error));
+    }
+    return;
+  }
+  const key = apiKey.value.trim();
+  if (!key) {
+    showMessage(recognitionError, "選択した音声認識サービスの API キーを入力してください。");
+    apiKey.focus();
+    return;
+  }
+  showMessage(recognitionError);
+  try {
+    await recognition.start({
+      provider: provider.value === "grok" ? "grok" : "google",
+      apiKey: key,
+      language: language.value.trim() || "ja-JP",
+      recognitionVolumeThreshold: normalizeRecognitionVolumeThreshold(threshold.valueAsNumber),
+      boostPhrases: wordBoost.value
+        .split("\n")
+        .map((word) => word.trim())
+        .filter(Boolean),
+      deviceId: microphone.value,
+    });
+  } catch (error) {
+    showMessage(recognitionError, errorMessage(error));
+  }
+}
+
+const shortcutLabel = navigator.userAgent.includes("Mac") ? "⌘ + Shift + 9" : "Ctrl + Shift + 9";
+shortcut.textContent = shortcutLabel;
+
+connectionForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void openStream();
+});
+disconnectButton.addEventListener("click", () => void disconnect());
+loginButton.addEventListener("click", () => void openLogin());
+refreshMics.addEventListener("click", () => void populateMicrophones(true));
+provider.addEventListener("change", () => {
+  apiKey.value = "";
+  showMessage(recognitionError);
+});
+recognitionButton.addEventListener("click", () => void toggleRecognition());
+editor.addEventListener("input", updateControls);
+sendButton.addEventListener("click", async () => {
+  await transmit(editor.value.trim(), false);
+  void drainAutomatic();
+});
+autoToggle.addEventListener("change", () => void switchAutomatic());
+readout.addEventListener("change", (event) => {
+  const value = (event.target as HTMLInputElement).value;
+  if (value !== "body" && value !== "author-body" && value !== "off") return;
+  speechMode = value;
+  localStorage.setItem("speech-mode", value);
+  stopSpeech();
+  showMessage(speechError);
+});
+window.addEventListener("keydown", (event) => {
+  if (
+    !hasGlobalShortcut &&
+    event.code === "Digit9" &&
+    event.shiftKey &&
+    (event.metaKey || event.ctrlKey) &&
+    !event.repeat
+  ) {
+    event.preventDefault();
+    void toggleRecognition();
+  }
+});
+
+if (isTauri()) {
+  void listen("toggle-recognition", () => void toggleRecognition())
+    .then(() => invoke<boolean>("global_shortcut_available"))
+    .then((available) => {
+      hasGlobalShortcut = available;
+      if (!available) shortcut.textContent = `${shortcutLabel} · この画面内`;
+    })
+    .catch(() => {
+      shortcut.textContent = `${shortcutLabel} · この画面内`;
+    });
+}
+void populateMicrophones(false);

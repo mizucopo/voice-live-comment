@@ -1,0 +1,277 @@
+mod chrome;
+mod speech;
+
+use chrome::{ChatSnapshot, Chrome, SendOutcome};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+#[derive(Default)]
+struct Desktop {
+    browser: Mutex<Chrome>,
+    posting: Mutex<Posting>,
+    speech: speech::Speech,
+    shortcut_available: AtomicBool,
+}
+
+#[derive(Default)]
+struct Posting {
+    session: u32,
+    revision: u32,
+    automatic: bool,
+}
+
+impl Posting {
+    fn replace_session(&mut self) -> u32 {
+        self.session += 1;
+        self.revision = 0;
+        self.automatic = false;
+        self.session
+    }
+
+    fn check(&self, session: u32) -> Result<(), String> {
+        if self.session == session {
+            Ok(())
+        } else {
+            Err("接続先が切り替わりました。".into())
+        }
+    }
+
+    fn set_automatic(&mut self, session: u32, revision: u32, enabled: bool) -> Result<(), String> {
+        self.check(session)?;
+        if revision > self.revision {
+            self.revision = revision;
+            self.automatic = enabled;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct Connection {
+    session: u32,
+    target: String,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, String> {
+    mutex
+        .lock()
+        .map_err(|_| "アプリの接続状態を取得できません。アプリを再起動してください。".into())
+}
+
+async fn worker<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| "処理が中断されました。".to_owned())?
+}
+
+fn chrome_profile(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|directory| directory.join("chrome"))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
+    let profile = chrome_profile(&app)?;
+    let state = Arc::clone(&state);
+    let session = lock(&state.posting)?.replace_session();
+    worker(move || {
+        let mut browser = lock(&state.browser)?;
+        lock(&state.posting)?.check(session)?;
+        browser.open_login(&profile)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn connect_chat(
+    app: AppHandle,
+    state: State<'_, Arc<Desktop>>,
+    url: String,
+) -> Result<Connection, String> {
+    let profile = chrome_profile(&app)?;
+    let state = Arc::clone(&state);
+    let session = lock(&state.posting)?.replace_session();
+    worker(move || {
+        let mut browser = lock(&state.browser)?;
+        lock(&state.posting)?.check(session)?;
+        browser.disconnect();
+        let target = browser.connect(&profile, &url)?;
+        Ok(Connection { session, target })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn disconnect_chat(state: State<'_, Arc<Desktop>>, session: u32) -> Result<(), String> {
+    let state = Arc::clone(&state);
+    let next_session = {
+        let mut posting = lock(&state.posting)?;
+        posting.check(session)?;
+        posting.replace_session()
+    };
+    worker(move || {
+        let mut browser = lock(&state.browser)?;
+        if lock(&state.posting)?.session == next_session {
+            browser.disconnect();
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn chat_snapshot(
+    state: State<'_, Arc<Desktop>>,
+    session: u32,
+) -> Result<ChatSnapshot, String> {
+    let state = Arc::clone(&state);
+    worker(move || {
+        let mut browser = lock(&state.browser)?;
+        lock(&state.posting)?.check(session)?;
+        browser.snapshot()
+    })
+    .await
+}
+
+#[tauri::command]
+fn set_automatic(
+    state: State<'_, Arc<Desktop>>,
+    session: u32,
+    revision: u32,
+    enabled: bool,
+) -> Result<(), String> {
+    lock(&state.posting)?.set_automatic(session, revision, enabled)
+}
+
+#[tauri::command]
+async fn submit_comment(
+    state: State<'_, Arc<Desktop>>,
+    session: u32,
+    automatic: bool,
+    revision: u32,
+    expected_epoch: String,
+    text: String,
+) -> Result<SendOutcome, String> {
+    let state = Arc::clone(&state);
+    let text = text.trim().to_owned();
+    if text.is_empty() || text.encode_utf16().count() > 200 {
+        return Err("コメントを 1〜200 文字で入力してください。".into());
+    }
+
+    worker(move || {
+        let mut browser = lock(&state.browser)?;
+        browser.send(&text, &expected_epoch, || {
+            state.posting.lock().is_ok_and(|posting| {
+                posting.session == session
+                    && (!automatic || (posting.automatic && posting.revision == revision))
+            })
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn speak_comment(
+    state: State<'_, Arc<Desktop>>,
+    revision: u32,
+    text: String,
+) -> Result<(), String> {
+    let state = Arc::clone(&state);
+    worker(move || state.speech.speak(revision, &text)).await
+}
+
+#[tauri::command]
+fn cancel_speech(state: State<'_, Arc<Desktop>>, revision: u32) -> Result<(), String> {
+    state.speech.cancel(revision)
+}
+
+#[tauri::command]
+fn global_shortcut_available(state: State<'_, Arc<Desktop>>) -> bool {
+    state.shortcut_available.load(Ordering::Relaxed)
+}
+
+pub fn run() {
+    let state = Arc::new(Desktop::default());
+    tauri::Builder::default()
+        .manage(Arc::clone(&state))
+        .plugin(tauri_plugin_http::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = app.emit_to("main", "toggle-recognition", ());
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let available = app
+                .global_shortcut()
+                .register("CommandOrControl+Shift+9")
+                .is_ok();
+            app.state::<Arc<Desktop>>()
+                .shortcut_available
+                .store(available, Ordering::Relaxed);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            connect_chat,
+            open_login,
+            disconnect_chat,
+            chat_snapshot,
+            set_automatic,
+            submit_comment,
+            speak_comment,
+            cancel_speech,
+            global_shortcut_available
+        ])
+        .build(tauri::generate_context!())
+        .expect("could not initialize Voice Live Comment")
+        .run(move |_, event| {
+            if let RunEvent::Exit = event {
+                let _ = state.speech.cancel(u32::MAX);
+                if let Ok(mut posting) = state.posting.lock() {
+                    posting.replace_session();
+                }
+                if let Ok(mut browser) = state.browser.lock() {
+                    browser.disconnect();
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Posting;
+
+    #[test]
+    fn delayed_enable_cannot_rearm_after_stop() {
+        let mut posting = Posting::default();
+        let session = posting.replace_session();
+        posting.set_automatic(session, 2, false).unwrap();
+        posting.set_automatic(session, 1, true).unwrap();
+        assert!(!posting.automatic);
+    }
+
+    #[test]
+    fn replacing_the_target_disables_auto_and_rejects_stale_arming() {
+        let mut posting = Posting::default();
+        let first = posting.replace_session();
+        posting.set_automatic(first, 1, true).unwrap();
+        let second = posting.replace_session();
+        assert!(!posting.automatic);
+        assert!(posting.set_automatic(first, 2, true).is_err());
+        posting.set_automatic(second, 1, true).unwrap();
+        assert!(posting.automatic);
+    }
+}

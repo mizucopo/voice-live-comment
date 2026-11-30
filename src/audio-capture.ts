@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-deprecated -- Chrome向け既存録音処理はScriptProcessorNodeを使用する。 */
+/* eslint-disable @typescript-eslint/no-deprecated -- 音声処理には既存のScriptProcessorNodeを使用する。 */
 
 import { AudioResampler } from "./audio-resampler.js";
 
@@ -12,6 +12,12 @@ const PCM_LEADING_SILENCE_SAMPLES = Math.round((PCM_SAMPLE_RATE * PCM_LEADING_SI
 
 export type RecordingFormat = "pcm16" | "webm";
 
+export type AudioCaptureOptions = {
+  recordingFormat?: RecordingFormat;
+  deviceId?: string;
+  onInputEnded?: () => void;
+};
+
 type TimedChunk<T> = {
   data: T;
   capturedFromMs: number;
@@ -20,6 +26,8 @@ type TimedChunk<T> = {
 
 export class AudioCapture {
   private readonly recordingFormat: RecordingFormat;
+  private readonly deviceId: string | undefined;
+  private readonly onInputEnded: (() => void) | undefined;
   private stream: MediaStream | null;
   private currentAudioContext: AudioContext | null;
   private currentMediaRecorder: MediaRecorder | null;
@@ -40,8 +48,10 @@ export class AudioCapture {
   private segmentId = 0;
   private lastPcmCapturedToMs = 0;
 
-  constructor({ recordingFormat = "webm" }: { recordingFormat?: RecordingFormat } = {}) {
+  constructor({ recordingFormat = "webm", deviceId, onInputEnded }: AudioCaptureOptions = {}) {
     this.recordingFormat = recordingFormat;
+    this.deviceId = deviceId;
+    this.onInputEnded = onInputEnded;
     this.stream = null;
     this.currentAudioContext = null;
     this.currentMediaRecorder = null;
@@ -63,10 +73,27 @@ export class AudioCapture {
   }
 
   async start(): Promise<void> {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices) throw new Error("この環境ではマイクにアクセスできません。");
+
+    const audio =
+      this.deviceId === undefined
+        ? true
+        : {
+            ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
+            echoCancellation: true,
+            noiseSuppression: true,
+          };
+    const stream = await mediaDevices.getUserMedia({ audio });
     this.stream = stream;
 
     try {
+      const onInputEnded = this.onInputEnded;
+      if (onInputEnded) {
+        for (const track of stream.getAudioTracks()) {
+          track.addEventListener("ended", onInputEnded, { once: true });
+        }
+      }
       const audioContext = new AudioContext();
       this.currentAudioContext = audioContext;
       const source = audioContext.createMediaStreamSource(stream);
@@ -101,30 +128,13 @@ export class AudioCapture {
       if (this.recordingFormat === "webm") {
         this.startMediaRecorderSegment(startedAtMs);
       }
+      if (audioContext.state === "suspended") await audioContext.resume();
     } catch (e) {
-      // 部分初期化済みリソースの解放
       try {
-        if (this.scriptProcessor) {
-          try {
-            this.scriptProcessor.disconnect();
-          } catch {
-            // Cleanup remains best-effort.
-          }
-        }
-        if (this.currentAudioContext && this.currentAudioContext.state !== "closed") {
-          try {
-            await this.currentAudioContext.close();
-          } catch {
-            // Cleanup remains best-effort.
-          }
-        }
-        stream.getTracks().forEach((track) => {
-          track.stop();
-        });
+        await this.stop();
       } catch {
         // Cleanup remains best-effort.
       }
-      this.stream = null;
       throw e;
     }
   }
@@ -334,24 +344,24 @@ export class AudioCapture {
   }
 
   async stop(): Promise<void> {
+    const stream = this.stream;
+    this.stream = null;
+    for (const track of stream?.getTracks() ?? []) track.stop();
+
     if (this.currentMediaRecorder && this.currentMediaRecorder.state !== "inactive") {
       this.currentMediaRecorder.stop();
     }
     if (this.scriptProcessor) {
+      this.scriptProcessor.onaudioprocess = null;
       this.scriptProcessor.disconnect();
+      this.scriptProcessor = null;
     }
     if (this.currentAudioContext && this.currentAudioContext.state !== "closed") {
       try {
         await this.currentAudioContext.close();
       } catch {
-        // close() が失敗してもストリーム解放は継続
+        // マイクの入力は先に停止済み。
       }
-    }
-    if (this.stream) {
-      this.stream.getTracks().forEach((track) => {
-        track.stop();
-      });
-      this.stream = null;
     }
   }
 

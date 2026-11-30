@@ -1,6 +1,6 @@
 {
   "version": {
-    "scheme": "chrome",
+    "scheme": "semver",
 
     "sources": [
       {
@@ -9,9 +9,14 @@
         "key": ["version"]
       },
       {
-        "path": "src/manifest.json",
+        "path": "src-tauri/tauri.conf.json",
         "format": "json",
         "key": ["version"]
+      },
+      {
+        "path": "src-tauri/Cargo.toml",
+        "format": "toml",
+        "key": ["package", "version"]
       }
     ],
     "locks": [
@@ -26,13 +31,20 @@
         "format": "json",
         "key": ["packages", "", "version"],
         "optional": true
+      },
+      {
+        "path": "src-tauri/Cargo.lock",
+        "format": "toml-lock",
+        "package": "voice-live-comment",
+
+        "optional": true
       }
     ]
   },
   "publication": {
     "release_tag": "{version}",
     "github_release": true,
-    "release_paths": ["package.json", "src/manifest.json"],
+    "release_paths": ["package.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml"],
     "latest_image": null,
     "images": []
   }

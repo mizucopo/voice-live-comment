@@ -1,0 +1,22 @@
+[package]
+name = "voice-live-comment"
+version = "2.1.1"
+description = "Voice Live Comment"
+authors = ["\u307f\u305a"]
+edition = "2024"
+
+[lib]
+name = "voice_live_comment_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.6.3", features = [] }
+
+[dependencies]
+tauri = { version = "2.11.3", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-http = "2"
+tungstenite = "0.29"
+url = "2"

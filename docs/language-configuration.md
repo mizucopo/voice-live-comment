@@ -5,6 +5,14 @@ repo-template 側を変更してから、専用ブランチで通常の `copier 
 生成値と製品固有の値が同じ箇所で変わり競合した場合は、テストして解決する。
 最初から上書きする `copier recopy` は通常の更新に使わない。
 
+## Rust / Cargo
+
+- Rust edition、`rust-toolchain.toml` の共通コンポーネント、
+  fmt／Clippy（警告をエラー扱い）／test の品質検査は上流が管理する。
+- ツールチェーンは Copier の `rust_version` で選ぶ。Cargo の `rust-version`（MSRV）、
+  リリース済みバージョン、workspace、crate 名、依存・features、`Cargo.lock`、
+  build script と配布時の追加処理は製品側で管理する。
+
 ## Node / npm
 
 - Oxlint、Prettier、TypeScript、Vitest の共通設定、共通の開発ツールと

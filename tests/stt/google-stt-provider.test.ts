@@ -40,15 +40,14 @@ describe("GoogleSttProvider", () => {
     const onResult = vi.fn();
     provider.onResult(onResult);
 
-    const audioBlob = new Blob(["fake-audio"], { type: "audio/webm;codecs=opus" });
-    audioBlob.arrayBuffer = () => Promise.resolve(new TextEncoder().encode("fake-audio").buffer);
+    const audioBlob = createAudioBlob();
     await provider.sendAudio(audioBlob);
 
     expect(mockFetch).toHaveBeenCalledWith(
-      "https://speech.googleapis.com/v1/speech:recognize?key=test-api-key",
+      "https://speech.googleapis.com/v1/speech:recognize",
       expect.objectContaining({
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": "test-api-key" },
       }),
     );
 
@@ -56,10 +55,12 @@ describe("GoogleSttProvider", () => {
     const requestBody = fetchCall?.[1]?.body;
     if (typeof requestBody !== "string") throw new Error("JSONリクエストが送信されていません");
     const body = JSON.parse(requestBody) as {
-      config: { encoding: string; languageCode: string };
+      config: { encoding: string; languageCode: string; sampleRateHertz: number };
       audio: { content: string };
     };
-    expect(body.config.encoding).toBe("WEBM_OPUS");
+    expect(provider.recordingFormat).toBe("pcm16");
+    expect(body.config.encoding).toBe("LINEAR16");
+    expect(body.config.sampleRateHertz).toBe(16000);
     expect(body.config.languageCode).toBe("ja-JP");
     expect(body.audio.content).toBeDefined();
 
@@ -71,9 +72,7 @@ describe("GoogleSttProvider", () => {
     const onError = vi.fn();
     provider.onError(onError);
 
-    const audioBlob = new Blob(["fake-audio"], { type: "audio/webm" });
-    audioBlob.arrayBuffer = () => Promise.resolve(new TextEncoder().encode("fake-audio").buffer);
-    await provider.sendAudio(audioBlob);
+    await provider.sendAudio(createAudioBlob());
 
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
     expect(mockFetch).not.toHaveBeenCalled();
@@ -90,15 +89,13 @@ describe("GoogleSttProvider", () => {
     const onError = vi.fn();
     provider.onError(onError);
 
-    const audioBlob = new Blob(["fake-audio"], { type: "audio/webm" });
-    audioBlob.arrayBuffer = () => Promise.resolve(new TextEncoder().encode("fake-audio").buffer);
-    await provider.sendAudio(audioBlob);
+    await provider.sendAudio(createAudioBlob());
 
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
   });
 
   function createAudioBlob(): Blob {
-    const blob = new Blob(["fake-audio"], { type: "audio/webm" });
+    const blob = new Blob(["fake-audio"], { type: "audio/l16;rate=16000" });
     blob.arrayBuffer = () => Promise.resolve(new TextEncoder().encode("fake-audio").buffer);
     return blob;
   }

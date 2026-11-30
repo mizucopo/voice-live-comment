@@ -23,8 +23,13 @@
       "files": ["**/*.ts"],
       "plugins": ["typescript"],
       "env": {
-        "browser": true,
-        "webextensions": true
+        "browser": true
+      }
+    },
+    {
+      "files": ["vite.config.ts", "vitest.config.ts"],
+      "env": {
+        "node": true
       }
     }
   ]
