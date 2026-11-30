@@ -166,7 +166,10 @@ function restoreAutomatic(saved: AutomaticDestination, next: ChatSnapshot): void
     ? saved.account.toLowerCase() === next.account.toLowerCase()
     : saved.accountPhoto === next.accountPhoto;
   if (sameAccount) void startAutomatic();
-  else void stopAutomatic("投稿アカウントが変わったため、自動投稿を停止しました。");
+  // A changed photo alone cannot rule out the previously verified handle.
+  else if (hasHandles || !saved.account) {
+    void stopAutomatic("投稿アカウントが変わったため、自動投稿を停止しました。");
+  }
 }
 
 function showMessage(target: HTMLElement, message = ""): void {

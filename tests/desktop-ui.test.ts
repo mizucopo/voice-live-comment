@@ -144,6 +144,7 @@ describe("Voice Live Comment の投稿操作", () => {
 
   it("保存済みの ON は次回起動で投稿先を確認してから復元する", async () => {
     confirmSend = true;
+    snapshot = { ...initialSnapshot, accountPhoto: "previous-photo" };
     await connect();
     await enableAutomatic();
 
@@ -168,12 +169,12 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
 
-    snapshot = { ...initialSnapshot, account: "", accountPhoto: "abcdefghijklmnopqrstuvwxyz" };
+    snapshot = { ...initialSnapshot, account: "", accountPhoto: "new-photo" };
     await vi.advanceTimersByTimeAsync(1000);
     expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
 
-    snapshot = initialSnapshot;
+    snapshot = { ...initialSnapshot, accountPhoto: "new-photo" };
     await vi.advanceTimersByTimeAsync(1000);
     mocks.recognize("次回起動の候補");
     await vi.waitFor(() =>
