@@ -1,6 +1,7 @@
 {
   "version": {
     "scheme": "chrome",
+
     "sources": [
       {
         "path": "package.json",
