@@ -74,7 +74,8 @@ impl SendOutcome {
     fn unknown() -> Self {
         Self {
             status: SendStatus::Unknown,
-            message: "送信結果を確認できません。専用 Chrome のチャットを確認してください。".into(),
+            message: "送信結果を確認できません。配信のライブチャットで投稿を確認してください。"
+                .into(),
         }
     }
 }
@@ -301,7 +302,13 @@ impl Session {
         let previous = fs::read_to_string(&port_file).ok();
         let process = start_chrome(
             profile,
-            &["--remote-debugging-port=0", "--no-startup-window"],
+            &[
+                "--headless",
+                // Keep the desktop watch layout with room for live chat.
+                "--window-size=1280,900",
+                "--remote-debugging-port=0",
+                "--no-startup-window",
+            ],
         )?;
         let mut session = Self {
             process,
@@ -331,13 +338,12 @@ impl Session {
         };
 
         let mut cdp = Cdp::connect(endpoint).map_err(chrome_error)?;
+        let version: BrowserVersion = cdp
+            .call("Browser.getVersion", json!({}), None)
+            .map_err(chrome_error)?;
         // Only attach to the tab returned from our own CreateTarget request.
         let target: CreatedTarget = cdp
-            .call(
-                "Target.createTarget",
-                json!({ "url": "about:blank", "newWindow": true }),
-                None,
-            )
+            .call("Target.createTarget", json!({ "url": "about:blank" }), None)
             .map_err(chrome_error)?;
         let attached: Attached = cdp
             .call(
@@ -346,6 +352,13 @@ impl Session {
                 None,
             )
             .map_err(chrome_error)?;
+        // YouTube Live Chat rejects the HeadlessChrome product name even on current Chrome.
+        cdp.call::<Value>(
+            "Emulation.setUserAgentOverride",
+            json!({ "userAgent": version.user_agent.replace("HeadlessChrome/", "Chrome/") }),
+            Some(&attached.session_id),
+        )
+        .map_err(chrome_error)?;
         session.attached = attached.session_id;
         session.cdp = Some(cdp);
         Ok(session)
@@ -392,7 +405,7 @@ impl Session {
         self.last_posting_epoch.clear();
         let result: Option<ChatSnapshot> = self.evaluate("snapshot", &Value::Null)?;
         let snapshot = result.unwrap_or_else(|| ChatSnapshot {
-            message: "専用 Chrome でログインを完了し、接続先の視聴ページに戻ってください。".into(),
+            message: "接続先の配信ページを確認できません。ログインが必要な場合は「Googleログイン」を押し、配信に接続し直してください。".into(),
             ..ChatSnapshot::default()
         });
         if snapshot.can_post {
@@ -483,6 +496,12 @@ impl Drop for Session {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserVersion {
+    user_agent: String,
 }
 
 #[derive(Deserialize)]

@@ -270,7 +270,7 @@ async function pollChat(active: Connection): Promise<void> {
     snapshot = next;
     canPost = next.ready && next.canPost;
     targetTitle.textContent = next.title ? `${next.title} · ${active.target}` : active.target;
-    let status = "専用 Chrome のライブチャットを確認してください";
+    let status = "ライブチャットに接続しています";
     if (next.ready) {
       status = canPost ? "ライブチャットに接続中" : "閲覧中 · 投稿できません";
     }
