@@ -20,7 +20,7 @@ function snapshot(messages: ChatMessage[], options: Partial<ChatSnapshot> = {}):
     canPost: true,
     identityKnown: true,
     account: "@me",
-    postingAccount: "@me",
+    accountPhoto: "",
     message: "",
     messages,
     ...options,

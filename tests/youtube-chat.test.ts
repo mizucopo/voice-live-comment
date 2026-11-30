@@ -140,7 +140,7 @@ describe("the Chrome live chat bridge", () => {
       ready: true,
       canPost: true,
       account: "@my-channel",
-      postingAccount: "@my-channel",
+      accountPhoto: "",
     });
     expect(snapshot.messages).toMatchObject([
       {
@@ -260,12 +260,12 @@ describe("the Chrome live chat bridge", () => {
     const photoOnly = page.ready();
     expect(photoOnly).toMatchObject({
       account: "",
-      postingAccount: "abcdefghijklmnopqrstuvwxyz",
+      accountPhoto: "abcdefghijklmnopqrstuvwxyz",
       canPost: true,
     });
 
     document.querySelector("#avatar-btn img")?.setAttribute("src", `${avatar}-different=s88`);
-    expect(page.ready()).toMatchObject({ ready: true, canPost: false, postingAccount: "" });
+    expect(page.ready()).toMatchObject({ ready: true, canPost: false, accountPhoto: "" });
     expect(
       page.call("prepare", { epoch: photoOnly.epoch, text: "投稿内容", token: "1" }).status,
     ).toBe("blocked");

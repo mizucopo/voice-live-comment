@@ -34,7 +34,7 @@ pub struct ChatSnapshot {
     pub epoch: String,
     pub title: String,
     pub account: String,
-    pub posting_account: String,
+    pub account_photo: String,
     pub message: String,
     pub messages: Vec<ChatMessage>,
 }

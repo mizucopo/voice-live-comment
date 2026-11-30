@@ -31,7 +31,7 @@ const initialSnapshot: ChatSnapshot = {
   epoch: "first",
   title: "テスト配信",
   account: "@me",
-  postingAccount: "@me",
+  accountPhoto: "",
   message: "",
   messages: [],
 };
@@ -168,6 +168,11 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
 
+    snapshot = { ...initialSnapshot, account: "", accountPhoto: "abcdefghijklmnopqrstuvwxyz" };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
+
     snapshot = initialSnapshot;
     await vi.advanceTimersByTimeAsync(1000);
     mocks.recognize("次回起動の候補");
@@ -237,12 +242,23 @@ describe("Voice Live Comment の投稿操作", () => {
     await connect();
     await enableAutomatic();
     await restartDesktop();
-    snapshot = { ...snapshot, account: "@other", postingAccount: "@other" };
+    snapshot = { ...snapshot, account: "@other" };
     await connect();
     mocks.recognize("別のアカウントの候補");
     expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("別のアカウントの候補");
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
+  });
+
+  it("同じプロフィール画像で本人確認できればハンドルが表示されなくても復元する", async () => {
+    const accountPhoto = "abcdefghijklmnopqrstuvwxyz";
+    snapshot = { ...initialSnapshot, accountPhoto };
+    await connect();
+    await enableAutomatic();
+    await restartDesktop();
+    snapshot = { ...initialSnapshot, account: "", accountPhoto };
+    await connect();
+    await vi.waitFor(() => expect(find("#automatic-status").dataset.active).toBe("true"));
   });
 
   it("投稿先を確認する前に音声認識が停止したら保存済みの ON を解除する", async () => {

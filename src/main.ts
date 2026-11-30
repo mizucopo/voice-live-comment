@@ -11,7 +11,7 @@ import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
 type Connection = { session: number; target: string };
 type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
-type AutomaticDestination = { target: string; account: string };
+type AutomaticDestination = { target: string; account: string; accountPhoto: string };
 
 const POLL_MS = 750;
 const COMMENT_LENGTH = 200;
@@ -142,13 +142,31 @@ function loadAutomaticDestination(): AutomaticDestination | undefined {
   const saved = localStorage.getItem(AUTOMATIC_DESTINATION_SETTING);
   if (!saved) return;
   try {
-    const [target, account]: unknown[] = JSON.parse(saved);
-    if (typeof target === "string" && target && typeof account === "string" && account) {
-      return { target, account };
+    const value: unknown = JSON.parse(saved);
+    if (!Array.isArray(value)) return;
+    const [target, account, accountPhoto]: unknown[] = value;
+    if (
+      typeof target === "string" &&
+      target &&
+      typeof account === "string" &&
+      typeof accountPhoto === "string" &&
+      (account || accountPhoto)
+    ) {
+      return { target, account, accountPhoto };
     }
   } catch {
     return;
   }
+}
+
+function restoreAutomatic(saved: AutomaticDestination, next: ChatSnapshot): void {
+  const hasHandles = saved.account && next.account;
+  if (!hasHandles && !(saved.accountPhoto && next.accountPhoto)) return;
+  const sameAccount = hasHandles
+    ? saved.account.toLowerCase() === next.account.toLowerCase()
+    : saved.accountPhoto === next.accountPhoto;
+  if (sameAccount) void startAutomatic();
+  else void stopAutomatic("投稿アカウントが変わったため、自動投稿を停止しました。");
 }
 
 function showMessage(target: HTMLElement, message = ""): void {
@@ -300,8 +318,7 @@ async function pollChat(active: Connection): Promise<void> {
     if ((automatic || arming) && (!canPost || documentChanged || accountChanged)) {
       void stopAutomatic("投稿先を確認できなくなったため、自動投稿を停止しました。");
     } else if (restoreAutomaticFor && !arming && canPost) {
-      if (restoreAutomaticFor.account === next.postingAccount) void startAutomatic();
-      else void stopAutomatic("投稿アカウントが変わったため、自動投稿を停止しました。");
+      restoreAutomatic(restoreAutomaticFor, next);
     }
     const result = chat.observe(next, speechMode);
     if (result.changed) renderChat();
@@ -448,8 +465,8 @@ async function drainAutomatic(): Promise<void> {
 
 async function startAutomatic(): Promise<void> {
   const active = connection;
-  const account = snapshot?.postingAccount;
-  if (!active || !account || connecting || !canPost || arming) return;
+  const verified = snapshot;
+  if (!active || !verified || connecting || !canPost || arming) return;
   const revision = ++automaticRevision;
   arming = true;
   updateControls();
@@ -460,7 +477,10 @@ async function startAutomatic(): Promise<void> {
       enabled: true,
     });
     if (active === connection && revision === automaticRevision) {
-      localStorage.setItem(AUTOMATIC_DESTINATION_SETTING, JSON.stringify([active.target, account]));
+      localStorage.setItem(
+        AUTOMATIC_DESTINATION_SETTING,
+        JSON.stringify([active.target, verified.account, verified.accountPhoto]),
+      );
       restoreAutomaticFor = undefined;
       automatic = true;
       showMessage(sendStatus);
