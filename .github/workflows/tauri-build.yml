@@ -505,7 +505,7 @@ jobs:
           set -euo pipefail
           artifact_dir="$RUNNER_TEMP/release-assets"
           if [ "$(find "$artifact_dir" -maxdepth 1 -type f | wc -l)" -ne 3 ]; then
-            echo "::error::Expected exactly three distribution ZIPs."
+            echo "::error::Unexpected number of distribution ZIPs."
             exit 1
           fi
           for platform in windows-x64 windows-arm64 macos-arm64; do

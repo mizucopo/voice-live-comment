@@ -1,4 +1,4 @@
-_commit: e815e3e
+_commit: f509b74
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -10,6 +10,7 @@ repo_template_policy_ruleset_source: false
 rust_version: stable
 tauri_distribution_licenses:
 - LICENSE.txt
+tauri_distribution_smoke: false
 tauri_identifier: dev.mizu.voice-live-comment
 tauri_native_pr_targets:
 - x86_64-pc-windows-msvc
@@ -17,6 +18,11 @@ tauri_native_pr_targets:
 - aarch64-apple-darwin
 tauri_package_name: voice-live-comment
 tauri_product_name: Voice Live Comment
+tauri_release_commit: main
+tauri_release_targets:
+- x86_64-pc-windows-msvc
+- aarch64-pc-windows-msvc
+- aarch64-apple-darwin
 tauri_version: 2.1.1
 use_chrome_extension: false
 use_dependabot_docker_compose: false
