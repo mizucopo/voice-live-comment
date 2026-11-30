@@ -1,0 +1,273 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const source = readFileSync("src-tauri/src/youtube_chat.js", "utf8");
+const videoId = "rFZHOHl-L8A";
+const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+const chatUrl = "https://www.youtube.com/live_chat?continuation=opaque";
+
+type Result = {
+  ready?: boolean;
+  canPost?: boolean;
+  epoch?: string;
+  account?: string;
+  status?: string;
+  before?: string[];
+  messages?: {
+    id: string;
+    own: boolean;
+    ownershipKnown: boolean;
+    text: string;
+    timestamp: string;
+  }[];
+};
+
+type Bridge = (action: string, target: string, data?: object) => Result;
+
+function row(id: string, author: string, text: string): string {
+  return `<yt-live-chat-text-message-renderer id="${id}">
+    <yt-live-chat-author-chip><span id="author-name">${author}</span></yt-live-chat-author-chip>
+    <span id="timestamp">12:12 PM</span><span id="message">${text}</span>
+  </yt-live-chat-text-message-renderer>`;
+}
+
+function fixture() {
+  document.body.innerHTML = `<ytd-watch-flexy video-id="${videoId}">
+    <ytd-watch-metadata><h1>配信タイトル</h1></ytd-watch-metadata>
+    <ytd-live-chat-frame><iframe id="chatframe"></iframe></ytd-live-chat-frame>
+  </ytd-watch-flexy>`;
+  const watch = document.querySelector("ytd-watch-flexy")!;
+  const frame = document.querySelector("iframe")!;
+  const chat = frame.contentDocument!;
+  chat.body.innerHTML = `<yt-live-chat-app>
+    <yt-live-chat-header-renderer><div id="view-selector">
+      <button id="label" aria-expanded="false"><span id="label-text">チャット</span></button>
+      <div id="menu">
+        <a aria-selected="false"><div role="option"><div id="item-with-badge"><div class="item">トップチャット</div></div></div></a>
+        <a aria-selected="true"><div role="option"><div id="item-with-badge"><div class="item">チャット</div></div></div></a>
+      </div>
+    </div></yt-live-chat-header-renderer>
+    <yt-live-chat-item-list-renderer><div id="items">
+      ${row("first", "@speaker", 'こんにちは<img alt="😀">')}
+      ${row("own", "@my-channel", "自分の発言")}
+      <yt-live-chat-paid-message-renderer id="paid">スーパーチャット</yt-live-chat-paid-message-renderer>
+    </div></yt-live-chat-item-list-renderer>
+    <yt-live-chat-message-input-renderer>
+      <span id="author-name">@my-channel</span>
+      <yt-live-chat-text-input-field-renderer><div id="input" contenteditable="true"></div></yt-live-chat-text-input-field-renderer>
+      <div id="send-button"><button>送信</button></div>
+    </yt-live-chat-message-input-renderer>
+  </yt-live-chat-app>`;
+  const input = chat.querySelector("#input")!;
+  const button = chat.querySelector("#send-button button")!;
+  const modeLabel = chat.querySelector("#label-text")!;
+  const modeTrigger = chat.querySelector("#label")!;
+  const topMode = chat.querySelectorAll("#menu > a")[0]!;
+  const liveMode = chat.querySelectorAll("#menu > a")[1]!;
+  const items = chat.querySelector("#items")!;
+  const click = vi.fn();
+  button.addEventListener("click", click);
+
+  for (const visible of [watch, frame, input, button, modeTrigger]) {
+    Object.defineProperty(visible, "getClientRects", { value: () => ({ length: 1 }) });
+  }
+
+  let iframeUrl = chatUrl;
+  let pageUrl = watchUrl;
+  let now = 0;
+  let navigate: (event: { destination: { url: string } }) => void = () => undefined;
+  const appWindow = {
+    get location() {
+      return new URL(pageUrl);
+    },
+    get top() {
+      return this;
+    },
+    performance: { timeOrigin: 1 },
+    navigation: {
+      addEventListener(_type: string, listener: typeof navigate) {
+        navigate = listener;
+      },
+    },
+  };
+  Object.defineProperty(chat, "URL", { get: () => iframeUrl });
+  const bridge = runInNewContext(source, {
+    document,
+    window: appWindow,
+    URL,
+    MutationObserver,
+    Date: { now: () => now },
+  }) as Bridge;
+  bridge("guard", videoId);
+
+  return {
+    input,
+    button,
+    items,
+    click,
+    composer: chat.querySelector("yt-live-chat-message-input-renderer")!,
+    modeLabel,
+    topMode,
+    liveMode,
+    changeFrame(url: string) {
+      iframeUrl = url;
+    },
+    navigate(url: string) {
+      pageUrl = url;
+      navigate({ destination: { url } });
+    },
+    call(action = "snapshot", data?: object) {
+      return bridge(action, videoId, data);
+    },
+    ready() {
+      bridge("snapshot", videoId);
+      now += 800;
+      return bridge("snapshot", videoId);
+    },
+  };
+}
+
+describe("the Chrome live chat bridge", () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("reads ordinary chat in arrival order and identifies the current channel", async () => {
+    const page = fixture();
+    const snapshot = page.ready();
+    expect(snapshot).toMatchObject({ ready: true, canPost: true, account: "@my-channel" });
+    expect(snapshot.messages).toMatchObject([
+      {
+        id: "first",
+        text: "こんにちは😀",
+        own: false,
+        ownershipKnown: true,
+        timestamp: "12:12 PM",
+      },
+      { id: "own", text: "自分の発言", own: true, ownershipKnown: true },
+    ]);
+    page.items.insertAdjacentHTML("beforeend", row("later", "@viewer", "新着"));
+    await Promise.resolve();
+    page.items.querySelector("#later")?.remove();
+    expect(page.call().messages?.map((message) => message.id)).toEqual(["first", "own", "later"]);
+  });
+
+  it.each([
+    { top: "トップチャット", live: "チャット" },
+    { top: "Chat destacado", live: "Chat en directo" },
+  ])("waits for $live instead of reading $top", ({ top, live }) => {
+    const page = fixture();
+    page.topMode.querySelector(".item")!.textContent = top;
+    page.liveMode.querySelector(".item")!.textContent = live;
+    page.modeLabel.textContent = top;
+    page.topMode.setAttribute("aria-selected", "true");
+    page.liveMode.setAttribute("aria-selected", "false");
+    const pickMode = vi.fn(() => {
+      page.modeLabel.textContent = live;
+      page.topMode.setAttribute("aria-selected", "false");
+      page.liveMode.setAttribute("aria-selected", "true");
+    });
+    page.liveMode.querySelector('[role="option"]')?.addEventListener("click", pickMode);
+    expect(page.call()).toMatchObject({ ready: false, messages: [] });
+    expect(pickMode).toHaveBeenCalledOnce();
+    expect(page.ready()).toMatchObject({ ready: true, canPost: true });
+
+    page.modeLabel.textContent = top;
+    expect(page.call()).toMatchObject({ ready: false, canPost: false, messages: [] });
+  });
+
+  it("does not guess the Live Chat option when the localized menu has extra choices", () => {
+    const page = fixture();
+    page.topMode.querySelector(".item")!.textContent = "Chat destacado";
+    page.liveMode.querySelector(".item")!.textContent = "Chat en directo";
+    page.modeLabel.textContent = "Chat destacado";
+    page.topMode.setAttribute("aria-selected", "true");
+    page.liveMode.setAttribute("aria-selected", "false");
+    page.liveMode.insertAdjacentHTML(
+      "afterend",
+      '<a aria-selected="false"><div role="option"><div id="item-with-badge"><div class="item">Sólo miembros</div></div></div></a>',
+    );
+    const pickMode = vi.fn();
+    page.liveMode.querySelector('[role="option"]')?.addEventListener("click", pickMode);
+    expect(page.ready()).toMatchObject({ ready: false, canPost: false, messages: [] });
+    expect(pickMode).not.toHaveBeenCalled();
+  });
+
+  it("does not assume authorship when account identity is unavailable", () => {
+    const page = fixture();
+    page.composer.remove();
+    expect(page.ready()).toMatchObject({ ready: true, canPost: false });
+    expect(page.call().messages).toMatchObject([
+      { own: false, ownershipKnown: false },
+      { own: false, ownershipKnown: false },
+    ]);
+  });
+
+  it("compares handles before photos and suspends posting if the account is changing", () => {
+    const page = fixture();
+    const avatar = "https://yt3.ggpht.com/ytc/abcdefghijklmnopqrstuvwxyz";
+    page.composer.insertAdjacentHTML(
+      "afterbegin",
+      `<span id="author-photo"><img src="${avatar}=s32"></span>`,
+    );
+    page.items
+      .querySelector("#first")
+      ?.insertAdjacentHTML(
+        "afterbegin",
+        `<span id="author-photo"><img src="${avatar}=s24"></span>`,
+      );
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      `<ytd-masthead><button id="avatar-btn"><img src="${avatar}=s88"></button></ytd-masthead>`,
+    );
+    const snapshot = page.ready();
+    expect(snapshot.messages?.[0]).toMatchObject({ own: false, ownershipKnown: true });
+    expect(snapshot.canPost).toBe(true);
+
+    document.querySelector("#avatar-btn img")?.setAttribute("src", `${avatar}-different=s88`);
+    expect(page.ready()).toMatchObject({ ready: true, canPost: false });
+    expect(
+      page.call("prepare", { epoch: snapshot.epoch, text: "投稿内容", token: "1" }).status,
+    ).toBe("blocked");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("blocks a different iframe video and does not resume a stale watch DOM after navigation", () => {
+    const page = fixture();
+    const data = { epoch: page.ready().epoch, text: "投稿内容", token: "1" };
+    page.changeFrame("https://www.youtube.com/live_chat?v=jfKfPfyJRdk");
+    expect(page.call("prepare", data).status).toBe("blocked");
+    page.changeFrame("https://www.youtube.com/live_chat_replay?v=rFZHOHl-L8A");
+    expect(page.call()).toMatchObject({ ready: false, messages: [] });
+    page.changeFrame(chatUrl);
+    page.navigate("https://www.youtube.com/watch?v=jfKfPfyJRdk");
+    page.navigate(watchUrl);
+    expect(page.ready()).toMatchObject({ ready: false, canPost: false });
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("clicks send at most once and preserves edits it did not make", () => {
+    const page = fixture();
+    const data = { epoch: page.ready().epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
+    expect(page.input.textContent).toBe("投稿内容");
+    expect(page.call("send", data)).toMatchObject({
+      status: "submitted",
+      before: ["first", "own"],
+    });
+    expect(page.call("send", data).status).toBe("blocked");
+    expect(page.click).toHaveBeenCalledOnce();
+
+    page.input.textContent = "別の下書き";
+    expect(page.call("prepare", { ...data, token: "2" }).status).toBe("blocked");
+    expect(page.input.textContent).toBe("別の下書き");
+    page.input.textContent = "";
+    expect(page.call("prepare", { ...data, token: "3" }).status).toBe("prepared");
+    page.input.textContent = "編集中";
+    expect(page.call("send", { ...data, token: "3" }).status).toBe("blocked");
+    page.call("cancel", { token: "3" });
+    expect(page.input.textContent).toBe("編集中");
+    expect(page.click).toHaveBeenCalledOnce();
+  });
+});

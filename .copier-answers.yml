@@ -1,34 +1,43 @@
-_commit: 78416da
+_commit: e815e3e
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
-chrome_extension_description: 音声認識でYouTube Liveにコメント投稿
-chrome_extension_name: Voice Live Comment
-chrome_extension_release_notes: Chrome Extension distribution package for {version}.
-chrome_extension_release_package_root_directory: .
-chrome_extension_version: 1.6.1
 node_version: '24'
 project_description: 音声認識でYouTube Liveにコメント投稿
 project_name: voice-live-comment
-project_version: 1.6.1
+project_version: 2.1.1
 repo_template_policy_ruleset_source: false
-use_chrome_extension: true
+rust_version: stable
+tauri_distribution_licenses:
+- LICENSE.txt
+tauri_identifier: dev.mizu.voice-live-comment
+tauri_native_pr_targets:
+- x86_64-pc-windows-msvc
+- aarch64-pc-windows-msvc
+- aarch64-apple-darwin
+tauri_package_name: voice-live-comment
+tauri_product_name: Voice Live Comment
+tauri_version: 2.1.1
+use_chrome_extension: false
 use_dependabot_docker_compose: false
 use_dependabot_github_actions: true
 use_docker: false
 use_gh_actions_bandit: false
 use_gh_actions_cargo_audit: false
-use_gh_actions_chrome_extension_release: true
 use_gh_actions_codeql: false
+use_gh_actions_native_pr: true
 use_gh_actions_release: false
+use_gh_actions_tauri_build: true
+use_gh_actions_tauri_homebrew_notify: false
 use_mit_license: true
+use_native_pr_hook: false
 use_python: false
 use_repo_template_policy: true
 use_rust: false
-use_tauri: false
+use_tauri: true
 use_version_management: true
 vitest_coverage: true
 vitest_environment: jsdom
 vitest_setup_files:
 - ./tests/setup.ts
-repo_template_tauri_branding_assets_created: false
+repo_template_tauri_branding_assets_created: true

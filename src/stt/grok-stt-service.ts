@@ -74,9 +74,9 @@ const JAPANESE_OR_LATIN_LETTER =
 
 type GrokWord = Record<string, unknown>;
 
-export type GrokSttMessage = {
+type GrokSttRequest = {
   apiKey: string;
-  audioBase64: string;
+  audio: Blob;
   language: string;
   boostPhrases?: string[];
 };
@@ -151,20 +151,11 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function base64ToBlob(base64: string, type: string): Blob {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type });
-}
-
 function createGrokSttRequestBody({
-  audioBase64,
+  audio,
   language,
   boostPhrases = [],
-}: Omit<GrokSttMessage, "apiKey">): FormData {
+}: GrokSttRequest): FormData {
   const formData = new FormData();
   const normalizedLanguage = normalizeGrokLanguage(language);
 
@@ -180,58 +171,52 @@ function createGrokSttRequestBody({
     formData.append("keyterm", phrase);
   }
 
-  formData.append("file", base64ToBlob(audioBase64, "audio/l16;rate=16000"), "audio.pcm");
+  formData.append("file", audio, "audio.pcm");
   return formData;
 }
 
-export async function recognizeGrokSpeech(message: GrokSttMessage): Promise<string> {
-  if (!message.apiKey) {
+export async function recognizeGrokSpeech(
+  request: GrokSttRequest,
+  fetchClient: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!request.apiKey) {
     throw new Error("xAI APIキーが設定されていません。設定画面で入力してください。");
   }
 
-  let lastError = new Error("Grok STTの変換に失敗しました");
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) return "";
+    const response = await fetchClient(GROK_STT_ENDPOINT, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${request.apiKey}` },
+      body: createGrokSttRequestBody(request),
+      ...(signal === undefined ? {} : { signal }),
+    });
 
-  for (let attempt = 0; attempt <= GROK_STT_MAX_RETRIES; attempt++) {
-    try {
-      const response = await fetch(GROK_STT_ENDPOINT, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${message.apiKey}` },
-        body: createGrokSttRequestBody(message),
-      });
-
-      if (!response.ok) {
-        if (response.status === 429 && attempt < GROK_STT_MAX_RETRIES) {
-          await delay(Math.pow(2, attempt) * 1000);
-          continue;
-        }
-        const errorBody = await response.text().catch(() => "");
-        throw new Error(
-          `Grok STT API error ${String(response.status)}: ${errorBody || response.statusText}`,
-        );
-      }
-
-      const data = (await response.json()) as GrokSttApiResponse;
-      const text = data.text ?? "";
-      if (
-        shouldSuppressForeignTranscript({
-          text,
-          requestedLanguage: message.language,
-          detectedLanguage: data.language,
-          words: data.words ?? [],
-        })
-      ) {
-        return "";
-      }
-      return text;
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      if (lastError.message.includes("429") && attempt < GROK_STT_MAX_RETRIES) {
+    if (!response.ok) {
+      if (response.status === 429 && attempt < GROK_STT_MAX_RETRIES) {
+        await response.body?.cancel().catch(() => undefined);
         await delay(Math.pow(2, attempt) * 1000);
         continue;
       }
-      break;
+      const errorBody = await response.text().catch(() => "");
+      throw new Error(
+        `Grok STT API error ${String(response.status)}: ${errorBody || response.statusText}`,
+      );
     }
-  }
 
-  throw lastError;
+    const data = (await response.json()) as GrokSttApiResponse;
+    const text = data.text ?? "";
+    if (
+      shouldSuppressForeignTranscript({
+        text,
+        requestedLanguage: request.language,
+        detectedLanguage: data.language,
+        words: data.words ?? [],
+      })
+    ) {
+      return "";
+    }
+    return text;
+  }
 }
