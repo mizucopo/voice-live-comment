@@ -1,17 +1,23 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatSnapshot } from "../src/chat-readout.js";
+import type { RecognitionState } from "../src/desktop-recognition.js";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   recognize: (_text: string) => undefined as void,
+  recognitionState: (_state: RecognitionState) => undefined as void,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => false }));
 vi.mock("../src/desktop-recognition.js", () => ({
   DesktopRecognition: class {
-    constructor(callbacks: { onResult: (text: string) => void }) {
+    constructor(callbacks: {
+      onResult: (text: string) => void;
+      onStateChange: (state: RecognitionState) => void;
+    }) {
       mocks.recognize = callbacks.onResult;
+      mocks.recognitionState = callbacks.onStateChange;
     }
   },
   listMicrophones: async () => [],
@@ -25,6 +31,7 @@ const initialSnapshot: ChatSnapshot = {
   epoch: "first",
   title: "テスト配信",
   account: "@me",
+  postingAccount: "@me",
   message: "",
   messages: [],
 };
@@ -224,6 +231,29 @@ describe("Voice Live Comment の投稿操作", () => {
 
     await restartDesktop();
     expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+  });
+
+  it("同じ配信でも別のアカウントなら保存済みの ON を解除する", async () => {
+    await connect();
+    await enableAutomatic();
+    await restartDesktop();
+    snapshot = { ...snapshot, account: "@other", postingAccount: "@other" };
+    await connect();
+    mocks.recognize("別のアカウントの候補");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("別のアカウントの候補");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
+  });
+
+  it("投稿先を確認する前に音声認識が停止したら保存済みの ON を解除する", async () => {
+    await connect();
+    await enableAutomatic();
+    await restartDesktop();
+    mocks.recognitionState("listening");
+    mocks.recognitionState("idle");
+    await connect();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
   });
 
   it("投稿先の確認が失われた後に有効化の応答が届いても ON に戻らない", async () => {

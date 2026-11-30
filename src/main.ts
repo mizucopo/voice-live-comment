@@ -11,10 +11,11 @@ import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
 type Connection = { session: number; target: string };
 type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
+type AutomaticDestination = { target: string; account: string };
 
 const POLL_MS = 750;
 const COMMENT_LENGTH = 200;
-const AUTOMATIC_TARGET_SETTING = "automatic-target";
+const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
 
 function element<T extends HTMLElement>(selector: string): T {
   const item = document.querySelector<T>(selector);
@@ -58,7 +59,7 @@ let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
 let automatic = false;
-let restoreAutomaticFor = localStorage.getItem(AUTOMATIC_TARGET_SETTING);
+let restoreAutomaticFor = loadAutomaticDestination();
 let arming = false;
 let automaticRevision = 0;
 let pendingSend: Connection | undefined;
@@ -110,7 +111,9 @@ const recognition = new DesktopRecognition(
       if (state === "listening") void populateMicrophones(false);
       if (state === "idle") {
         inputLevel.value = 0;
-        if (automatic || arming) void stopAutomatic("音声認識が停止しました。");
+        if (automatic || arming || restoreAutomaticFor) {
+          void stopAutomatic("音声認識が停止しました。");
+        }
       }
     },
     onLevel: (level) => {
@@ -133,6 +136,19 @@ const recognition = new DesktopRecognition(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function loadAutomaticDestination(): AutomaticDestination | undefined {
+  const saved = localStorage.getItem(AUTOMATIC_DESTINATION_SETTING);
+  if (!saved) return;
+  try {
+    const [target, account]: unknown[] = JSON.parse(saved);
+    if (typeof target === "string" && target && typeof account === "string" && account) {
+      return { target, account };
+    }
+  } catch {
+    return;
+  }
 }
 
 function showMessage(target: HTMLElement, message = ""): void {
@@ -164,8 +180,8 @@ async function stopAutomatic(message = ""): Promise<void> {
   const wasEnabled = automatic || arming;
   automatic = false;
   arming = false;
-  restoreAutomaticFor = null;
-  localStorage.removeItem(AUTOMATIC_TARGET_SETTING);
+  restoreAutomaticFor = undefined;
+  localStorage.removeItem(AUTOMATIC_DESTINATION_SETTING);
   for (const candidate of pendingAutomatic.splice(0)) appendDraft(candidate);
   updateControls();
   if (message) showMessage(sendStatus, message);
@@ -206,7 +222,7 @@ async function openStream(): Promise<void> {
 
   try {
     connection = await invoke<Connection>("connect_chat", { url: requestedUrl });
-    if (restoreAutomaticFor && restoreAutomaticFor !== connection.target) {
+    if (restoreAutomaticFor && restoreAutomaticFor.target !== connection.target) {
       void stopAutomatic("配信が変わったため、自動投稿を停止しました。");
     }
     const seen = seenByTarget.get(connection.target) ?? new Set<string>();
@@ -284,7 +300,8 @@ async function pollChat(active: Connection): Promise<void> {
     if ((automatic || arming) && (!canPost || documentChanged || accountChanged)) {
       void stopAutomatic("投稿先を確認できなくなったため、自動投稿を停止しました。");
     } else if (restoreAutomaticFor && !arming && canPost) {
-      void startAutomatic();
+      if (restoreAutomaticFor.account === next.postingAccount) void startAutomatic();
+      else void stopAutomatic("投稿アカウントが変わったため、自動投稿を停止しました。");
     }
     const result = chat.observe(next, speechMode);
     if (result.changed) renderChat();
@@ -431,7 +448,8 @@ async function drainAutomatic(): Promise<void> {
 
 async function startAutomatic(): Promise<void> {
   const active = connection;
-  if (!active || connecting || !canPost || arming) return;
+  const account = snapshot?.postingAccount;
+  if (!active || !account || connecting || !canPost || arming) return;
   const revision = ++automaticRevision;
   arming = true;
   updateControls();
@@ -442,8 +460,8 @@ async function startAutomatic(): Promise<void> {
       enabled: true,
     });
     if (active === connection && revision === automaticRevision) {
-      localStorage.setItem(AUTOMATIC_TARGET_SETTING, active.target);
-      restoreAutomaticFor = null;
+      localStorage.setItem(AUTOMATIC_DESTINATION_SETTING, JSON.stringify([active.target, account]));
+      restoreAutomaticFor = undefined;
       automatic = true;
       showMessage(sendStatus);
     }

@@ -14,6 +14,7 @@ export type ChatSnapshot = {
   identityKnown: boolean;
   epoch: string;
   account: string;
+  postingAccount: string;
   message: string;
   messages: ChatMessage[];
 };

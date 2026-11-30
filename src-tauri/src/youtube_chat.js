@@ -268,6 +268,7 @@
       identityKnown: false,
       title: "",
       account: "",
+      postingAccount: "",
       epoch: "",
       message: "",
       messages: [],
@@ -353,7 +354,8 @@
     }
 
     snapshot.ready = true;
-    snapshot.identityKnown = Boolean(account.handle || account.photo);
+    snapshot.postingAccount = account.handle || account.photo;
+    snapshot.identityKnown = Boolean(snapshot.postingAccount);
     snapshot.account = account.handle;
     snapshot.canPost = Boolean(shown(input) && shown(button) && snapshot.identityKnown);
     snapshot.epoch = `${window.performance.timeOrigin}:${frame.contentWindow.performance.timeOrigin}:${state.generation}`;
