@@ -105,6 +105,45 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+describe("Voice Live Comment の配信接続", () => {
+  it("接続開始から切断完了まで URL を読み取り専用にし、切断後は別の配信に接続できる", async () => {
+    const urlInput = find<HTMLInputElement>("#stream-url");
+    expect(urlInput.readOnly).toBe(false);
+
+    const connecting = connect();
+    expect(urlInput.readOnly).toBe(true);
+    await connecting;
+    expect(urlInput.readOnly).toBe(true);
+    expect(urlInput.disabled).toBe(false);
+    expect(urlInput.value).toBe(streamUrl);
+
+    mocks.invoke.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    find<HTMLButtonElement>("#disconnect").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("disconnect_chat", { session: 1 });
+    expect(urlInput.readOnly).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(urlInput.readOnly).toBe(false);
+
+    const nextUrl = "https://www.youtube.com/watch?v=lmnopqrstuv";
+    await connect(nextUrl);
+    expect(mocks.invoke).toHaveBeenCalledWith("connect_chat", { url: nextUrl });
+    expect(urlInput.value).toBe(nextUrl);
+    expect(urlInput.readOnly).toBe(true);
+  });
+
+  it("タイトルの取得前は空欄にし、取得後は配信タイトルだけを表示する", async () => {
+    snapshot = { ...initialSnapshot, title: "" };
+    const targetTitle = find("#target-title");
+    await connect();
+    expect(targetTitle.textContent).toBe("");
+
+    snapshot = initialSnapshot;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(targetTitle.textContent).toBe(initialSnapshot.title);
+  });
+});
+
 describe("デスクトップの混雑時採点", () => {
   function chatMessage(id: string, text: string, own = false): ChatMessage {
     return { id, text, author: "投稿者名", own, ownershipKnown: true };
