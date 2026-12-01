@@ -90,12 +90,11 @@ button.primary:hover:not(:disabled) {
 
 .workspace {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(12rem, 1fr) auto;
   height: 100dvh;
   min-height: 680px;
   padding: 0 1.5rem;
-  max-width: 1500px;
-  margin: 0 auto;
 }
 
 .connection,
@@ -112,7 +111,8 @@ button.primary:hover:not(:disabled) {
 }
 
 .connection-form {
-  flex: 1;
+  flex: 1 0 32rem;
+  min-width: 0;
 }
 
 .connection-form label {
@@ -131,13 +131,13 @@ button.primary:hover:not(:disabled) {
   flex-wrap: wrap;
   column-gap: 0.65rem;
   row-gap: 0;
+  overflow-wrap: anywhere;
   border-left: 1px solid var(--line);
   padding-left: 0.85rem;
 }
 
 #target-title {
   font-weight: 650;
-  overflow-wrap: anywhere;
 }
 
 #target-title:empty {
@@ -160,7 +160,7 @@ button.primary:hover:not(:disabled) {
 
 .panes {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  grid-template-columns: minmax(0, 1fr) min(45%, 30rem);
 }
 
 .chat,
@@ -332,6 +332,10 @@ textarea {
   margin-top: 0.9rem;
   padding: 0.8rem 0 1rem;
   align-items: baseline;
+}
+
+#automatic-status {
+  overflow-wrap: anywhere;
 }
 
 .switch {
