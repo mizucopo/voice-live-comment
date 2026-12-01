@@ -1,27 +1,14 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatReadout, type ChatSnapshot } from "../src/chat-readout.js";
 
 const source = readFileSync("src-tauri/src/youtube_chat.js", "utf8");
 const videoId = "rFZHOHl-L8A";
 const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
 const chatUrl = "https://www.youtube.com/live_chat?continuation=opaque";
 
-type Result = {
-  ready?: boolean;
-  canPost?: boolean;
-  epoch?: string;
-  account?: string;
-  status?: string;
-  before?: string[];
-  messages?: {
-    id: string;
-    own: boolean;
-    ownershipKnown: boolean;
-    text: string;
-    timestamp: string;
-  }[];
-};
+type Result = Partial<ChatSnapshot> & { status?: string; before?: string[] };
 
 type Bridge = (action: string, target: string, data?: object) => Result;
 
@@ -270,6 +257,48 @@ describe("the Chrome live chat bridge", () => {
       page.call("prepare", { epoch: photoOnly.epoch, text: "投稿内容", token: "1" }).status,
     ).toBe("blocked");
     expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("identifies display-name comments when the composer avatar is available without a masthead avatar", () => {
+    const page = fixture();
+    const ownPhoto = "https://yt3.ggpht.com/ytc/abcdefghijklmnopqrstuvwxyz";
+    const viewerPhoto = "https://yt4.ggpht.com/ytc/zyxwvutsrqponmlkjihgfedcba";
+    page.composer.insertAdjacentHTML(
+      "afterbegin",
+      `<span id="author-photo"><img src="${ownPhoto}=s32"></span>`,
+    );
+    const baseline = page.ready();
+    expect(baseline).toMatchObject({ canPost: true, accountPhoto: "" });
+    const readout = new ChatReadout();
+    expect(readout.observe(baseline as ChatSnapshot, "body").speech).toEqual([]);
+
+    page.items.insertAdjacentHTML(
+      "beforeend",
+      row("new-viewer", "視聴者", "新着コメント") + row("new-own", "自分", "自分の新着"),
+    );
+    for (const [id, photo] of [
+      ["new-viewer", viewerPhoto],
+      ["new-own", ownPhoto],
+    ]) {
+      page.items
+        .querySelector(`#${id}`)
+        ?.insertAdjacentHTML(
+          "afterbegin",
+          `<span id="author-photo"><img src="${photo}=s24"></span>`,
+        );
+    }
+
+    const update = page.call();
+    expect(update).toMatchObject({
+      epoch: baseline.epoch,
+      canPost: true,
+      accountPhoto: "",
+      messages: expect.arrayContaining([
+        expect.objectContaining({ id: "new-viewer", own: false, ownershipKnown: true }),
+        expect.objectContaining({ id: "new-own", own: true, ownershipKnown: true }),
+      ]),
+    });
+    expect(readout.observe(update as ChatSnapshot, "body").speech).toEqual(["新着コメント"]);
   });
 
   it("blocks a different iframe video and does not resume a stale watch DOM after navigation", () => {
