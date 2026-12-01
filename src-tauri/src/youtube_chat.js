@@ -64,9 +64,12 @@
     // Confirm a photo-only identity against the signed-in account, and withhold posting
     // during transitions where the chat composer and the page show different accounts.
     const photo = composerPhoto && composerPhoto === mastheadPhoto ? composerPhoto : "";
-    if (composerPhoto && mastheadPhoto && !photo) return { handle: "", photo: "" };
-    if (author) return { handle: author, photo };
-    if (!mastheadPhoto) return { handle: "", photo: "" };
+    if (composerPhoto && mastheadPhoto && !photo)
+      return { handle: "", photo: "", readoutPhoto: "" };
+    // A verified composer handle can anchor its own avatar for readout when the
+    // page header has not exposed an avatar. Keep the posting identity unchanged.
+    if (author) return { handle: author, photo, readoutPhoto: photo || composerPhoto };
+    if (!mastheadPhoto) return { handle: "", photo: "", readoutPhoto: "" };
 
     // The account menu exposes the unique handle when the composer shows only an avatar.
     const header = document.querySelector("ytd-active-account-header-renderer");
@@ -92,6 +95,7 @@
     return {
       handle: !composer || photo ? state.accountHandles.get(mastheadPhoto) || "" : "",
       photo,
+      readoutPhoto: photo,
     };
   }
 
@@ -153,10 +157,10 @@
     const handle = readHandle(authorElement);
     const photo = avatarKey(row.querySelector("#author-photo img"));
     const knownHandles = Boolean(account.handle && handle);
-    const knownPhotos = Boolean(account.photo && photo);
+    const knownPhotos = Boolean(account.readoutPhoto && photo);
     const own = knownHandles
       ? handle.toLowerCase() === account.handle.toLowerCase()
-      : knownPhotos && photo === account.photo;
+      : knownPhotos && photo === account.readoutPhoto;
     const ownershipKnown = knownHandles || knownPhotos;
     return {
       id,
@@ -344,7 +348,8 @@
       state.observation &&
       (state.observation.items !== items ||
         state.observation.account.handle !== account.handle ||
-        state.observation.account.photo !== account.photo)
+        state.observation.account.photo !== account.photo ||
+        state.observation.account.readoutPhoto !== account.readoutPhoto)
     )
       resetObservation(state);
     const observation = observe(state, app, mode, items, account);
