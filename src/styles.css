@@ -383,6 +383,30 @@ footer {
   padding: 0.9rem 0 1.1rem;
 }
 
+.score-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  margin-top: 0.6rem;
+}
+
+#score-status,
+#score-disclosure {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+footer:not(:has(#score-enabled:checked, .score-settings[open])) #score-disclosure {
+  display: none;
+}
+
+.score-settings form {
+  max-height: 42vh;
+  overflow: auto;
+}
+
 fieldset {
   min-width: 0;
   padding: 0;
