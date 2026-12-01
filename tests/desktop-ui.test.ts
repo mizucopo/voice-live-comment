@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatSnapshot } from "../src/chat-readout.js";
+import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
 import type { RecognitionState } from "../src/desktop-recognition.js";
 
 const mocks = vi.hoisted(() => ({
@@ -38,6 +38,7 @@ const initialSnapshot: ChatSnapshot = {
 let snapshot: ChatSnapshot;
 let confirmSend: boolean;
 let enableRequest: Promise<void> | undefined;
+let scoreReply: number;
 
 function find<T extends HTMLElement>(selector: string): T {
   const target = document.querySelector<T>(selector);
@@ -77,6 +78,7 @@ beforeEach(async () => {
   snapshot = initialSnapshot;
   confirmSend = false;
   enableRequest = undefined;
+  scoreReply = 2;
   mocks.invoke.mockImplementation(async (command, args) => {
     switch (command) {
       case "connect_chat":
@@ -85,6 +87,8 @@ beforeEach(async () => {
         return snapshot;
       case "set_automatic":
         return args?.enabled ? enableRequest : undefined;
+      case "score_chat_comment":
+        return scoreReply;
       case "submit_comment":
         return confirmSend
           ? { status: "sent", message: "送信しました。" }
@@ -137,6 +141,90 @@ describe("Voice Live Comment の配信接続", () => {
     snapshot = initialSnapshot;
     await vi.advanceTimersByTimeAsync(750);
     expect(targetTitle.textContent).toBe(initialSnapshot.title);
+  });
+});
+
+describe("デスクトップの混雑時採点", () => {
+  function chatMessage(id: string, text: string, own = false): ChatMessage {
+    return { id, text, author: "投稿者名", own, ownershipKnown: true };
+  }
+
+  function saveScoring(): void {
+    find<HTMLFormElement>("#score-form").dispatchEvent(new Event("submit", { cancelable: true }));
+  }
+
+  it("設定を反映して本文だけで採点し、一覧と名前付き読み上げを維持する", async () => {
+    const toggle = find<HTMLInputElement>("#score-enabled");
+    expect(toggle.checked).toBe(false);
+    find<HTMLInputElement>('#readout input[value="author-body"]').click();
+    find<HTMLInputElement>("#score-endpoint").value = "https://example.test/v1/systemone";
+    find<HTMLInputElement>("#score-model").value = "test-model";
+    find<HTMLInputElement>("#score-key").value = "test-key";
+    find<HTMLTextAreaElement>("#score-criteria").value = "低い\n優先する";
+    saveScoring();
+    expect(find("#score-disclosure").textContent).toContain("https://example.test/v1/systemone");
+    expect(Object.values(localStorage)).not.toContain("test-key");
+    toggle.click();
+
+    const existing = chatMessage("existing", "既存");
+    const own = chatMessage("own", "自分の投稿", true);
+    snapshot = { ...initialSnapshot, messages: [existing] };
+    await connect();
+    const normal = chatMessage("normal", "通常の新着");
+    snapshot = { ...snapshot, messages: [existing, normal] };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: "投稿者名。通常の新着",
+    });
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
+
+    scoreReply = 0.85;
+    const first = chatMessage("first", "説明".repeat(35));
+    const second = chatMessage("second", "攻略".repeat(35));
+    snapshot = { ...snapshot, messages: [existing, normal, own, first, second] };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual(
+      [second, first].map((message) => [
+        "score_chat_comment",
+        {
+          endpointUrl: "https://example.test/v1/systemone",
+          model: "test-model",
+          criteria: ["低い", "優先する"],
+          apiKey: "test-key",
+          body: message.text,
+        },
+      ]),
+    );
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment").slice(1)).toEqual(
+      [first, second].map((message) => [
+        "speak_comment",
+        { revision: 0, text: `投稿者名。${message.text}` },
+      ]),
+    );
+    expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(5);
+
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#score-enabled").checked).toBe(true);
+    expect(find<HTMLInputElement>("#score-model").value).toBe("test-model");
+    expect(find<HTMLTextAreaElement>("#score-criteria").value).toBe("低い\n優先する");
+    expect(find<HTMLInputElement>("#score-key").value).toBe("");
+  });
+
+  it("読み上げない設定では、混雑時採点がオンでも新着を送信しない", async () => {
+    find<HTMLSelectElement>("#score-auth").value = "none";
+    saveScoring();
+    find<HTMLInputElement>("#score-enabled").click();
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    await connect();
+    snapshot = {
+      ...snapshot,
+      messages: [chatMessage("a", "説明".repeat(35)), chatMessage("b", "質問")],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(2);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toEqual([]);
   });
 });
 

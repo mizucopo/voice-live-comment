@@ -298,7 +298,9 @@ describe("the Chrome live chat bridge", () => {
         expect.objectContaining({ id: "new-own", own: true, ownershipKnown: true }),
       ]),
     });
-    expect(readout.observe(update as ChatSnapshot, "body").speech).toEqual(["新着コメント"]);
+    expect(readout.observe(update as ChatSnapshot, "body").speech).toMatchObject([
+      { body: "新着コメント", speech: "新着コメント" },
+    ]);
   });
 
   it("blocks a different iframe video and does not resume a stale watch DOM after navigation", () => {
