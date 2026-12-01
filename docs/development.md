@@ -1,49 +1,38 @@
 # 開発者向けガイド
 
-[利用者向けREADMEへ戻る](../README.md)
+[README へ戻る](../README.md)
 
-## 開発中の動作検証
+## ビルドとテスト
 
-開発中にローカルの変更を動作検証する場合は、依存パッケージをインストールしてビルドします。
-
-```bash
-git clone https://github.com/mizucopo/voice-live-comment.git
-cd voice-live-comment
-npm install
-npm run build
-```
-
-ビルド後、Chromeで `chrome://extensions/` を開き、「パッケージ化されていない拡張機能を読み込む」からリポジトリ内の `dist/` を選択します。
-
-`src/` または配布アセットを変更した場合は、動作確認前に再度ビルドしてください。
+Node.js 24、Rust stable、[Tauri の OS 別開発要件](https://v2.tauri.app/start/prerequisites/)を用意します。YouTube Live への接続を確認する場合は Google Chrome もインストールします。
 
 ```bash
-npm run build
-```
-
-型チェック、Lint、フォーマット、テスト、ビルドをまとめて確認する場合:
-
-```bash
+npm ci
 npm run check
+npm run tauri -- dev
 ```
 
-個別には `npm run typecheck`、`npm run lint`、`npm run test:run`、`npm run build` を利用できます。生成された `dist/` は直接編集しません。
+`npm run check` は TypeScript と Rust のフォーマット・Lint・型・テストと、Vite によるフロントエンドビルドを実行します。`dist/` は生成物です。`npm run tauri -- build` でローカルのアプリをビルドできます。
 
-開発ツールはNode.js 24、TypeScript 7、Oxlint、Prettier、Vitestを使用します。`npm run lint` は型情報を使ったOxlintの検査を実行します。
+GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。公開時は SemVer で採番し、Windows x64、Windows ARM64、macOS ARM64 の ZIP を GitHub Releases に配布します。各 ZIP に `LICENSE.txt` が含まれます。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
 
-### 構成とテンプレート更新
+## 手動検証
 
-- TypeScriptのソース、`manifest.json`、オプション画面、スタイル、アイコンは `src/` に置きます。テストは `tests/` に置き、可能な範囲でソースの構成に揃えます。
-- `npm run build` はTypeScriptのコンパイル後、Rollupでcontent scriptをバンドルし、画面・アイコン等のアセットとMITライセンスを `dist/` にコピーします。
-- 共通の構成、TypeScript・Lint設定、Node.jsのバージョン、品質チェック、採番・公開は `mizucopo/repo-template` のChrome拡張テンプレートを基本にします。Copier更新時は生成ファイルを基本として受け入れ、製品コードを適合させます。
-- YouTubeコメントの動作、STTプロバイダー、音声パイプライン、依存パッケージ、Rollupでのバンドル、オプション画面、アイコン、振る舞いのテストは製品固有の要件として維持します。テンプレートと異なる構成が必要な場合は、その理由となるVoice Live Commentの要件を明示します。
+Windows と macOS のアプリで、最小幅から起動時の幅を経て上限の 1,500 論理ピクセルまでウィンドウを広げ、最小幅まで戻します。上限で横方向のドラッグが止まり、最大化ボタンが無効になっていることを確認します。長い配信 URL、配信タイトル、コメントがある状態で、追加の幅がコメント表示に使われ、URL 入力、コメント一覧、投稿操作が重なったり横にはみ出したりしないことを確認します。
 
-### Google Cloud STTの再試行
+macOS では、メニューの最大化とフルスクリーンでも横幅が上限内に収まり、解除後に通常の幅へ戻せることを確認します。
 
-Google Cloud STTはHTTP 429の応答に限り、1秒・2秒待機して最大2回再試行します。それ以外のHTTPエラー、通信エラー、応答の解析エラーは再試行せず通知します。エラーメッセージや応答本文に「429」が含まれるだけでは再試行しません。
+投稿まで確認するときは、投稿が許可された検証用ライブ配信とテスト用の YouTube アカウントを使います。
 
-## 配布とリリース
+1. Windows と macOS で、未ログインの状態から配信に接続します。Chrome のウィンドウが表示されず、アプリにログイン案内が表示され、投稿できないことを確認します。
+2. 「Googleログイン」を押すと専用 Chrome が表示されます。ログイン用 Chrome の起動中は配信に接続できないことを確認します。ログインを済ませて専用 Chrome を終了し、接続します。接続・再接続・アプリ再起動後の接続でウィンドウが表示されず、同じログイン状態で既存コメントが表示されることを確認します。既存コメントは読み上げ対象から外れます。
+3. マイクを選択し、ボタンとショートカットで認識を開始・停止します。発話に応じた入力レベルと認識結果を確認します。認識結果を編集して手動送信し、ライブチャットに同じ内容が表示され、アプリでは自分の投稿になることを確認します。
+4. 自動投稿を ON にして投稿先とアカウントを確認し、別の発話が 1 回だけ投稿されることを確認します。ON のままアプリを終了し、再起動して同じ配信に接続すると投稿先の確認後に ON に戻ることを確認します。OFF にしたあと、または別の配信に接続したあとに再起動し、新しい候補が下書きになることを確認します。
+5. 別アカウントから複数件投稿し、3 種類の読み上げ設定を確認します。読み上げ中に話しても音声認識が続くこと、自分の投稿が読み上げられないこと、再接続後に同じ投稿を重複して読み上げないことを確認します。
+6. 切断とアプリ終了のそれぞれで、通常接続用の Chrome プロセスが終了することを確認します。「Googleログイン」から開いた Chrome でログアウトして終了し、もう一度接続してログイン案内と投稿停止を確認します。
 
-公開時の分類は [CONTRIBUTING.md](../CONTRIBUTING.md#リリース分類)、採番・公開の設定と復旧は [リリース手順](release.md) を参照してください。`package.json` と `src/manifest.json` のバージョンは一致させます。PRでの手動採番は不要です。
+## 実装の入口
 
-配布ZIP名は `voice-live-comment-X.Y.Z.zip` です。実行を起動したpush時点のリポジトリ名とバージョンから生成するため、改名後の再実行でも同じ名前を使います。過去のリリースにある `chrome-extension-X.Y.Z.zip` の名前は変更しません。
+- `src/main.ts` が GUI と Tauri コマンドの境界です。音声の取得と STT は `src/desktop-recognition.ts` から呼び出します。
+- `src-tauri/src/chrome.rs` が専用 Chrome と視聴タブを管理します。`src-tauri/src/youtube_chat.js` は視聴ページとチャットの DOM から配信先、アカウント、投稿結果を確認します。
+- 共通の Tauri ビルド・配布と品質ゲートは `mizucopo/repo-template` の Copier 構成を使います。

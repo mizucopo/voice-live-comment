@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Voice Live Comment",
+  "version": "3.3.2",
+  "identifier": "dev.mizu.voice-live-comment",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Voice Live Comment",
+        "width": 1120,
+        "height": 760,
+        "minWidth": 690,
+        "maxWidth": 1500,
+        "minHeight": 600,
+        "maximizable": false,
+        "useHttpsScheme": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' data:; style-src 'self'; object-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "resources": {
+      "../LICENSE.txt": "licenses/LICENSE.txt"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "entitlements": "./Entitlements.plist"
+    },
+    "targets": "all"
+  },
+  "plugins": {
+    "http": {
+      "scopeRedirects": true
+    }
+  }
+}

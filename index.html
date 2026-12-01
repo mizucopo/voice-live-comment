@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>Voice Live Comment</title>
+  </head>
+  <body>
+    <main class="workspace">
+      <header class="connection">
+        <form id="connection-form" class="connection-form">
+          <label for="stream-url">配信 URL</label>
+          <input
+            id="stream-url"
+            type="url"
+            placeholder="https://www.youtube.com/watch?v=…"
+            autocomplete="off"
+            required
+          />
+          <button id="connect" class="primary" type="submit">接続</button>
+          <button id="disconnect" type="button" hidden>切断</button>
+          <button id="open-login" type="button">Googleログイン</button>
+        </form>
+        <div class="destination">
+          <span id="target-title"></span>
+          <p id="connection-status" role="status">未接続</p>
+        </div>
+      </header>
+
+      <div class="panes">
+        <section class="chat" aria-labelledby="chat-heading">
+          <h1 id="chat-heading">ライブチャット</h1>
+          <p id="chat-empty">配信に接続すると、ここにコメントが表示されます。</p>
+          <ol id="chat-messages" aria-label="ライブチャットのコメント"></ol>
+        </section>
+
+        <section class="voice" aria-labelledby="voice-heading">
+          <h2 id="voice-heading">音声入力</h2>
+          <div class="voice-settings">
+            <label for="microphone">マイク</label>
+            <div class="mic-controls">
+              <select id="microphone">
+                <option value="">既定のマイク</option>
+              </select>
+              <button id="refresh-mics" type="button">更新</button>
+            </div>
+            <label for="provider">音声認識</label>
+            <select id="provider">
+              <option value="google">Google Cloud STT</option>
+              <option value="grok">Grok STT</option>
+            </select>
+            <label for="api-key">API キー</label>
+            <input id="api-key" type="password" autocomplete="off" autocapitalize="off" />
+            <label for="input-level">入力レベル</label>
+            <meter id="input-level" min="0" max="1" value="0">0</meter>
+          </div>
+
+          <div class="recognition">
+            <p id="recognition-status" role="status">停止中</p>
+            <button id="toggle-recognition" type="button">認識を開始</button>
+          </div>
+          <p id="shortcut" class="shortcut"></p>
+          <p id="recognition-error" class="error" role="status" hidden></p>
+          <details class="advanced">
+            <summary>音声認識の詳細設定</summary>
+            <div class="voice-settings">
+              <label for="language">言語コード</label>
+              <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
+              <label for="threshold">認識音量しきい値</label>
+              <input id="threshold" type="number" min="0" max="1" step="0.01" />
+              <label for="word-boost">ワードブースト</label>
+              <textarea id="word-boost" rows="2" placeholder="Grok STT · 1 行に 1 語"></textarea>
+              <label for="dictionary">カスタム辞書</label>
+              <textarea id="dictionary" rows="2" placeholder="誤認識→正しい表記"></textarea>
+            </div>
+          </details>
+
+          <label class="editor-label" for="comment">認識結果</label>
+          <textarea
+            id="comment"
+            rows="4"
+            maxlength="200"
+            placeholder="認識結果を編集できます"
+          ></textarea>
+          <button id="send" class="primary send" type="button" disabled>コメントを送信</button>
+          <p id="send-status" role="status" hidden></p>
+
+          <div class="automatic">
+            <label class="switch">
+              <input id="automatic" type="checkbox" role="switch" disabled />
+              <span>自動投稿</span>
+            </label>
+            <span id="automatic-status">OFF</span>
+          </div>
+        </section>
+      </div>
+
+      <footer>
+        <fieldset id="readout">
+          <legend>読み上げ</legend>
+          <div class="segments">
+            <label><input type="radio" name="speech" value="body" checked />本文のみ</label>
+            <label><input type="radio" name="speech" value="author-body" />名前＋本文</label>
+            <label><input type="radio" name="speech" value="off" />読み上げない</label>
+          </div>
+        </fieldset>
+        <div class="score-controls">
+          <label class="switch">
+            <input
+              id="score-enabled"
+              type="checkbox"
+              role="switch"
+              aria-describedby="score-disclosure"
+            />
+            <span>混雑時のみスコアで絞る</span>
+          </label>
+          <p id="score-status" role="status" hidden></p>
+        </div>
+        <p id="score-disclosure"></p>
+        <details class="advanced score-settings">
+          <summary>採点 API の設定</summary>
+          <form id="score-form" class="voice-settings">
+            <label for="score-endpoint">接続先 URL</label>
+            <input id="score-endpoint" type="url" required />
+            <label for="score-model">モデル</label>
+            <input id="score-model" maxlength="200" required />
+            <label for="score-auth">認証</label>
+            <select id="score-auth">
+              <option value="bearer">Bearer API キー</option>
+              <option value="none">認証なし</option>
+            </select>
+            <label for="score-key">API キー</label>
+            <input id="score-key" type="password" autocomplete="off" />
+            <label for="score-criteria">採点基準（低い順）</label>
+            <textarea id="score-criteria" rows="3" required></textarea>
+            <button type="submit">保存</button>
+            <p id="score-settings-status" role="status" hidden></p>
+          </form>
+        </details>
+        <p id="speech-error" class="error" role="status" hidden></p>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

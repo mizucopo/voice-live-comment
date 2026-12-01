@@ -11,13 +11,14 @@ function asError(error: unknown): Error {
 }
 
 export class GoogleSttProvider extends SttProvider {
-  readonly apiKey: string;
-  readonly language: string;
-
-  constructor(apiKey: string, language: string) {
+  constructor(
+    private readonly apiKey: string,
+    private readonly language: string,
+    private readonly fetchClient: typeof fetch = fetch,
+    private readonly signal?: AbortSignal,
+  ) {
     super();
-    this.apiKey = apiKey;
-    this.language = language;
+    this.recordingFormat = "pcm16";
   }
 
   override start(): Promise<void> {
@@ -37,38 +38,36 @@ export class GoogleSttProvider extends SttProvider {
       return;
     }
 
-    const arrayBuffer = await audioBlob.arrayBuffer();
-    const uint8Array = new Uint8Array(arrayBuffer);
-    let binary = "";
-    for (const byte of uint8Array) {
-      binary += String.fromCharCode(byte);
-    }
-    const base64Audio = btoa(binary);
+    try {
+      const bytes = new Uint8Array(await audioBlob.arrayBuffer());
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      const maxRetries = 2;
+      const body = JSON.stringify({
+        audio: { content: btoa(binary) },
+        config: {
+          encoding: "LINEAR16",
+          sampleRateHertz: 16000,
+          languageCode: this.language,
+        },
+      });
 
-    const maxRetries = 2;
-    let lastError = new Error("Google STTの変換に失敗しました");
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        const response = await fetch(
-          `https://speech.googleapis.com/v1/speech:recognize?key=${this.apiKey}`,
+      for (let attempt = 0; ; attempt++) {
+        if (this.signal?.aborted) return;
+        const response = await this.fetchClient(
+          "https://speech.googleapis.com/v1/speech:recognize",
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              audio: { content: base64Audio },
-              config: {
-                encoding: "WEBM_OPUS",
-                sampleRateHertz: 48000,
-                languageCode: this.language,
-              },
-            }),
+            headers: { "Content-Type": "application/json", "x-goog-api-key": this.apiKey },
+            body,
+            ...(this.signal === undefined ? {} : { signal: this.signal }),
           },
         );
 
         if (!response.ok) {
           // Retry only the HTTP status, never numbers in an error message or body.
           if (response.status === 429 && attempt < maxRetries) {
+            await response.body?.cancel().catch(() => undefined);
             await new Promise((resolve) => setTimeout(resolve, Math.pow(2, attempt) * 1000));
             continue;
           }
@@ -89,12 +88,9 @@ export class GoogleSttProvider extends SttProvider {
           }
         }
         return;
-      } catch (error) {
-        lastError = asError(error);
-        break;
       }
+    } catch (error) {
+      if (!this.signal?.aborted) this.emitError(asError(error));
     }
-
-    this.emitError(lastError);
   }
 }

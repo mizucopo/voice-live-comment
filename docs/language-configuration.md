@@ -5,6 +5,14 @@ repo-template 側を変更してから、専用ブランチで通常の `copier 
 生成値と製品固有の値が同じ箇所で変わり競合した場合は、テストして解決する。
 最初から上書きする `copier recopy` は通常の更新に使わない。
 
+## Rust / Cargo
+
+- Rust edition、`rust-toolchain.toml` の共通コンポーネント、
+  fmt／Clippy（警告をエラー扱い）／test の品質検査は上流が管理する。
+- ツールチェーンは Copier の `rust_version` で選ぶ。Cargo の `rust-version`（MSRV）、
+  リリース済みバージョン、workspace、crate 名、依存・features、`Cargo.lock`、
+  build script と配布時の追加処理は製品側で管理する。
+
 ## Node / npm
 
 - Oxlint、Prettier、TypeScript、Vitest の共通設定、共通の開発ツールと
@@ -31,6 +39,10 @@ repo-template 側を変更してから、専用ブランチで通常の `copier 
   たとえば `"precheck": "npm run notices:check"` とすれば、`npm run check` の実行時に
   先に NOTICE の検証が走り、共通コマンドをコピーせずに済む。
   npm が用意する各コマンドの pre/post hook も同様に利用できる。
+- ルートの Dependabot は生成済みの共通 dev 依存に対する定期バージョン更新を
+  提案しない。共通ツールは repo-template で更新し、Copier で配布する。
+  製品固有の依存や別の npm ディレクトリは従来どおり。セキュリティ通知を
+  無効にせず、共通ツールの修正が必要なら repo-template へ反映する。
 - 共通 dev 依存を変更する上流更新では、lockfile を機械的に置換しない。
   既存 lockfile と適合しない場合だけ、採用 PR 内で lockfile を意図的に更新する。
   製品向けの追加依存はそのまま保持する。

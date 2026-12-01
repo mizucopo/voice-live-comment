@@ -1,0 +1,650 @@
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    env,
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, WebSocket};
+use url::Url;
+
+const BRIDGE: &str = include_str!("youtube_chat.js");
+const START_TIMEOUT: Duration = Duration::from_secs(8);
+const CDP_TIMEOUT: Duration = Duration::from_secs(2);
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+pub struct Chrome {
+    session: Option<Session>,
+    login: Option<LoginWindow>,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSnapshot {
+    pub ready: bool,
+    pub can_post: bool,
+    pub identity_known: bool,
+    pub epoch: String,
+    pub title: String,
+    pub account: String,
+    pub account_photo: String,
+    pub message: String,
+    pub messages: Vec<ChatMessage>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub author: String,
+    pub text: String,
+    pub timestamp: String,
+    pub own: bool,
+    pub ownership_known: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendStatus {
+    Sent,
+    Unknown,
+    Blocked,
+}
+
+#[derive(Serialize)]
+pub struct SendOutcome {
+    pub status: SendStatus,
+    pub message: String,
+}
+
+impl SendOutcome {
+    fn blocked(message: impl Into<String>) -> Self {
+        Self {
+            status: SendStatus::Blocked,
+            message: message.into(),
+        }
+    }
+
+    fn unknown() -> Self {
+        Self {
+            status: SendStatus::Unknown,
+            message: "送信結果を確認できません。配信のライブチャットで投稿を確認してください。"
+                .into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DraftResult {
+    status: DraftStatus,
+    message: String,
+    #[serde(default)]
+    before: HashSet<String>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum DraftStatus {
+    Blocked,
+    Prepared,
+    Submitted,
+}
+
+impl Chrome {
+    pub fn open_login(&mut self, profile: &Path) -> Result<(), String> {
+        if self.login_running()? {
+            return Ok(());
+        }
+        self.disconnect();
+        let profile_lock = lock_profile(profile)?;
+        if let Some(endpoint) = fs::read_to_string(profile.join("DevToolsActivePort"))
+            .ok()
+            .as_deref()
+            .and_then(read_endpoint)
+            && Cdp::connect(endpoint).is_ok()
+        {
+            return Err("以前の専用 Chrome を終了してから、ログイン画面を開いてください。".into());
+        }
+
+        let process = start_chrome(profile, &["--new-window", "https://www.youtube.com/signin"])?;
+        self.login = Some(LoginWindow {
+            process,
+            _profile_lock: profile_lock,
+        });
+        // A launch forwarded to an already running Chrome process exits immediately.
+        thread::sleep(Duration::from_millis(300));
+        if !self.login_running()? {
+            return Err("ログイン用の専用 Chrome を確認できません。以前の専用ウィンドウを終了してから開き直してください。".into());
+        }
+        Ok(())
+    }
+
+    pub fn connect(&mut self, profile: &Path, url: &str) -> Result<String, String> {
+        let video_id = video_id(url)?;
+        if self.login_running()? {
+            return Err(if cfg!(target_os = "macos") {
+                "ログイン用の専用 Chrome を選び、⌘Q で終了してから接続してください。".into()
+            } else {
+                "ログイン用の専用 Chrome を終了してから接続してください。".into()
+            });
+        }
+        let target = format!("https://www.youtube.com/watch?v={video_id}");
+        self.disconnect();
+        let mut session = Session::start(profile, video_id)?;
+        session.open(&target)?;
+        self.session = Some(session);
+        Ok(target)
+    }
+
+    pub fn disconnect(&mut self) {
+        drop(self.session.take());
+    }
+
+    fn login_running(&mut self) -> Result<bool, String> {
+        let Some(login) = self.login.as_mut() else {
+            return Ok(false);
+        };
+        if login.process.try_wait().map_err(chrome_error)?.is_none() {
+            return Ok(true);
+        }
+        self.login = None;
+        Ok(false)
+    }
+
+    pub fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
+        let Some(session) = self.session.as_mut() else {
+            return Ok(ChatSnapshot::default());
+        };
+        session.snapshot().map_err(chrome_error)
+    }
+
+    pub fn send(
+        &mut self,
+        text: &str,
+        expected_epoch: &str,
+        still_allowed: impl Fn() -> bool,
+    ) -> Result<SendOutcome, String> {
+        let Some(session) = self.session.as_mut() else {
+            return Ok(SendOutcome::blocked("配信に接続してください。"));
+        };
+        session.send(text, expected_epoch, still_allowed)
+    }
+}
+
+fn video_id(value: &str) -> Result<String, String> {
+    let invalid = || "YouTube の配信 URL を入力してください。".to_owned();
+    let url = Url::parse(value.trim()).map_err(|_| invalid())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err(invalid());
+    }
+
+    let path = url.path().trim_end_matches('/');
+    let id = match url.host_str() {
+        Some("www.youtube.com" | "youtube.com" | "m.youtube.com") if path == "/watch" => {
+            let mut ids = url.query_pairs().filter(|(key, _)| key == "v");
+            let (_, id) = ids.next().ok_or_else(invalid)?;
+            if ids.next().is_some() {
+                return Err(invalid());
+            }
+            id.into_owned()
+        }
+        Some("www.youtube.com" | "youtube.com" | "m.youtube.com") => {
+            path.strip_prefix("/live/").ok_or_else(invalid)?.into()
+        }
+        Some("youtu.be") => path.strip_prefix('/').ok_or_else(invalid)?.into(),
+        _ => return Err(invalid()),
+    };
+    if id.len() != 11
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    {
+        return Err(invalid());
+    }
+    Ok(id)
+}
+
+fn chrome_executable() -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        let relative = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        let mut paths = vec![Path::new("/").join(relative)];
+        if let Some(home) = env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join(relative));
+        }
+        paths
+    } else if cfg!(windows) {
+        [
+            "LOCALAPPDATA",
+            "ProgramW6432",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+        ]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|directory| PathBuf::from(directory).join("Google/Chrome/Application/chrome.exe"))
+        .collect()
+    } else {
+        ["/usr/bin/google-chrome", "/opt/google/chrome/google-chrome"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect()
+    };
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn chrome_error(error: impl std::fmt::Display) -> String {
+    format!("専用 Chrome と通信できません。接続し直してください。({error})")
+}
+
+fn lock_profile(profile: &Path) -> Result<File, String> {
+    fs::create_dir_all(profile).map_err(chrome_error)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join("voice-live-comment.lock"))
+        .map_err(chrome_error)?;
+    file.try_lock()
+        .map_err(|_| "別の Voice Live Comment が専用 Chrome を使っています。".to_owned())?;
+    Ok(file)
+}
+
+fn start_chrome(profile: &Path, args: &[&str]) -> Result<Child, String> {
+    let executable = chrome_executable().ok_or("Google Chrome をインストールしてください。")?;
+    let mut profile_arg = OsString::from("--user-data-dir=");
+    profile_arg.push(profile);
+    Command::new(executable)
+        .arg(profile_arg)
+        .args([
+            "--disable-background-mode",
+            "--disable-extensions",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(chrome_error)
+}
+
+struct LoginWindow {
+    process: Child,
+    _profile_lock: File,
+}
+
+struct Session {
+    process: Child,
+    cdp: Option<Cdp>,
+    attached: String,
+    video_id: String,
+    last_posting_epoch: String,
+    next_draft: u64,
+    _profile_lock: File,
+}
+
+impl Session {
+    fn start(profile: &Path, video_id: String) -> Result<Self, String> {
+        let profile_lock = lock_profile(profile)?;
+        let port_file = profile.join("DevToolsActivePort");
+        let previous = fs::read_to_string(&port_file).ok();
+        let process = start_chrome(
+            profile,
+            &[
+                "--headless",
+                // Keep the desktop watch layout with room for live chat.
+                "--window-size=1280,900",
+                "--remote-debugging-port=0",
+                "--no-startup-window",
+            ],
+        )?;
+        let mut session = Self {
+            process,
+            cdp: None,
+            attached: String::new(),
+            video_id,
+            last_posting_epoch: String::new(),
+            next_draft: 0,
+            _profile_lock: profile_lock,
+        };
+
+        let deadline = Instant::now() + START_TIMEOUT;
+        let endpoint = loop {
+            if session.process.try_wait().map_err(chrome_error)?.is_some() {
+                return Err("専用 Chrome を起動できません。既に開いている専用ウィンドウがあれば終了してください。".into());
+            }
+            if let Ok(data) = fs::read_to_string(&port_file)
+                && previous.as_deref() != Some(&data)
+                && let Some(endpoint) = read_endpoint(&data)
+            {
+                break endpoint;
+            }
+            if Instant::now() >= deadline {
+                return Err("専用 Chrome の起動がタイムアウトしました。".into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+
+        let mut cdp = Cdp::connect(endpoint).map_err(chrome_error)?;
+        let version: BrowserVersion = cdp
+            .call("Browser.getVersion", json!({}), None)
+            .map_err(chrome_error)?;
+        // Only attach to the tab returned from our own CreateTarget request.
+        let target: CreatedTarget = cdp
+            .call("Target.createTarget", json!({ "url": "about:blank" }), None)
+            .map_err(chrome_error)?;
+        let attached: Attached = cdp
+            .call(
+                "Target.attachToTarget",
+                json!({ "targetId": target.target_id, "flatten": true }),
+                None,
+            )
+            .map_err(chrome_error)?;
+        // YouTube Live Chat rejects the HeadlessChrome product name even on current Chrome.
+        cdp.call::<Value>(
+            "Emulation.setUserAgentOverride",
+            json!({ "userAgent": version.user_agent.replace("HeadlessChrome/", "Chrome/") }),
+            Some(&attached.session_id),
+        )
+        .map_err(chrome_error)?;
+        session.attached = attached.session_id;
+        session.cdp = Some(cdp);
+        Ok(session)
+    }
+
+    fn call<T: DeserializeOwned>(&mut self, method: &str, parameters: Value) -> Result<T, String> {
+        self.cdp
+            .as_mut()
+            .ok_or("Chrome の接続がありません。")?
+            .call(method, parameters, Some(&self.attached))
+    }
+
+    fn open(&mut self, target: &str) -> Result<(), String> {
+        self.call::<Value>(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": expression("guard", &self.video_id, &Value::Null) }),
+        )
+        .map_err(chrome_error)?;
+        let result: Value = self
+            .call("Page.navigate", json!({ "url": target }))
+            .map_err(chrome_error)?;
+        if let Some(error) = result["errorText"].as_str() {
+            return Err(chrome_error(error));
+        }
+        Ok(())
+    }
+
+    fn evaluate<T: DeserializeOwned>(&mut self, action: &str, data: &Value) -> Result<T, String> {
+        let result: Value = self.call(
+            "Runtime.evaluate",
+            json!({
+                "expression": expression(action, &self.video_id, data),
+                "returnByValue": true,
+                "timeout": 1500,
+            }),
+        )?;
+        if result.get("exceptionDetails").is_some() {
+            return Err("ライブチャットの表示を読み取れません。".into());
+        }
+        serde_json::from_value(result["result"]["value"].clone()).map_err(|error| error.to_string())
+    }
+
+    fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
+        self.last_posting_epoch.clear();
+        let result: Option<ChatSnapshot> = self.evaluate("snapshot", &Value::Null)?;
+        let snapshot = result.unwrap_or_else(|| ChatSnapshot {
+            message: "接続先の配信ページを確認できません。ログインが必要な場合は「Googleログイン」を押し、配信に接続し直してください。".into(),
+            ..ChatSnapshot::default()
+        });
+        if snapshot.can_post {
+            self.last_posting_epoch.clone_from(&snapshot.epoch);
+        }
+        Ok(snapshot)
+    }
+
+    fn send(
+        &mut self,
+        text: &str,
+        expected_epoch: &str,
+        still_allowed: impl Fn() -> bool,
+    ) -> Result<SendOutcome, String> {
+        if !still_allowed() {
+            return Ok(SendOutcome::blocked("投稿を停止しました。"));
+        }
+        if expected_epoch.is_empty() || self.last_posting_epoch != expected_epoch {
+            return Ok(SendOutcome::blocked(
+                "接続先の配信または投稿アカウントを確認できません。",
+            ));
+        }
+        self.next_draft += 1;
+        let data =
+            json!({ "text": text, "token": self.next_draft.to_string(), "epoch": expected_epoch });
+        match self.evaluate::<Option<DraftResult>>("prepare", &data) {
+            Ok(Some(prepared)) if prepared.status == DraftStatus::Prepared => {}
+            Ok(Some(blocked)) => return Ok(SendOutcome::blocked(blocked.message)),
+            Ok(None) => return Ok(SendOutcome::blocked("接続先の配信を確認できません。")),
+            Err(error) => {
+                // The preparation may have reached Chrome, but it cannot click Send.
+                let _ = self.evaluate::<Value>("cancel", &data);
+                return Err(chrome_error(error));
+            }
+        }
+
+        // YouTube's input listener needs a turn to enable its send control.
+        thread::sleep(Duration::from_millis(100));
+        if !still_allowed() {
+            let _ = self.evaluate::<Value>("cancel", &data);
+            return Ok(SendOutcome::blocked("投稿を停止しました。"));
+        }
+        let submitted = match self.evaluate::<Option<DraftResult>>("send", &data) {
+            Ok(Some(result)) if result.status == DraftStatus::Submitted => result,
+            Ok(Some(blocked)) => {
+                let _ = self.evaluate::<Value>("cancel", &data);
+                return Ok(SendOutcome::blocked(blocked.message));
+            }
+            Ok(None) => return Ok(SendOutcome::blocked("接続先の配信を確認できません。")),
+            // Losing the reply does not establish whether Chrome clicked Send. Never repeat it.
+            Err(_) => return Ok(SendOutcome::unknown()),
+        };
+
+        let deadline = Instant::now() + CONFIRM_TIMEOUT;
+        while Instant::now() < deadline {
+            let Ok(snapshot) = self.snapshot() else {
+                break;
+            };
+            if snapshot.epoch != expected_epoch {
+                break;
+            }
+            if snapshot.messages.iter().any(|message| {
+                message.own && message.text == text && !submitted.before.contains(&message.id)
+            }) {
+                return Ok(SendOutcome {
+                    status: SendStatus::Sent,
+                    message: "送信したコメントがチャットに表示されました。".into(),
+                });
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+        Ok(SendOutcome::unknown())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(cdp) = &mut self.cdp {
+            let _ = cdp.dispatch("Browser.close", json!({}), None);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if self.process.try_wait().is_ok_and(|status| status.is_some()) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserVersion {
+    user_agent: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedTarget {
+    target_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attached {
+    session_id: String,
+}
+
+struct Cdp {
+    socket: WebSocket<TcpStream>,
+    sequence: u64,
+}
+
+impl Cdp {
+    fn connect((port, path): (u16, String)) -> Result<Self, String> {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let stream =
+            TcpStream::connect_timeout(&address, CDP_TIMEOUT).map_err(|error| error.to_string())?;
+        stream
+            .set_nodelay(true)
+            .map_err(|error| error.to_string())?;
+        stream
+            .set_read_timeout(Some(CDP_TIMEOUT))
+            .map_err(|error| error.to_string())?;
+        stream
+            .set_write_timeout(Some(CDP_TIMEOUT))
+            .map_err(|error| error.to_string())?;
+        let (socket, _) = tungstenite::client(format!("ws://{address}{path}"), stream)
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            socket,
+            sequence: 0,
+        })
+    }
+
+    fn dispatch(
+        &mut self,
+        method: &str,
+        parameters: Value,
+        session: Option<&str>,
+    ) -> Result<u64, String> {
+        self.sequence += 1;
+        let mut request = json!({ "id": self.sequence, "method": method, "params": parameters });
+        if let Some(session) = session {
+            request["sessionId"] = json!(session);
+        }
+        self.socket
+            .send(Message::Text(request.to_string().into()))
+            .map_err(|error| error.to_string())?;
+        Ok(self.sequence)
+    }
+
+    fn call<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        parameters: Value,
+        session: Option<&str>,
+    ) -> Result<T, String> {
+        let id = self.dispatch(method, parameters, session)?;
+        let deadline = Instant::now() + CDP_TIMEOUT;
+        while Instant::now() < deadline {
+            let message = self.socket.read().map_err(|error| error.to_string())?;
+            if let Message::Text(message) = message {
+                let mut response: Value =
+                    serde_json::from_str(message.as_str()).map_err(|error| error.to_string())?;
+                if response["id"].as_u64() != Some(id) {
+                    continue;
+                }
+                if let Some(error) = response["error"]["message"].as_str() {
+                    return Err(error.to_owned());
+                }
+                return serde_json::from_value(response["result"].take())
+                    .map_err(|error| error.to_string());
+            }
+        }
+        Err("Chrome の応答がタイムアウトしました。".into())
+    }
+}
+
+fn read_endpoint(contents: &str) -> Option<(u16, String)> {
+    let mut lines = contents.lines();
+    let port = lines.next()?.parse::<u16>().ok().filter(|port| *port > 0)?;
+    let path = lines.next()?;
+    let id = path.strip_prefix("/devtools/browser/")?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    {
+        return None;
+    }
+    Some((port, path.into()))
+}
+
+fn expression(action: &str, video_id: &str, data: &Value) -> String {
+    let bridge = BRIDGE.trim_end().trim_end_matches(';');
+    format!("({bridge})({}, {}, {data})", json!(action), json!(video_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_endpoint, video_id};
+
+    #[test]
+    fn accepts_watch_live_and_share_links_to_the_same_video() {
+        for url in [
+            "https://www.youtube.com/watch?v=rFZHOHl-L8A&t=1",
+            "https://m.youtube.com/live/rFZHOHl-L8A?si=share",
+            "https://youtu.be/rFZHOHl-L8A",
+        ] {
+            assert_eq!(video_id(url).unwrap(), "rFZHOHl-L8A");
+        }
+    }
+
+    #[test]
+    fn rejects_non_watch_or_ambiguous_destinations() {
+        for url in [
+            "https://studio.youtube.com/watch?v=rFZHOHl-L8A",
+            "https://www.youtube.com/watch?v=rFZHOHl-L8A&v=jfKfPfyJRdk",
+            "https://www.youtube.com/live/rFZHOHl-L8A/other",
+            "https://youtube.com.example.com/watch?v=rFZHOHl-L8A",
+            "https://www.youtube.com/@LofiGirl/live",
+            "http://youtu.be/rFZHOHl-L8A",
+        ] {
+            assert!(video_id(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn discovery_accepts_only_browser_paths_from_the_chrome_port_file() {
+        assert_eq!(
+            read_endpoint("42190\n/devtools/browser/012a-df09\n"),
+            Some((42190, "/devtools/browser/012a-df09".into()))
+        );
+        assert!(read_endpoint("42190\nws://external.invalid/devtools/browser/a").is_none());
+        assert!(read_endpoint("42190\n/devtools/page/a").is_none());
+        assert!(read_endpoint("0\n/devtools/browser/a").is_none());
+    }
+}

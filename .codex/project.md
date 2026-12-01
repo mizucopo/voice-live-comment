@@ -7,9 +7,9 @@
 
 ## Voice Live Comment requirements
 
-- Preserve the YouTube comment behavior, STT providers, audio pipeline, options, icons, and observable tests when applying template updates. Follow the development section in `README.md` for the template-first layout and repository-specific build requirements.
-- Keep TypeScript source, `manifest.json`, the options page, styles, and icons under `src/`; build the loadable extension into `dist/`.
-- Keep `package.json` and `src/manifest.json` versions equal. Follow `CONTRIBUTING.md` for release classification and `docs/release.md` for automatic numbering after squash merge; distribution releases use the raw `X.Y.Z` tag.
-- Put Chrome API boundaries in entrypoints such as `background.ts`, `content.ts`, and `options.ts`, and mock Chrome APIs only at those boundaries.
-- Test observable behavior with Vitest and place tests in `tests/`, mirroring `src/` where practical.
-- Update related documentation when behavior or interfaces change, and document new feature usage in README. Split large documentation into `docs/` and link it from README.
+- Use the shared Tauri build, quality checks and release workflows from `mizucopo/repo-template`.
+- Keep GUI and audio recognition code under `src/`. Keep the Tauri commands, managed Chrome session and OS speech under `src-tauri/src/`. Treat `dist/` as generated output.
+- Keep `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` versions equal. Follow `CONTRIBUTING.md` and `docs/release.md` for release classification and numbering.
+- Keep Chrome operations in the Rust browser module and the companion DOM adapter. Use only the app-owned browser profile and the verified YouTube watch page. Keep automatic posting off by default and stop posting if the destination changes.
+- Test observable behavior through Vitest and Cargo tests, using fixtures instead of sending to a public live chat.
+- Update the README and related guides when user-visible behavior or interfaces change.

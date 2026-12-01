@@ -9,7 +9,11 @@ function recognizeResponse(
     "fetch",
     vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(response) }),
   );
-  return recognizeGrokSpeech({ apiKey: "test-xai-key", audioBase64: "AAA=", language });
+  return recognizeGrokSpeech({
+    apiKey: "test-xai-key",
+    audio: new Blob([new Uint8Array(2)]),
+    language,
+  });
 }
 
 afterEach(() => {
