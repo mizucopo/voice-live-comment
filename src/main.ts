@@ -183,6 +183,7 @@ function setConnectionStatus(message: string, active = false): void {
 }
 
 function updateControls(): void {
+  urlInput.readOnly = connecting || !!connection;
   connectButton.disabled = connecting;
   loginButton.disabled = connecting;
   disconnectButton.hidden = !connection;
@@ -249,7 +250,6 @@ async function openStream(): Promise<void> {
     const seen = seenByTarget.get(connection.target) ?? new Set<string>();
     seenByTarget.set(connection.target, seen);
     chat = new ChatReadout(seen);
-    targetTitle.textContent = connection.target;
     setConnectionStatus("チャットを確認中");
     void pollChat(connection);
   } catch (error) {
@@ -312,7 +312,7 @@ async function pollChat(active: Connection): Promise<void> {
     if (!next.ready || documentChanged || accountChanged) stopSpeech();
     snapshot = next;
     canPost = next.ready && next.canPost;
-    targetTitle.textContent = next.title ? `${next.title} · ${active.target}` : active.target;
+    targetTitle.textContent = next.title;
     let status = "ライブチャットに接続しています";
     if (next.ready) {
       status = canPost ? "ライブチャットに接続中" : "閲覧中 · 投稿できません";
