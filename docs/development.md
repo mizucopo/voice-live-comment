@@ -16,6 +16,24 @@ npm run tauri -- dev
 
 GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。公開時は SemVer で採番し、Windows x64、Windows ARM64、macOS ARM64 の ZIP を GitHub Releases に配布します。各 ZIP に `LICENSE.txt` が含まれます。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
 
+## アプリアイコン
+
+原本は [`src-tauri/icons/app-icon.svg`](../src-tauri/icons/app-icon.svg) です。原本を編集したら、リポジトリのルートで次のコマンドを実行し、配布に使う6ファイルを再生成します。
+
+```bash
+(
+  set -eu
+  icon_dir=$(mktemp -d)
+  trap 'rm -rf "$icon_dir"' EXIT
+  npm run tauri -- icon src-tauri/icons/app-icon.svg --output "$icon_dir"
+  for icon in 32x32.png 128x128.png 128x128@2x.png icon.icns icon.ico icon.png; do
+    cp "$icon_dir/$icon" src-tauri/icons/
+  done
+)
+```
+
+macOS はビルドした `.app` を Finder で表示して起動し、Finder と Dock の両方で新しいアイコンを確認します。Windows はビルドした `.exe` をエクスプローラーで表示して起動し、エクスプローラーとタスクバーの両方で確認します。
+
 ## 手動検証
 
 Windows と macOS のアプリで、最小幅から起動時の幅を経て上限の 1,500 論理ピクセルまでウィンドウを広げ、最小幅まで戻します。上限で横方向のドラッグが止まり、最大化ボタンが無効になっていることを確認します。長い配信 URL、配信タイトル、コメントがある状態で、追加の幅がコメント表示に使われ、URL 入力、コメント一覧、投稿操作が重なったり横にはみ出したりしないことを確認します。
