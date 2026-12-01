@@ -1,7 +1,8 @@
-_commit: cd8fa09
+_commit: 9d09c1e
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
+dependabot_root_npm_group_exclude_patterns: []
 homebrew_tap_repository: mizucopo/homebrew-tap
 homebrew_tap_workflow: update-casks.yml
 node_version: '24'
@@ -13,7 +14,9 @@ rust_version: stable
 tauri_distribution_licenses:
 - LICENSE.txt
 tauri_distribution_smoke: false
+tauri_distribution_smoke_script: ''
 tauri_identifier: dev.mizu.voice-live-comment
+tauri_native_pr_distribution: false
 tauri_native_pr_targets:
 - x86_64-pc-windows-msvc
 - aarch64-pc-windows-msvc
