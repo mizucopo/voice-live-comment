@@ -136,7 +136,12 @@ describe("the Chrome live chat bridge", () => {
   it("reads ordinary chat in arrival order and identifies the current channel", async () => {
     const page = fixture();
     const snapshot = page.ready();
-    expect(snapshot).toMatchObject({ ready: true, canPost: true, account: "@my-channel" });
+    expect(snapshot).toMatchObject({
+      ready: true,
+      canPost: true,
+      account: "@my-channel",
+      accountPhoto: "",
+    });
     expect(snapshot.messages).toMatchObject([
       {
         id: "first",
@@ -251,10 +256,18 @@ describe("the Chrome live chat bridge", () => {
     expect(snapshot.messages?.[0]).toMatchObject({ own: false, ownershipKnown: true });
     expect(snapshot.canPost).toBe(true);
 
+    page.composer.querySelector("#author-name")?.remove();
+    const photoOnly = page.ready();
+    expect(photoOnly).toMatchObject({
+      account: "",
+      accountPhoto: "abcdefghijklmnopqrstuvwxyz",
+      canPost: true,
+    });
+
     document.querySelector("#avatar-btn img")?.setAttribute("src", `${avatar}-different=s88`);
-    expect(page.ready()).toMatchObject({ ready: true, canPost: false });
+    expect(page.ready()).toMatchObject({ ready: true, canPost: false, accountPhoto: "" });
     expect(
-      page.call("prepare", { epoch: snapshot.epoch, text: "投稿内容", token: "1" }).status,
+      page.call("prepare", { epoch: photoOnly.epoch, text: "投稿内容", token: "1" }).status,
     ).toBe("blocked");
     expect(page.click).not.toHaveBeenCalled();
   });
