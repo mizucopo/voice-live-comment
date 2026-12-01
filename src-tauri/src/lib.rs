@@ -1,4 +1,5 @@
 mod chrome;
+mod jev;
 mod speech;
 
 use chrome::{ChatSnapshot, Chrome, SendOutcome};
@@ -233,6 +234,7 @@ pub fn run() {
             submit_comment,
             speak_comment,
             cancel_speech,
+            jev::score_chat_comment,
             global_shortcut_available
         ])
         .build(tauri::generate_context!())

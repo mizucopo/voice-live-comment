@@ -35,9 +35,13 @@ describe("ライブチャットの読み上げ", () => {
     const firstNew = message("3");
     const secondNew = message("4");
     const unknown = message("5", { ownershipKnown: false });
-    expect(chat.observe(snapshot([existing]), "body").speech).toEqual([]);
     expect(
-      chat.observe(snapshot([existing, own, firstNew, secondNew, unknown]), "body").speech,
+      chat.observe(snapshot([existing]), "body").speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
+    expect(
+      chat
+        .observe(snapshot([existing, own, firstNew, secondNew, unknown]), "body")
+        .speech.map((candidate) => candidate.speech),
     ).toEqual([firstNew.text, secondNew.text]);
     expect(chat.visibleMessages()).toEqual([existing, own, firstNew, secondNew, unknown]);
   });
@@ -47,11 +51,17 @@ describe("ライブチャットの読み上げ", () => {
     chat.observe(snapshot([]), "off");
     const silent = message("1");
     const spoken = message("2");
-    expect(chat.observe(snapshot([silent]), "off").speech).toEqual([]);
-    expect(chat.observe(snapshot([silent, spoken]), "author-body").speech).toEqual([
-      `${spoken.author}。${spoken.text}`,
-    ]);
-    expect(chat.observe(snapshot([silent, spoken]), "body").speech).toEqual([]);
+    expect(
+      chat.observe(snapshot([silent]), "off").speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
+    expect(
+      chat
+        .observe(snapshot([silent, spoken]), "author-body")
+        .speech.map((candidate) => candidate.speech),
+    ).toEqual([`${spoken.author}。${spoken.text}`]);
+    expect(
+      chat.observe(snapshot([silent, spoken]), "body").speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
   });
 
   it("再読み込み、接続の失効、アカウント切り替え後は既存コメントを読まない", () => {
@@ -62,15 +72,26 @@ describe("ライブチャットの読み上げ", () => {
     const fourth = message("4");
     const next = message("5");
     chat.observe(snapshot([first]), "body");
-    expect(chat.observe(snapshot([first, second], { epoch: "2" }), "body").speech).toEqual([]);
-    chat.markUnverified();
-    expect(chat.observe(snapshot([second, third], { epoch: "2" }), "body").speech).toEqual([]);
     expect(
-      chat.observe(snapshot([third, fourth], { epoch: "2", account: "@other" }), "body").speech,
+      chat
+        .observe(snapshot([first, second], { epoch: "2" }), "body")
+        .speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
+    chat.markUnverified();
+    expect(
+      chat
+        .observe(snapshot([second, third], { epoch: "2" }), "body")
+        .speech.map((candidate) => candidate.speech),
     ).toEqual([]);
     expect(
-      chat.observe(snapshot([first, fourth, next], { epoch: "2", account: "@other" }), "body")
-        .speech,
+      chat
+        .observe(snapshot([third, fourth], { epoch: "2", account: "@other" }), "body")
+        .speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
+    expect(
+      chat
+        .observe(snapshot([first, fourth, next], { epoch: "2", account: "@other" }), "body")
+        .speech.map((candidate) => candidate.speech),
     ).toEqual([next.text]);
   });
 
@@ -83,7 +104,9 @@ describe("ライブチャットの読み上げ", () => {
     const reconnect = new ChatReadout(seen);
     reconnect.observe(snapshot([]), "body");
     const fresh = message("2");
-    expect(reconnect.observe(snapshot([old, fresh]), "body").speech).toEqual([fresh.text]);
+    expect(
+      reconnect.observe(snapshot([old, fresh]), "body").speech.map((candidate) => candidate.speech),
+    ).toEqual([fresh.text]);
     expect(reconnect.visibleMessages()).toEqual([old, fresh]);
   });
 
@@ -92,12 +115,19 @@ describe("ライブチャットの読み上げ", () => {
     const first = message("1", { ownershipKnown: false });
     const second = message("2");
     chat.observe(snapshot([]), "body");
-    expect(chat.observe(snapshot([first, second]), "body").speech).toEqual([]);
+    expect(
+      chat.observe(snapshot([first, second]), "body").speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
     const resolved = { ...first, ownershipKnown: true };
-    expect(chat.observe(snapshot([resolved, second]), "body").speech).toEqual([
-      first.text,
-      second.text,
-    ]);
-    expect(chat.observe(snapshot([resolved, second]), "body").speech).toEqual([]);
+    expect(
+      chat
+        .observe(snapshot([resolved, second]), "body")
+        .speech.map((candidate) => candidate.speech),
+    ).toEqual([first.text, second.text]);
+    expect(
+      chat
+        .observe(snapshot([resolved, second]), "body")
+        .speech.map((candidate) => candidate.speech),
+    ).toEqual([]);
   });
 });

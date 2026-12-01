@@ -4,6 +4,16 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { ChatReadout, type ChatSnapshot, type SpeechMode } from "./chat-readout.js";
 import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
 import {
+  DEFAULT_SCORE_CRITERIA,
+  DEFAULT_SCORE_ENDPOINT,
+  DEFAULT_SCORE_MODEL,
+  parseScoreCriteria,
+  scoreComment,
+  scoreSettingsError,
+  type ScoreSettings,
+} from "./jev-score.js";
+import { ReadoutQueue } from "./readout-queue.js";
+import {
   DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
   normalizeRecognitionVolumeThreshold,
 } from "./recognition-volume-gate.js";
@@ -52,6 +62,16 @@ const autoToggle = element<HTMLInputElement>("#automatic");
 const autoStatus = element("#automatic-status");
 const readout = element<HTMLFieldSetElement>("#readout");
 const speechError = element("#speech-error");
+const scoreEnabled = element<HTMLInputElement>("#score-enabled");
+const scoreStatus = element("#score-status");
+const scoreDisclosure = element("#score-disclosure");
+const scoreForm = element<HTMLFormElement>("#score-form");
+const scoreEndpoint = element<HTMLInputElement>("#score-endpoint");
+const scoreModel = element<HTMLInputElement>("#score-model");
+const scoreAuth = element<HTMLSelectElement>("#score-auth");
+const scoreKey = element<HTMLInputElement>("#score-key");
+const scoreCriteria = element<HTMLTextAreaElement>("#score-criteria");
+const scoreSettingsStatus = element("#score-settings-status");
 
 let connection: Connection | undefined;
 let connecting = false;
@@ -84,9 +104,21 @@ for (const [field, defaultValue] of savedSettings) {
   field.addEventListener("change", () => localStorage.setItem(field.id, field.value));
 }
 
-let speaking = false;
+scoreEnabled.checked = localStorage.getItem(scoreEnabled.id) === "true";
+scoreEndpoint.value = localStorage.getItem(scoreEndpoint.id) ?? DEFAULT_SCORE_ENDPOINT;
+scoreModel.value = localStorage.getItem(scoreModel.id) ?? DEFAULT_SCORE_MODEL;
+scoreAuth.value = localStorage.getItem(scoreAuth.id) === "none" ? "none" : "bearer";
+scoreCriteria.value = localStorage.getItem(scoreCriteria.id) ?? DEFAULT_SCORE_CRITERIA;
+scoreKey.disabled = scoreAuth.value === "none";
+let scoreSettings = readScoreSettings();
 let speechRevision = 0;
-const speechQueue: string[] = [];
+const speechQueue = new ReadoutQueue(
+  speak,
+  (body) => scoreComment(scoreSettings, body),
+  reportScoring,
+);
+showScoreDisclosure();
+speechQueue.reset(scoreEnabled.checked && speechMode !== "off");
 
 const recognition = new DesktopRecognition(
   {
@@ -136,6 +168,41 @@ const recognition = new DesktopRecognition(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function readScoreSettings(): ScoreSettings {
+  const endpoint = scoreEndpoint.value.trim();
+  const auth = scoreAuth.value === "none" ? "none" : "bearer";
+  return {
+    endpoint,
+    auth,
+    model: scoreModel.value.trim(),
+    criteria: parseScoreCriteria(scoreCriteria.value),
+    apiKey: auth === "bearer" ? scoreKey.value.trim() : "",
+  };
+}
+
+function showScoreDisclosure(): void {
+  scoreDisclosure.textContent = `混雑時は保存済みの接続先（${scoreSettings.endpoint}）にコメント本文と採点基準を送信します。API キーはアプリを閉じるまで保持します。`;
+}
+
+function reportScoring(congested: boolean, error: unknown): void {
+  scoreEnabled.disabled = speechMode === "off";
+  const mode = congested ? "混雑中 · スコアで選別" : "通常読み上げ";
+  let detail = "";
+  if (error === "timeout") detail = "採点がタイムアウトしたコメントをスキップしました。";
+  else if (error === "rate_limited") detail = "採点 API の利用制限でコメントをスキップしました。";
+  else if (error === "invalid_response")
+    detail = "採点 API の応答が不正なコメントをスキップしました。";
+  else if (
+    error === "authentication" ||
+    (scoreSettings.auth === "bearer" && !scoreSettings.apiKey)
+  ) {
+    detail = "採点 API のキーを入力して保存してください。";
+  } else if (error !== undefined) detail = "採点できなかったコメントをスキップしました。";
+  const status =
+    scoreEnabled.checked && speechMode !== "off" ? [mode, detail].filter(Boolean).join(" · ") : "";
+  if (scoreStatus.textContent !== status) showMessage(scoreStatus, status);
 }
 
 function loadAutomaticDestination(): AutomaticDestination | undefined {
@@ -224,7 +291,6 @@ function resetChat(): void {
   canPost = false;
   chat = new ChatReadout();
   renderChat();
-  stopSpeech();
 }
 
 async function openStream(): Promise<void> {
@@ -233,6 +299,7 @@ async function openStream(): Promise<void> {
   if (!requestedUrl) return;
 
   connecting = true;
+  stopSpeech();
   if (connection) await stopAutomatic();
   connection = undefined;
   resetChat();
@@ -263,6 +330,7 @@ async function openStream(): Promise<void> {
 async function openLogin(): Promise<void> {
   if (connecting) return;
   connecting = true;
+  stopSpeech();
   if (connection) await stopAutomatic();
   connection = undefined;
   resetChat();
@@ -285,6 +353,7 @@ async function disconnect(): Promise<void> {
   const active = connection;
   if (!active || connecting) return;
   connecting = true;
+  stopSpeech();
   await stopAutomatic();
   connection = undefined;
   resetChat();
@@ -309,7 +378,7 @@ async function pollChat(active: Connection): Promise<void> {
     if (connection !== active || connecting) return;
     const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
     const accountChanged = snapshot?.account !== next.account;
-    if (!next.ready || documentChanged || accountChanged) stopSpeech();
+    if (!next.ready || !next.identityKnown || documentChanged || accountChanged) stopSpeech();
     snapshot = next;
     canPost = next.ready && next.canPost;
     targetTitle.textContent = next.title ? `${next.title} · ${active.target}` : active.target;
@@ -325,10 +394,7 @@ async function pollChat(active: Connection): Promise<void> {
     }
     const result = chat.observe(next, speechMode);
     if (result.changed) renderChat();
-    if (result.speech.length) {
-      speechQueue.push(...result.speech);
-      void drainSpeech();
-    }
+    speechQueue.enqueue(result.speech);
   } catch (error) {
     if (connection !== active) return;
     canPost = false;
@@ -380,31 +446,22 @@ function renderChat(): void {
 }
 
 function stopSpeech(): void {
-  if (!speaking && !speechQueue.length) return;
-  speechQueue.length = 0;
+  speechQueue.reset(scoreEnabled.checked && speechMode !== "off");
+  if (!speechQueue.speaking) return;
   speechRevision += 1;
+  const revision = speechRevision;
   void invoke("cancel_speech", { revision: speechRevision }).catch((error: unknown) => {
-    showMessage(speechError, errorMessage(error));
+    if (revision === speechRevision) showMessage(speechError, errorMessage(error));
   });
 }
 
-async function drainSpeech(): Promise<void> {
-  if (speaking) return;
-  speaking = true;
+async function speak(text: string): Promise<void> {
+  const revision = speechRevision;
   try {
-    while (speechQueue.length) {
-      const text = speechQueue.shift();
-      if (!text || speechMode === "off") break;
-      const revision = speechRevision;
-      try {
-        await invoke("speak_comment", { revision, text });
-        showMessage(speechError);
-      } catch (error) {
-        if (revision === speechRevision) showMessage(speechError, errorMessage(error));
-      }
-    }
-  } finally {
-    speaking = false;
+    await invoke("speak_comment", { revision, text });
+    if (revision === speechRevision) showMessage(speechError);
+  } catch (error) {
+    if (revision === speechRevision) showMessage(speechError, errorMessage(error));
   }
 }
 
@@ -580,6 +637,38 @@ readout.addEventListener("change", (event) => {
   localStorage.setItem("speech-mode", value);
   stopSpeech();
   showMessage(speechError);
+});
+scoreEnabled.addEventListener("change", () => {
+  localStorage.setItem(scoreEnabled.id, String(scoreEnabled.checked));
+  speechQueue.configure(scoreEnabled.checked && speechMode !== "off");
+});
+scoreAuth.addEventListener("change", () => {
+  scoreKey.disabled = scoreAuth.value === "none";
+});
+scoreEndpoint.addEventListener("input", () => {
+  if (
+    scoreEndpoint.value.trim() !== scoreSettings.endpoint &&
+    scoreKey.value === scoreSettings.apiKey
+  ) {
+    scoreKey.value = "";
+  }
+});
+scoreForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const settings = readScoreSettings();
+  const error = scoreSettingsError(settings);
+  if (error) {
+    showMessage(scoreSettingsStatus, error);
+    return;
+  }
+  scoreSettings = settings;
+  for (const field of [scoreEndpoint, scoreModel, scoreAuth, scoreCriteria]) {
+    localStorage.setItem(field.id, field.value.trim());
+  }
+  scoreKey.value = settings.apiKey;
+  showScoreDisclosure();
+  if (scoreEnabled.checked && speechMode !== "off") speechQueue.configure(true);
+  showMessage(scoreSettingsStatus, "保存しました。");
 });
 window.addEventListener("keydown", (event) => {
   if (

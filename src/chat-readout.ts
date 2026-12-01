@@ -20,13 +20,14 @@ export type ChatSnapshot = {
 };
 
 export type SpeechMode = "body" | "author-body" | "off";
+export type ReadoutCandidate = { body: string; speech: string; receivedAt: number };
 
 const MAX_DISPLAYED_MESSAGES = 250;
 const OWNERSHIP_GRACE_MS = 2_500;
 
 export class ChatReadout {
   private readonly messages = new Map<string, ChatMessage>();
-  private readonly pending = new Map<string, { message: ChatMessage; expiresAt: number }>();
+  private readonly pending = new Map<string, { message: ChatMessage; receivedAt: number }>();
   private epoch: string | undefined;
   private initialized = false;
   private identityKnown = false;
@@ -39,7 +40,10 @@ export class ChatReadout {
     this.pending.clear();
   }
 
-  observe(snapshot: ChatSnapshot, mode: SpeechMode): { changed: boolean; speech: string[] } {
+  observe(
+    snapshot: ChatSnapshot,
+    mode: SpeechMode,
+  ): { changed: boolean; speech: ReadoutCandidate[] } {
     if (!snapshot.ready) {
       this.markUnverified();
       return { changed: false, speech: [] };
@@ -67,17 +71,21 @@ export class ChatReadout {
       const pending = this.pending.get(message.id);
       if (pending) pending.message = message;
       else if (newMessagesCanBeRead && !previouslySeen) {
-        this.pending.set(message.id, { message, expiresAt: now + OWNERSHIP_GRACE_MS });
+        this.pending.set(message.id, { message, receivedAt: now });
       }
     }
 
     // Avatars can arrive on a later poll. Wait briefly for ownership without changing arrival order.
-    const speech: string[] = [];
-    for (const { message, expiresAt } of this.pending.values()) {
-      if (!message.ownershipKnown && now < expiresAt) break;
+    const speech: ReadoutCandidate[] = [];
+    for (const { message, receivedAt } of this.pending.values()) {
+      if (!message.ownershipKnown && now - receivedAt < OWNERSHIP_GRACE_MS) break;
       this.pending.delete(message.id);
       if (message.ownershipKnown && !message.own) {
-        speech.push(mode === "author-body" ? `${message.author}。${message.text}` : message.text);
+        speech.push({
+          body: message.text,
+          speech: mode === "author-body" ? `${message.author}。${message.text}` : message.text,
+          receivedAt,
+        });
       }
     }
 
