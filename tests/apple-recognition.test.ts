@@ -107,3 +107,41 @@ it("stops a native session even if the IPC response arrives after a stop request
   expect(recognition.state).toBe("idle");
   expect(onError).not.toHaveBeenCalled();
 });
+
+it("sends an upsampled Web Audio frame as bounded ordered PCM chunks", async () => {
+  const context = new MockAudioContext();
+  context.sampleRate = 8000;
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  vi.spyOn(context, "createScriptProcessor").mockReturnValue(processor);
+  const audioContext = vi.spyOn(globalThis, "AudioContext").mockImplementation(function () {
+    return context as unknown as AudioContext;
+  });
+  const track = { addEventListener: vi.fn(), stop: vi.fn() };
+  mockGetUserMedia.mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] });
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "apple_start") {
+      const events = args?.events as Events | undefined;
+      events?.notify({ type: "ready" });
+      return 9;
+    }
+    return undefined;
+  });
+  const recognition = new DesktopRecognition({
+    onResult: vi.fn(),
+    onError: vi.fn(),
+    onStateChange: vi.fn(),
+    onLevel: vi.fn(),
+  });
+  await recognition.start(settings);
+  processor.onaudioprocess?.({
+    inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.4) },
+  });
+  await vi.waitFor(() => {
+    const feeds = mocks.invoke.mock.calls.filter(([command]) => command === "apple_feed");
+    expect(
+      feeds.map(([, args]) => (Array.isArray(args?.samples) ? args.samples.length : 0)),
+    ).toEqual([4096, 4096]);
+  });
+  await recognition.stop();
+  audioContext.mockRestore();
+});

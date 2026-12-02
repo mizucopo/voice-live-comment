@@ -25,6 +25,7 @@ type AppleRecognitionOptions = {
   onInputEnded: () => void;
 };
 
+const MAX_PCM_CHUNK_SAMPLES = 4096;
 const MAX_QUEUED_FRAMES = 24;
 const VOLUME_HISTORY_SECONDS = 60;
 
@@ -101,7 +102,8 @@ export async function openAppleRecognition({
 
   capture.onPcmData((frame) => {
     if (signal.aborted || frame.length === 0) return;
-    if (pending.length >= MAX_QUEUED_FRAMES) {
+    const chunks = Math.ceil(frame.length / MAX_PCM_CHUNK_SAMPLES);
+    if (pending.length + chunks > MAX_QUEUED_FRAMES) {
       onError(new Error("Apple（ローカル）がマイク入力を処理できなくなりました。"));
       return;
     }
@@ -117,9 +119,12 @@ export async function openAppleRecognition({
     }
     while (audible[0] && audible[0].to < to - VOLUME_HISTORY_SECONDS) audible.shift();
 
-    pending.push(
-      Array.from(frame, (sample) => Math.round(Math.max(-1, Math.min(1, sample)) * 32767)),
-    );
+    for (let offset = 0; offset < frame.length; offset += MAX_PCM_CHUNK_SAMPLES) {
+      const chunk = frame.subarray(offset, offset + MAX_PCM_CHUNK_SAMPLES);
+      pending.push(
+        Array.from(chunk, (sample) => Math.round(Math.max(-1, Math.min(1, sample)) * 32767)),
+      );
+    }
     void drain();
   });
 
