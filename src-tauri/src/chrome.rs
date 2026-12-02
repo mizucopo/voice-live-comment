@@ -136,7 +136,7 @@ impl Chrome {
                 "ログイン用の専用 Chrome を終了してから接続してください。".into()
             });
         }
-        let target = format!("https://www.youtube.com/watch?v={video_id}");
+        let target = youtube_watch_url(&video_id);
         self.disconnect();
         let mut session = Session::start(profile, video_id)?;
         session.open(&target)?;
@@ -214,6 +214,15 @@ fn video_id(value: &str) -> Result<String, String> {
         return Err(invalid());
     }
     Ok(id)
+}
+
+fn youtube_watch_url(id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={id}")
+}
+
+pub fn posting_fingerprint(value: &str) -> Result<String, String> {
+    let target = youtube_watch_url(&video_id(value)?);
+    Ok(crate::settings::fingerprint(&target))
 }
 
 fn chrome_executable() -> Option<PathBuf> {
@@ -615,12 +624,18 @@ mod tests {
 
     #[test]
     fn accepts_watch_live_and_share_links_to_the_same_video() {
+        let canonical_fingerprint =
+            crate::settings::fingerprint("https://www.youtube.com/watch?v=rFZHOHl-L8A");
         for url in [
             "https://www.youtube.com/watch?v=rFZHOHl-L8A&t=1",
             "https://m.youtube.com/live/rFZHOHl-L8A?si=share",
             "https://youtu.be/rFZHOHl-L8A",
         ] {
             assert_eq!(video_id(url).unwrap(), "rFZHOHl-L8A");
+            assert_eq!(
+                super::posting_fingerprint(url).unwrap(),
+                canonical_fingerprint
+            );
         }
     }
 

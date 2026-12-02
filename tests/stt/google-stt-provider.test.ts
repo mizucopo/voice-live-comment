@@ -136,7 +136,7 @@ describe("GoogleSttProvider", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("HTTP 429が続いても最大2回の再試行で終了し、最後の応答本文を通知する", async () => {
+  it("HTTP 429が続いても最大2回の再試行で終了し、ステータスだけを通知する", async () => {
     vi.useFakeTimers();
     mockFetch
       .mockResolvedValueOnce(failure(429, "first"))
@@ -152,9 +152,7 @@ describe("GoogleSttProvider", () => {
     await pending;
 
     expect(mockFetch).toHaveBeenCalledTimes(3);
-    expect(onError).toHaveBeenCalledExactlyOnceWith(
-      new Error("Google STT API error 429: final quota exceeded"),
-    );
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Google STT API error 429"));
     expect(onResult).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -173,7 +171,7 @@ describe("GoogleSttProvider", () => {
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(onError).toHaveBeenCalledExactlyOnceWith(
-        new Error(`Google STT API error ${String(status)}: invalid request 429`),
+        new Error(`Google STT API error ${String(status)}`),
       );
       expect(vi.getTimerCount()).toBe(0);
     },
@@ -192,13 +190,11 @@ describe("GoogleSttProvider", () => {
     await pending;
 
     expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(onError).toHaveBeenCalledExactlyOnceWith(
-      new Error("Google STT API error 400: invalid request 429"),
-    );
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Google STT API error 400"));
   });
 
-  it.each([new Error("network error 429"), "network error 429"])(
-    "fetch例外に429が含まれても再試行しない: %s",
+  it.each([new Error("test-api-key 429"), "test-api-key 429"])(
+    "fetch例外に429が含まれても再試行せず、例外の内容を表示しない: %s",
     async (error) => {
       vi.useFakeTimers();
       mockFetch.mockRejectedValue(error);
@@ -210,13 +206,15 @@ describe("GoogleSttProvider", () => {
       await pending;
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("network error 429"));
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        new Error("Google STT API に接続できませんでした。"),
+      );
     },
   );
 
   it("JSON解析例外に429が含まれても再試行しない", async () => {
     vi.useFakeTimers();
-    const error = new SyntaxError("invalid JSON 429");
+    const error = new SyntaxError("invalid JSON 429 test-api-key");
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.reject(error) });
     const onError = vi.fn();
     provider.onError(onError);
@@ -226,16 +224,18 @@ describe("GoogleSttProvider", () => {
     await pending;
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      new Error("Google STT API の応答を読み取れませんでした。"),
+    );
   });
 
-  it.each(["empty", "rejected"])("応答本文が%sならstatusTextを通知する", async (body) => {
+  it("応答本文とステータスの理由句をエラーに含めない", async () => {
+    const text = vi.fn().mockResolvedValue("Rejected x-goog-api-key: test-api-key");
     mockFetch.mockResolvedValue({
       ok: false,
       status: 400,
-      statusText: "Bad Request",
-      text: () =>
-        body === "empty" ? Promise.resolve("") : Promise.reject(new Error("read failed")),
+      statusText: "Rejected test-api-key",
+      text,
     });
     const onError = vi.fn();
     provider.onError(onError);
@@ -243,9 +243,8 @@ describe("GoogleSttProvider", () => {
     await provider.sendAudio(createAudioBlob());
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledExactlyOnceWith(
-      new Error("Google STT API error 400: Bad Request"),
-    );
+    expect(text).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Google STT API error 400"));
   });
 
   it("start / stop はno-op（外部APIはsendAudioのみ使用）", async () => {

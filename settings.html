@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>設定</title>
+  </head>
+  <body>
+    <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="plug-icon" viewBox="0 0 24 24">
+        <path
+          d="M9 3v5m6-5v5M6 8h12m-2 0v4a4 4 0 0 1-8 0V8m4 8v5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+        />
+      </symbol>
+    </svg>
+    <main class="settings-workspace">
+      <p id="settings-status" class="error" role="status" hidden></p>
+      <p id="credential-status" class="error" role="status" hidden></p>
+      <section aria-labelledby="recognition-settings-heading">
+        <h1 id="recognition-settings-heading">音声認識</h1>
+        <form id="recognition-keys" class="voice-settings settings-grid">
+          <label for="google-key">Google Cloud STT の API キー</label>
+          <div>
+            <div class="api-key-row">
+              <div class="tooltip-host key-entry">
+                <input id="google-key" type="password" autocomplete="off" autocapitalize="off" />
+                <span id="google-key-help" class="tooltip" role="tooltip">
+                  疎通テストに合格するまで、このAPIは有効になりません。
+                </span>
+              </div>
+              <div class="tooltip-host">
+                <button
+                  id="test-google"
+                  class="icon-button"
+                  type="button"
+                  aria-label="Google Cloud STT の疎通テスト"
+                  aria-disabled="true"
+                >
+                  <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                </button>
+                <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+              </div>
+            </div>
+            <p id="google-test-result" class="api-test-result" role="status" hidden></p>
+          </div>
+          <label for="grok-key">Grok STT の API キー</label>
+          <div>
+            <div class="api-key-row">
+              <div class="tooltip-host key-entry">
+                <input id="grok-key" type="password" autocomplete="off" autocapitalize="off" />
+                <span id="grok-key-help" class="tooltip" role="tooltip">
+                  疎通テストに合格するまで、このAPIは有効になりません。
+                </span>
+              </div>
+              <div class="tooltip-host">
+                <button
+                  id="test-grok"
+                  class="icon-button"
+                  type="button"
+                  aria-label="Grok STT の疎通テスト"
+                  aria-disabled="true"
+                >
+                  <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                </button>
+                <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+              </div>
+            </div>
+            <p id="grok-test-result" class="api-test-result" role="status" hidden></p>
+          </div>
+          <button id="save-recognition-keys" class="settings-save" type="submit">保存</button>
+          <p id="recognition-keys-status" class="settings-feedback" role="status" hidden></p>
+        </form>
+        <h2 class="settings-subheading">音声認識の詳細設定</h2>
+        <div class="voice-settings settings-grid">
+          <label for="language">言語コード</label>
+          <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
+          <label for="threshold">認識音量しきい値</label>
+          <input id="threshold" type="number" min="0" max="1" step="0.01" />
+          <div class="label-with-help">
+            <label for="word-boost">ワードブースト</label>
+            <span class="tooltip-host">
+              <span
+                class="help-icon"
+                role="img"
+                tabindex="0"
+                aria-label="ワードブーストのヘルプ"
+                aria-describedby="word-boost-help"
+                >!</span
+              >
+              <span id="word-boost-help" class="tooltip" role="tooltip">
+                登録したゲーム名や人名などを認識しやすくします。1行に1語入力してください。対応：Grok
+                STTのみ。
+              </span>
+            </span>
+          </div>
+          <textarea id="word-boost" rows="2"></textarea>
+          <div class="label-with-help">
+            <label for="dictionary">カスタム辞書</label>
+            <span class="tooltip-host">
+              <span
+                class="help-icon"
+                role="img"
+                tabindex="0"
+                aria-label="カスタム辞書のヘルプ"
+                aria-describedby="dictionary-help"
+                >!</span
+              >
+              <span id="dictionary-help" class="tooltip" role="tooltip">
+                認識後の文字を指定した表記に置き換えます。例：誤認識→正しい表記。対応：Google Cloud
+                STT、Grok STT、Apple（ローカル）。
+              </span>
+            </span>
+          </div>
+          <textarea id="dictionary" rows="2"></textarea>
+          <p id="recognition-settings-status" class="settings-feedback" role="status" hidden></p>
+        </div>
+      </section>
+
+      <section aria-labelledby="readout-settings-heading">
+        <h1 id="readout-settings-heading">読み上げ</h1>
+        <div class="score-controls">
+          <div class="tooltip-host" id="score-toggle-help">
+            <label class="switch">
+              <span>混雑時のみスコアで絞る</span>
+              <input id="score-enabled" type="checkbox" role="switch" disabled />
+            </label>
+            <span id="score-toggle-description" class="tooltip" role="tooltip" hidden>
+              疎通テストに合格して設定を保存すると有効にできます。
+            </span>
+          </div>
+        </div>
+        <div class="label-with-help settings-subheading">
+          <h2>採点API</h2>
+          <span class="tooltip-host">
+            <span
+              class="help-icon"
+              role="img"
+              tabindex="0"
+              aria-label="採点APIのヘルプ"
+              aria-describedby="score-api-help"
+              >!</span
+            >
+            <span id="score-api-help" class="tooltip" role="tooltip">
+              混雑時に新着コメントを採点し、得点の高いものを優先します。接続先URLには Jev／System
+              One
+              互換APIの採点用エンドポイントを入力してください。既定：https://api.typesafe.ai/v1/systemone。
+            </span>
+          </span>
+        </div>
+        <p class="score-disclosure">
+          混雑時は、保存した接続先にコメント本文と採点基準を送信します。
+        </p>
+        <form id="score-form" class="voice-settings settings-grid">
+          <label for="score-endpoint">接続先 URL</label>
+          <input id="score-endpoint" type="url" required />
+          <label for="score-model">モデル</label>
+          <input id="score-model" maxlength="200" required />
+          <label for="score-auth">認証</label>
+          <select id="score-auth">
+            <option value="bearer">Bearer API キー</option>
+            <option value="none">認証なし</option>
+          </select>
+          <label for="score-key">API キー</label>
+          <div>
+            <div class="api-key-row">
+              <div class="tooltip-host key-entry">
+                <input id="score-key" type="password" autocomplete="off" autocapitalize="off" />
+                <span id="score-key-help" class="tooltip" role="tooltip">
+                  疎通テストに合格するまで、このAPIは有効になりません。
+                </span>
+              </div>
+              <div class="tooltip-host">
+                <button
+                  id="test-score"
+                  class="icon-button"
+                  type="button"
+                  aria-label="採点APIの疎通テスト"
+                  aria-disabled="true"
+                >
+                  <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                </button>
+                <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+              </div>
+            </div>
+            <p id="score-test-result" class="api-test-result" role="status" hidden></p>
+          </div>
+          <label for="score-criteria">採点基準（低い順）</label>
+          <div class="criteria-field">
+            <textarea id="score-criteria" rows="5" required></textarea>
+            <button id="reset-score-criteria" type="button">採点基準を初期値に戻す</button>
+          </div>
+          <button id="save-score" class="settings-save primary" type="submit">保存</button>
+          <p id="score-settings-status" class="settings-feedback" role="status" hidden></p>
+        </form>
+      </section>
+    </main>
+
+    <dialog id="reset-score-dialog" aria-labelledby="reset-score-question">
+      <p id="reset-score-question">採点基準だけを初期値に戻しますか？</p>
+      <div class="dialog-actions">
+        <button id="confirm-score-reset" type="button">はい</button>
+        <button id="cancel-score-reset" type="button" autofocus>いいえ</button>
+      </div>
+    </dialog>
+    <script type="module" src="/src/settings-ui.ts"></script>
+  </body>
+</html>

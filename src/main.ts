@@ -1,32 +1,23 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { defaultSettings, loadSettings, openSettings, type Settings } from "./app-settings.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
 import { ChatReadout, type ChatSnapshot, type SpeechMode } from "./chat-readout.js";
 import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
-import {
-  DEFAULT_SCORE_CRITERIA,
-  DEFAULT_SCORE_ENDPOINT,
-  DEFAULT_SCORE_MODEL,
-  parseScoreCriteria,
-  scoreComment,
-  scoreSettingsError,
-  type ScoreSettings,
-} from "./jev-score.js";
+import { scoreComment } from "./jev-score.js";
 import { ReadoutQueue } from "./readout-queue.js";
-import {
-  DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
-  normalizeRecognitionVolumeThreshold,
-} from "./recognition-volume-gate.js";
+import { normalizeRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
-type Connection = { session: number; target: string };
+type Connection = { session: number; target: string; targetFingerprint: string };
 type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
-type AutomaticDestination = { target: string; account: string; accountPhoto: string };
+type AutomaticDestination = { fingerprint: string; account: string; accountPhoto: string };
 
 const POLL_MS = 750;
 const COMMENT_LENGTH = 200;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
+const DESTINATION_FINGERPRINT = /^[a-f0-9]{64}$/u;
 
 function element<T extends HTMLElement>(selector: string): T {
   const item = document.querySelector<T>(selector);
@@ -39,6 +30,8 @@ const urlInput = element<HTMLInputElement>("#stream-url");
 const connectButton = element<HTMLButtonElement>("#connect");
 const disconnectButton = element<HTMLButtonElement>("#disconnect");
 const loginButton = element<HTMLButtonElement>("#open-login");
+const settingsButton = element<HTMLButtonElement>("#open-settings");
+const settingsError = element("#settings-error");
 const connectionStatus = element("#connection-status");
 const targetTitle = element("#target-title");
 const chatEmpty = element("#chat-empty");
@@ -47,6 +40,8 @@ const microphone = element<HTMLSelectElement>("#microphone");
 const refreshMics = element<HTMLButtonElement>("#refresh-mics");
 const provider = element<HTMLSelectElement>("#provider");
 const providerStatus = element("#provider-status");
+const googleOption = element<HTMLOptionElement>('#provider option[value="google"]');
+const grokOption = element<HTMLOptionElement>('#provider option[value="grok"]');
 const appleOption = element<HTMLOptionElement>('#provider option[value="apple"]');
 const windowsOption = element<HTMLOptionElement>('#provider option[value="windows"]');
 const appleSettings = element("#apple-settings");
@@ -61,11 +56,6 @@ let appleModel: AppleModelStatus | undefined;
 let checkingAppleModel = false;
 let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
 
-const apiKey = element<HTMLInputElement>("#api-key");
-const language = element<HTMLInputElement>("#language");
-const threshold = element<HTMLInputElement>("#threshold");
-const wordBoost = element<HTMLTextAreaElement>("#word-boost");
-const dictionary = element<HTMLTextAreaElement>("#dictionary");
 const inputLevel = element<HTMLMeterElement>("#input-level");
 const recognitionStatus = element("#recognition-status");
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
@@ -78,16 +68,8 @@ const autoToggle = element<HTMLInputElement>("#automatic");
 const autoStatus = element("#automatic-status");
 const readout = element<HTMLFieldSetElement>("#readout");
 const speechError = element("#speech-error");
-const scoreEnabled = element<HTMLInputElement>("#score-enabled");
+const scoreLamp = element("#score-lamp");
 const scoreStatus = element("#score-status");
-const scoreDisclosure = element("#score-disclosure");
-const scoreForm = element<HTMLFormElement>("#score-form");
-const scoreEndpoint = element<HTMLInputElement>("#score-endpoint");
-const scoreModel = element<HTMLInputElement>("#score-model");
-const scoreAuth = element<HTMLSelectElement>("#score-auth");
-const scoreKey = element<HTMLInputElement>("#score-key");
-const scoreCriteria = element<HTMLTextAreaElement>("#score-criteria");
-const scoreSettingsStatus = element("#score-settings-status");
 
 let connection: Connection | undefined;
 let connecting = false;
@@ -95,7 +77,7 @@ let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
 let automatic = false;
-let restoreAutomaticFor = loadAutomaticDestination();
+let restoreAutomaticFor: AutomaticDestination | undefined;
 let arming = false;
 let automaticRevision = 0;
 let pendingSend: Connection | undefined;
@@ -108,44 +90,18 @@ let speechMode: SpeechMode =
   savedMode === "author-body" || savedMode === "off" ? savedMode : "body";
 element<HTMLInputElement>(`#readout input[value="${speechMode}"]`).checked = true;
 
-const savedSettings: [HTMLInputElement | HTMLTextAreaElement, string][] = [
-  [language, "ja-JP"],
-  [threshold, String(DEFAULT_RECOGNITION_VOLUME_THRESHOLD)],
-  [wordBoost, ""],
-  [dictionary, ""],
-];
-for (const [field, defaultValue] of savedSettings) {
-  field.value = localStorage.getItem(field.id) ?? defaultValue;
-  field.addEventListener("change", () => localStorage.setItem(field.id, field.value));
-}
-
 appleOption.hidden = !macDesktop;
 windowsOption.hidden = !windowsDesktop;
-provider.value = localStorage.getItem(provider.id) ?? "google";
-const savedOption = provider.selectedOptions[0];
+provider.value = "";
 let unavailableProviderMessage = "";
-if (!savedOption?.value) {
-  unavailableProviderMessage = "保存した音声認識サービスを利用できません。";
-} else if (savedOption.hidden) {
-  unavailableProviderMessage = `この OS では、保存した ${savedOption.text} を利用できません。`;
-}
-if (unavailableProviderMessage || savedOption === windowsOption) provider.value = "";
-
-scoreEnabled.checked = localStorage.getItem(scoreEnabled.id) === "true";
-scoreEndpoint.value = localStorage.getItem(scoreEndpoint.id) ?? DEFAULT_SCORE_ENDPOINT;
-scoreModel.value = localStorage.getItem(scoreModel.id) ?? DEFAULT_SCORE_MODEL;
-scoreAuth.value = localStorage.getItem(scoreAuth.id) === "none" ? "none" : "bearer";
-scoreCriteria.value = localStorage.getItem(scoreCriteria.id) ?? DEFAULT_SCORE_CRITERIA;
-scoreKey.disabled = scoreAuth.value === "none";
-let scoreSettings = readScoreSettings();
+let appSettings = defaultSettings();
+let settingsRevision = 0;
+let acquiringRecognitionSettings = false;
+let recognitionSettingsLocked = false;
+let releasingRecognitionSettings = Promise.resolve();
+let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
 let speechRevision = 0;
-const speechQueue = new ReadoutQueue(
-  speak,
-  (body) => scoreComment(scoreSettings, body),
-  reportScoring,
-);
-showScoreDisclosure();
-speechQueue.reset(scoreEnabled.checked && speechMode !== "off");
+const speechQueue = new ReadoutQueue(speak, scoreComment, reportScoring);
 
 const recognition = new DesktopRecognition(
   {
@@ -160,13 +116,9 @@ const recognition = new DesktopRecognition(
       recognitionButton.textContent =
         state === "idle" || state === "stopping" ? "認識を開始" : "認識を停止";
       updateRecognitionControls();
-      microphone.disabled = state !== "idle";
-      apiKey.disabled = state !== "idle";
-      provider.disabled = state !== "idle";
-      threshold.disabled = state !== "idle";
-      refreshMics.disabled = state !== "idle";
       if (state === "listening") void populateMicrophones(false);
       if (state === "idle") {
+        releaseRecognitionSettings();
         inputLevel.value = 0;
         if (automatic || arming || restoreAutomaticFor) {
           void stopAutomatic("音声認識が停止しました。");
@@ -177,7 +129,10 @@ const recognition = new DesktopRecognition(
       inputLevel.value = level;
     },
     onResult: (text) => {
-      const result = applyDictionary(text, parseDictionaryRules(dictionary.value)).trim();
+      const result = applyDictionary(
+        text,
+        parseDictionaryRules(appSettings.recognition.dictionary),
+      ).trim();
       if (!result) return;
       if (!automatic || result.length > COMMENT_LENGTH) {
         appendDraft(result);
@@ -198,48 +153,73 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function readScoreSettings(): ScoreSettings {
-  const endpoint = scoreEndpoint.value.trim();
-  const auth = scoreAuth.value === "none" ? "none" : "bearer";
-  return {
-    endpoint,
-    auth,
-    model: scoreModel.value.trim(),
-    criteria: parseScoreCriteria(scoreCriteria.value),
-    apiKey: auth === "bearer" ? scoreKey.value.trim() : "",
-  };
+function scoringEnabled(): boolean {
+  return Boolean(appSettings.score.enabled && appSettings.score.verification);
 }
 
-function showScoreDisclosure(): void {
-  scoreDisclosure.textContent = `混雑時は保存済みの接続先（${scoreSettings.endpoint}）にコメント本文と採点基準を送信します。API キーはアプリを閉じるまで保持します。`;
+function updateScoreLamp(): void {
+  const enabled = scoringEnabled();
+  scoreLamp.dataset.enabled = String(enabled);
+  scoreLamp.ariaLabel = `混雑時のみスコアで絞る ${enabled ? "有効" : "無効"}`;
+}
+
+function applySettings(next: Settings): void {
+  const previous = appSettings.score;
+  const wasEnabled = scoringEnabled();
+  appSettings = next;
+  const current = next.score;
+  const enabled = scoringEnabled();
+  if (
+    speechMode !== "off" &&
+    (wasEnabled !== enabled ||
+      (enabled &&
+        (previous.endpoint !== current.endpoint ||
+          previous.auth !== current.auth ||
+          previous.apiKey !== current.apiKey ||
+          previous.model !== current.model ||
+          previous.criteria !== current.criteria)))
+  ) {
+    speechQueue.configure(enabled);
+  }
+  updateScoreLamp();
+  updateRecognitionControls();
+  showMessage(
+    settingsError,
+    next.credentialError ? "OS の認証情報保管にアクセスできません。設定を確認してください。" : "",
+  );
+}
+
+async function refreshSettings(migrate = false): Promise<void> {
+  const revision = ++settingsRevision;
+  try {
+    const next = await loadSettings(migrate);
+    if (revision === settingsRevision) applySettings(next);
+  } catch {
+    if (revision !== settingsRevision) return;
+    applySettings(defaultSettings());
+    showMessage(settingsError, "設定を読み込めませんでした。");
+  }
 }
 
 function reportScoring(congested: boolean, error: unknown): void {
-  scoreEnabled.disabled = speechMode === "off";
   const mode = congested ? "混雑中 · スコアで選別" : "通常読み上げ";
   let detail = "";
   if (error === "timeout") detail = "採点がタイムアウトしたコメントをスキップしました。";
   else if (error === "rate_limited") detail = "採点 API の利用制限でコメントをスキップしました。";
   else if (error === "invalid_response")
     detail = "採点 API の応答が不正なコメントをスキップしました。";
-  else if (
-    error === "authentication" ||
-    (scoreSettings.auth === "bearer" && !scoreSettings.apiKey)
-  ) {
-    detail = "採点 API のキーを入力して保存してください。";
-  } else if (error !== undefined) detail = "採点できなかったコメントをスキップしました。";
+  else if (error !== undefined) detail = "採点できなかったコメントをスキップしました。";
   const status =
-    scoreEnabled.checked && speechMode !== "off" ? [mode, detail].filter(Boolean).join(" · ") : "";
+    scoringEnabled() && speechMode !== "off" ? [mode, detail].filter(Boolean).join(" · ") : "";
   if (scoreStatus.textContent !== status) showMessage(scoreStatus, status);
 }
 
-function loadAutomaticDestination(): AutomaticDestination | undefined {
+async function loadAutomaticDestination(): Promise<void> {
   const saved = localStorage.getItem(AUTOMATIC_DESTINATION_SETTING);
   if (!saved) return;
   try {
     const value: unknown = JSON.parse(saved);
-    if (!Array.isArray(value)) return;
-    const [target, account, accountPhoto]: unknown[] = value;
+    const [target, account, accountPhoto]: unknown[] = Array.isArray(value) ? value : [];
     if (
       typeof target === "string" &&
       target &&
@@ -247,11 +227,31 @@ function loadAutomaticDestination(): AutomaticDestination | undefined {
       typeof accountPhoto === "string" &&
       (account || accountPhoto)
     ) {
-      return { target, account, accountPhoto };
+      let fingerprint = target;
+      if (!DESTINATION_FINGERPRINT.test(target)) {
+        fingerprint = await invoke<string>("posting_destination_fingerprint", { target });
+        if (localStorage.getItem(AUTOMATIC_DESTINATION_SETTING) !== saved) return;
+        localStorage.removeItem(AUTOMATIC_DESTINATION_SETTING);
+        if (!DESTINATION_FINGERPRINT.test(fingerprint)) return;
+        saveAutomaticDestination({ fingerprint, account, accountPhoto });
+      }
+      restoreAutomaticFor = { fingerprint, account, accountPhoto };
+      updateControls();
+      return;
     }
   } catch {
-    return;
+    // Invalid or unreadable preferences cannot authorize automatic posting.
   }
+  if (localStorage.getItem(AUTOMATIC_DESTINATION_SETTING) === saved) {
+    localStorage.removeItem(AUTOMATIC_DESTINATION_SETTING);
+  }
+}
+
+function saveAutomaticDestination({ fingerprint, account, accountPhoto }: AutomaticDestination) {
+  localStorage.setItem(
+    AUTOMATIC_DESTINATION_SETTING,
+    JSON.stringify([fingerprint, account, accountPhoto]),
+  );
 }
 
 function restoreAutomatic(saved: AutomaticDestination, next: ChatSnapshot): void {
@@ -338,8 +338,9 @@ async function openStream(): Promise<void> {
   setConnectionStatus("専用 Chrome を開いています");
 
   try {
+    await automaticDestinationReady;
     connection = await invoke<Connection>("connect_chat", { url: requestedUrl });
-    if (restoreAutomaticFor && restoreAutomaticFor.target !== connection.target) {
+    if (restoreAutomaticFor && restoreAutomaticFor.fingerprint !== connection.targetFingerprint) {
       void stopAutomatic("配信が変わったため、自動投稿を停止しました。");
     }
     const seen = seenByTarget.get(connection.target) ?? new Set<string>();
@@ -483,7 +484,7 @@ function renderChat(): void {
 }
 
 function stopSpeech(): void {
-  speechQueue.reset(scoreEnabled.checked && speechMode !== "off");
+  speechQueue.reset(scoringEnabled() && speechMode !== "off");
   if (!speechQueue.speaking) return;
   speechRevision += 1;
   const revision = speechRevision;
@@ -574,10 +575,11 @@ async function startAutomatic(): Promise<void> {
       enabled: true,
     });
     if (active === connection && revision === automaticRevision) {
-      localStorage.setItem(
-        AUTOMATIC_DESTINATION_SETTING,
-        JSON.stringify([active.target, verified.account, verified.accountPhoto]),
-      );
+      saveAutomaticDestination({
+        fingerprint: active.targetFingerprint,
+        account: verified.account,
+        accountPhoto: verified.accountPhoto,
+      });
       restoreAutomaticFor = undefined;
       automatic = true;
       showMessage(sendStatus);
@@ -596,19 +598,60 @@ async function startAutomatic(): Promise<void> {
 
 async function populateMicrophones(requestAccess: boolean): Promise<void> {
   try {
-    const selected = microphone.value;
     const microphones = await listMicrophones({ requestAccess });
     microphone.replaceChildren(
       new Option("既定のマイク", ""),
       ...microphones.map(({ id, label }) => new Option(label, id)),
     );
-    if (microphones.some(({ id }) => id === selected)) microphone.value = selected;
+    if (microphones.some(({ id }) => id === preferredMicrophone)) {
+      microphone.value = preferredMicrophone;
+    }
   } catch (error) {
     if (requestAccess) showMessage(recognitionError, errorMessage(error));
   }
 }
 
+function cloudKey(name: string, settings = appSettings.recognition): string {
+  const { googleKey, googleVerification, grokKey, grokVerification } = settings;
+  if (name === "google" && googleVerification) return googleKey;
+  if (name === "grok" && grokVerification) return grokKey;
+  return "";
+}
+
+function cloudTesting(name: string, settings = appSettings.recognition): boolean {
+  return (name === "google" && settings.googleTesting) || (name === "grok" && settings.grokTesting);
+}
+
+function restoreProvider(): void {
+  const savedProvider = localStorage.getItem(provider.id);
+  if (!savedProvider) return;
+  const option = Array.from(provider.options).find(({ value }) => value === savedProvider);
+  if (!option) {
+    unavailableProviderMessage = "保存した音声認識サービスを利用できません。";
+  } else if (option.hidden) {
+    unavailableProviderMessage = `この OS では、保存した ${option.text} を利用できません。`;
+  } else if (option === appleOption || cloudKey(savedProvider)) {
+    provider.value = savedProvider;
+  }
+  updateRecognitionControls();
+}
+
 function updateRecognitionControls(): void {
+  const idle = recognition.state === "idle";
+  microphone.disabled = !idle || acquiringRecognitionSettings;
+  provider.disabled = !idle || acquiringRecognitionSettings;
+  refreshMics.disabled = !idle || acquiringRecognitionSettings;
+  for (const [option, name] of [
+    [googleOption, "Google Cloud STT"],
+    [grokOption, "Grok STT"],
+  ] as const) {
+    const verified = Boolean(cloudKey(option.value));
+    const testing = cloudTesting(option.value);
+    option.disabled = !verified || testing;
+    if (testing) option.text = `${name}（確認中）`;
+    else option.text = verified ? name : `${name}（疎通未確認）`;
+    if (idle && !verified && provider.value === option.value) provider.value = "";
+  }
   if (provider.value === "apple" && appleModel?.type === "unsupported") {
     provider.value = "";
     unavailableProviderMessage = "保存した Apple（ローカル）を利用できません。";
@@ -622,6 +665,9 @@ function updateRecognitionControls(): void {
       windowsDesktop ? windowsZipReason : "",
       unavailableProviderMessage,
       needsSelection ? "音声認識サービスを選び直してください。" : "",
+      !cloudKey("google") || !cloudKey("grok")
+        ? "クラウド音声認識は設定で疎通テストを実行し、キーを保存してください。"
+        : "",
     ]
       .filter(Boolean)
       .join(" "),
@@ -629,16 +675,13 @@ function updateRecognitionControls(): void {
   appleOption.disabled = !appleModel || unsupported;
   appleSettings.hidden = !macDesktop || (!selected && !unsupported);
   applePrivacy.hidden = !selected || unsupported;
-  for (const field of [apiKey, language, wordBoost]) {
-    field.hidden = selected || needsSelection;
-    for (const label of field.labels ?? []) label.hidden = field.hidden;
-  }
-  const idle = recognition.state === "idle";
-  language.disabled = !idle;
-  wordBoost.disabled = !idle;
   recognitionButton.disabled =
+    acquiringRecognitionSettings ||
     recognition.state === "stopping" ||
-    (idle && (needsSelection || (selected && appleModel?.type !== "ready")));
+    (idle &&
+      (needsSelection ||
+        cloudTesting(provider.value) ||
+        (selected && appleModel?.type !== "ready")));
 
   appleDownload.hidden =
     !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
@@ -677,8 +720,16 @@ async function refreshAppleModel(install = false): Promise<void> {
   }
 }
 
+function releaseRecognitionSettings(): void {
+  if (!recognitionSettingsLocked) return;
+  recognitionSettingsLocked = false;
+  releasingRecognitionSettings = invoke<void>("set_recognition_active", { active: false }).catch(
+    () => showMessage(settingsError, "音声認識の設定ロックを解除できませんでした。"),
+  );
+}
+
 async function toggleRecognition(): Promise<void> {
-  if (recognition.state === "stopping") return;
+  if (recognition.state === "stopping" || acquiringRecognitionSettings) return;
   if (recognition.state !== "idle") {
     void stopAutomatic("認識を停止しました。");
     try {
@@ -697,20 +748,34 @@ async function toggleRecognition(): Promise<void> {
     return;
   }
   if (selectedProvider === "apple" && (!macDesktop || appleModel?.type !== "ready")) return;
-  const key = selectedProvider === "apple" ? "" : apiKey.value.trim();
-  if (selectedProvider !== "apple" && !key) {
-    showMessage(recognitionError, "選択した音声認識サービスの API キーを入力してください。");
-    apiKey.focus();
+  if (
+    selectedProvider !== "apple" &&
+    (!cloudKey(selectedProvider) || cloudTesting(selectedProvider))
+  )
     return;
-  }
   showMessage(recognitionError);
+  acquiringRecognitionSettings = true;
+  updateRecognitionControls();
   try {
+    let current = appSettings.recognition;
+    if (isTauri()) {
+      await releasingRecognitionSettings;
+      const revision = ++settingsRevision;
+      const locked = await invoke<Settings>("set_recognition_active", { active: true });
+      recognitionSettingsLocked = true;
+      current = locked.recognition;
+      if (revision === settingsRevision) applySettings(locked);
+    }
+    const key = cloudKey(selectedProvider, current);
+    if (selectedProvider !== "apple" && (!key || cloudTesting(selectedProvider, current))) return;
+    const { language, threshold, wordBoost } = current;
+    acquiringRecognitionSettings = false;
     await recognition.start({
       provider: selectedProvider,
       apiKey: key,
-      language: language.value.trim() || "ja-JP",
-      recognitionVolumeThreshold: normalizeRecognitionVolumeThreshold(threshold.valueAsNumber),
-      boostPhrases: wordBoost.value
+      language: language.trim() || "ja-JP",
+      recognitionVolumeThreshold: normalizeRecognitionVolumeThreshold(Number.parseFloat(threshold)),
+      boostPhrases: wordBoost
         .split("\n")
         .map((word) => word.trim())
         .filter(Boolean),
@@ -718,6 +783,10 @@ async function toggleRecognition(): Promise<void> {
     });
   } catch (error) {
     showMessage(recognitionError, errorMessage(error));
+  } finally {
+    if (recognition.state === "idle") releaseRecognitionSettings();
+    acquiringRecognitionSettings = false;
+    updateRecognitionControls();
   }
 }
 
@@ -730,13 +799,24 @@ connectionForm.addEventListener("submit", (event) => {
 });
 disconnectButton.addEventListener("click", () => void disconnect());
 loginButton.addEventListener("click", () => void openLogin());
+settingsButton.addEventListener("click", async () => {
+  await settingsReady;
+  try {
+    await openSettings();
+  } catch {
+    showMessage(settingsError, "設定ウィンドウを開けませんでした。");
+  }
+});
 refreshMics.addEventListener("click", () => void populateMicrophones(true));
+microphone.addEventListener("change", () => {
+  preferredMicrophone = microphone.value;
+  localStorage.setItem(microphone.id, preferredMicrophone);
+});
 provider.addEventListener("change", () => {
   const option = provider.selectedOptions[0];
   if (!option || option.disabled || option.hidden) return;
   localStorage.setItem(provider.id, option.value);
   unavailableProviderMessage = "";
-  apiKey.value = "";
   showMessage(recognitionError);
   updateRecognitionControls();
   if (provider.value === "apple") void refreshAppleModel();
@@ -759,38 +839,6 @@ readout.addEventListener("change", (event) => {
   localStorage.setItem("speech-mode", value);
   stopSpeech();
   showMessage(speechError);
-});
-scoreEnabled.addEventListener("change", () => {
-  localStorage.setItem(scoreEnabled.id, String(scoreEnabled.checked));
-  speechQueue.configure(scoreEnabled.checked && speechMode !== "off");
-});
-scoreAuth.addEventListener("change", () => {
-  scoreKey.disabled = scoreAuth.value === "none";
-});
-scoreEndpoint.addEventListener("input", () => {
-  if (
-    scoreEndpoint.value.trim() !== scoreSettings.endpoint &&
-    scoreKey.value === scoreSettings.apiKey
-  ) {
-    scoreKey.value = "";
-  }
-});
-scoreForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const settings = readScoreSettings();
-  const error = scoreSettingsError(settings);
-  if (error) {
-    showMessage(scoreSettingsStatus, error);
-    return;
-  }
-  scoreSettings = settings;
-  for (const field of [scoreEndpoint, scoreModel, scoreAuth, scoreCriteria]) {
-    localStorage.setItem(field.id, field.value.trim());
-  }
-  scoreKey.value = settings.apiKey;
-  showScoreDisclosure();
-  if (scoreEnabled.checked && speechMode !== "off") speechQueue.configure(true);
-  showMessage(scoreSettingsStatus, "保存しました。");
 });
 window.addEventListener("keydown", (event) => {
   if (
@@ -816,7 +864,21 @@ if (isTauri()) {
       shortcut.textContent = `${shortcutLabel} · この画面内`;
     });
 }
+
+async function initializeSettings(): Promise<void> {
+  await refreshSettings(true);
+  restoreProvider();
+  try {
+    await listen("settings-changed", () => void refreshSettings());
+  } catch {
+    showMessage(settingsError, "設定の変更を受け取れませんでした。");
+  }
+}
+
 updateControls();
+const automaticDestinationReady = loadAutomaticDestination();
+const settingsReady = isTauri() ? initializeSettings() : Promise.resolve();
 void populateMicrophones(false);
+updateScoreLamp();
 updateRecognitionControls();
 void refreshAppleModel();

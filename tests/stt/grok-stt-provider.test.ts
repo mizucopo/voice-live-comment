@@ -55,16 +55,32 @@ describe("GrokSttProvider", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("Grok STT APIが返したエラーでonErrorを呼び出す", async () => {
-    mockFetch.mockResolvedValue(new Response("unsupported audio", { status: 400 }));
+  it("Grok STT APIの応答本文と理由句を表示せずにステータスを通知する", async () => {
+    mockFetch.mockResolvedValue(
+      new Response("Rejected Authorization: Bearer test-xai-key", {
+        status: 401,
+        statusText: "Rejected test-xai-key",
+      }),
+    );
 
     const onError = vi.fn<(error: Error) => void>();
     provider.onError(onError);
 
     await provider.sendAudio(new Blob(["fake-audio"], { type: "audio/webm" }));
 
-    const error = onError.mock.calls.at(0)?.at(0);
-    expect(error?.message).toContain("unsupported audio");
+    expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Grok STT API error 401"));
+  });
+
+  it("通信例外の内容を表示しない", async () => {
+    mockFetch.mockRejectedValue(new TypeError("Connection failed with test-xai-key"));
+    const onError = vi.fn<(error: Error) => void>();
+    provider.onError(onError);
+
+    await provider.sendAudio(new Blob(["fake-audio"], { type: "audio/webm" }));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      new Error("Grok STT API に接続できませんでした。"),
+    );
   });
 
   it("start / stop はno-op（外部APIはsendAudioのみ使用）", async () => {
