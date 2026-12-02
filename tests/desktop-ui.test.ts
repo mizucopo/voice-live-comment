@@ -87,6 +87,7 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
       settings.bannedUsers = settings.bannedUsers.filter(
         (user) => user.channelId !== args?.channelId,
       );
+      settings.unbannedAt[String(args?.channelId)] = Date.now();
       return structuredClone(settings);
     case "submit_comment":
       return confirmSend
@@ -687,6 +688,7 @@ describe("アプリ内BAN", () => {
     own: false,
     ownershipKnown: true,
     firstSeenAt: Date.now(),
+    postedAt: Date.now(),
   });
 
   function openBan(): void {
@@ -746,6 +748,71 @@ describe("アプリ内BAN", () => {
     expect(find("#chat-messages").children).toHaveLength(2);
     expect(find("#chat-messages").textContent).toContain(fresh.text);
     expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: fresh.text });
+
+    await restartDesktop();
+    snapshot.messages = snapshot.messages.map((row) => ({ ...row, firstSeenAt: Date.now() }));
+    await connect("https://www.youtube.com/watch?v=bbbbbbbbbbb");
+    expect(find("#chat-messages").children).toHaveLength(2);
+    expect(find("#chat-messages").textContent).toContain(fresh.text);
+    expect(find("#chat-messages").textContent).not.toContain(renamed.text);
+  });
+
+  it("確定した瞬間から、保存待ちの間もBAN対象を表示・読み上げ・採点しない", async () => {
+    let finishWrite = () => {};
+    const write = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "ban_user") await write;
+      return desktopCommand(command, args);
+    });
+    settings.score.verification = "connected";
+    settings.score.enabled = true;
+    await openOnDesktop("X11; Linux x86_64");
+    const original = message("original");
+    snapshot = { ...initialSnapshot, messages: [original] };
+    await connect();
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    expect(find("#chat-messages").textContent).not.toContain(original.text);
+
+    const fresh = { ...message("fresh"), text: "採点に送ってはいけない本文".repeat(7) };
+    const other = {
+      ...message("other", "他の投稿者", otherChannel),
+      text: "対象外の本文".repeat(12),
+    };
+    snapshot.messages = [original, fresh, other];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).not.toContain(fresh.text);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", {
+      body: fresh.text,
+      authorChannelId: channel,
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: fresh.text,
+    });
+    expect(find("#chat-messages").textContent).toContain(other.text);
+    finishWrite();
+    await vi.waitFor(() => expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false));
+    expect(find("#chat-messages").children).toHaveLength(1);
+  });
+
+  it("保存に失敗した場合はコメントを表示し直して、変更前の状態でキャンセルできる", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "ban_user") throw new Error("保存に失敗");
+      return desktopCommand(command, args);
+    });
+    const original = message("original");
+    snapshot = { ...initialSnapshot, messages: [original] };
+    await connect();
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.waitFor(() => expect(find("#ban-user-error").hidden).toBe(false));
+    expect(find("#chat-messages").textContent).toContain(original.text);
+    find<HTMLButtonElement>("#cancel-ban").click();
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    expect(settings.bannedUsers).toEqual([]);
   });
 });
 

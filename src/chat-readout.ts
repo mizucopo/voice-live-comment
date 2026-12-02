@@ -2,6 +2,7 @@ export type ChatMessage = {
   id: string;
   author: string;
   authorChannelId?: string;
+  postedAt?: number;
   text: string;
   own: boolean;
   ownershipKnown: boolean;
@@ -51,6 +52,10 @@ export class ChatReadout {
 
   isExcluded(messageId: string): boolean {
     return this.excluded.has(messageId);
+  }
+
+  authorChannelId(messageId: string): string | undefined {
+    return this.messages.get(messageId)?.authorChannelId;
   }
 
   private discard(messageId: string): void {
@@ -119,7 +124,8 @@ export class ChatReadout {
         previous.own !== message.own ||
         previous.text !== message.text ||
         previous.author !== message.author ||
-        previous.authorChannelId !== message.authorChannelId
+        previous.authorChannelId !== message.authorChannelId ||
+        previous.postedAt !== message.postedAt
       ) {
         this.messages.set(message.id, message);
         changed = true;
@@ -155,7 +161,12 @@ export class ChatReadout {
     return { changed, speech };
   }
 
-  visibleMessages(): ChatMessage[] {
-    return Array.from(this.messages.values()).slice(-MAX_DISPLAYED_MESSAGES);
+  visibleMessages(hiddenChannel?: string): ChatMessage[] {
+    const messages = Array.from(this.messages.values());
+    return (
+      hiddenChannel
+        ? messages.filter((message) => message.authorChannelId !== hiddenChannel)
+        : messages
+    ).slice(-MAX_DISPLAYED_MESSAGES);
   }
 }

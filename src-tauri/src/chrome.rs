@@ -49,6 +49,8 @@ pub struct ChatMessage {
     pub author_channel_id: Option<String>,
     pub text: String,
     pub timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub posted_at: Option<u64>,
     pub first_seen_at: u64,
     pub own: bool,
     pub ownership_known: bool,

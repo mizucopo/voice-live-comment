@@ -5,10 +5,12 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
@@ -30,6 +32,7 @@ struct Preferences {
     recognition: Recognition,
     score: Score,
     banned_users: Vec<BannedUser>,
+    unbanned_at: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -160,6 +163,7 @@ pub struct Snapshot {
     recognition: RecognitionView,
     score: ScoreView,
     banned_users: Vec<BannedUser>,
+    unbanned_at: BTreeMap<String, u64>,
     credential_error: bool,
     recognition_active: bool,
 }
@@ -445,6 +449,7 @@ impl SettingsData {
                 verification,
             },
             banned_users: preferences.banned_users.clone(),
+            unbanned_at: preferences.unbanned_at.clone(),
             credential_error: self.credentials.is_none(),
             recognition_active: self.recognition_active,
         })
@@ -729,9 +734,19 @@ impl SettingsData {
     ) -> Result<Snapshot, String> {
         validate_channel_id(channel_id)?;
         let mut preferences = self.preferences()?.clone();
+        let banned_count = preferences.banned_users.len();
         preferences
             .banned_users
             .retain(|user| user.channel_id != channel_id);
+        if preferences.banned_users.len() < banned_count {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| STORE_ERROR)?
+                .as_millis()
+                .try_into()
+                .map_err(|_| STORE_ERROR)?;
+            preferences.unbanned_at.insert(channel_id.into(), now);
+        }
         self.commit(path, vault, preferences, self.credential_values())
     }
 }
@@ -1085,6 +1100,7 @@ mod tests {
         let before = fixture.restart();
         assert!(before.credential_error);
         assert!(before.banned_users.is_empty());
+        assert!(before.unbanned_at.is_empty());
 
         let user = BannedUser {
             channel_id: DEMO_CHANNEL_ID.into(),
@@ -1125,7 +1141,51 @@ mod tests {
             })
             .unwrap();
         assert!(unbanned.banned_users.is_empty());
-        assert!(fixture.restart().banned_users.is_empty());
+        assert!(unbanned.unbanned_at[DEMO_CHANNEL_ID] > 0);
+        let restarted = fixture.restart();
+        assert!(restarted.banned_users.is_empty());
+        assert_eq!(restarted.unbanned_at, unbanned.unbanned_at);
+    }
+
+    #[test]
+    fn updates_the_cutoff_only_when_a_current_ban_is_removed() {
+        let mut fixture = Fixture::new();
+        let previous_cutoff = 1234;
+        fs::write(
+            &fixture.path,
+            serde_json::to_vec(&serde_json::json!({
+                "unbannedAt": BTreeMap::from([(DEMO_CHANNEL_ID, previous_cutoff)]),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fixture.restart();
+
+        let repeated = fixture
+            .data
+            .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+            .unwrap();
+        assert_eq!(repeated.unbanned_at[DEMO_CHANNEL_ID], previous_cutoff);
+        let rebanned = fixture
+            .data
+            .ban_user(
+                &fixture.path,
+                &fixture.vault,
+                BannedUser {
+                    channel_id: DEMO_CHANNEL_ID.into(),
+                    name: "デモ太郎".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(rebanned.unbanned_at[DEMO_CHANNEL_ID], previous_cutoff);
+
+        let unbanned = fixture
+            .data
+            .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+            .unwrap();
+        assert!(unbanned.banned_users.is_empty());
+        assert!(unbanned.unbanned_at[DEMO_CHANNEL_ID] > previous_cutoff);
+        assert_eq!(fixture.restart().unbanned_at, unbanned.unbanned_at);
     }
 
     #[test]

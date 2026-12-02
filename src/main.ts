@@ -6,6 +6,7 @@ import {
   defaultSettings,
   loadSettings,
   type BannedUser,
+  type BanSettings,
   type Settings,
 } from "./app-settings.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
@@ -101,9 +102,10 @@ let pendingSend: Connection | undefined;
 let hasGlobalShortcut = false;
 const pendingAutomatic: string[] = [];
 const histories = new Map<string, { seen: Set<string>; excluded: Set<string> }>();
-const unbannedAt = new Map<string, number>();
 let bannedChannelIds = new Set<string>();
+let unbannedAt: Record<string, number> = {};
 let banTarget: BannedUser | undefined;
+let savingBanChannelId: string | undefined;
 
 const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
@@ -128,11 +130,13 @@ const speechQueue = new ReadoutQueue(
   speak,
   scoreComment,
   reportScoring,
-  ({ authorChannelId, messageId }) =>
-    Boolean(
-      (authorChannelId && bannedChannelIds.has(authorChannelId)) ||
-      (messageId && chat.isExcluded(messageId)),
-    ),
+  ({ authorChannelId, messageId }) => {
+    if (messageId && chat.isExcluded(messageId)) return true;
+    const channelId = authorChannelId ?? (messageId ? chat.authorChannelId(messageId) : undefined);
+    return Boolean(
+      channelId && (bannedChannelIds.has(channelId) || channelId === savingBanChannelId),
+    );
+  },
 );
 
 const recognition = new DesktopRecognition(
@@ -229,7 +233,7 @@ function applySettings(next: Settings): void {
 async function initializeSettings(): Promise<void> {
   try {
     const settings = await loadSettings(true);
-    applyBannedUsers(settings.bannedUsers);
+    applyBans(settings);
     applySettings(settings);
     restoreProvider();
   } catch {
@@ -360,20 +364,17 @@ function resetChat(): void {
   renderChat();
 }
 
-function excludedComment({ authorChannelId, firstSeenAt }: ChatMessage): boolean {
+function excludedComment({ authorChannelId, postedAt, firstSeenAt }: ChatMessage): boolean {
   return Boolean(
     authorChannelId &&
     (bannedChannelIds.has(authorChannelId) ||
-      firstSeenAt <= (unbannedAt.get(authorChannelId) ?? -Infinity)),
+      (postedAt ?? firstSeenAt) <= (unbannedAt[authorChannelId] ?? -Infinity)),
   );
 }
 
-function applyBannedUsers(users: BannedUser[]): void {
-  const next = new Set(users.map((user) => user.channelId));
-  for (const id of bannedChannelIds) {
-    if (!next.has(id)) unbannedAt.set(id, Date.now());
-  }
-  bannedChannelIds = next;
+function applyBans(settings: BanSettings): void {
+  bannedChannelIds = new Set(settings.bannedUsers.map((user) => user.channelId));
+  unbannedAt = settings.unbannedAt;
   if (chat.discardExcluded()) renderChat();
   speechQueue.enqueue([]);
 }
@@ -511,7 +512,7 @@ async function pollChat(active: Connection): Promise<void> {
 function renderChat(): void {
   const nearBottom =
     chatMessages.scrollHeight - chatMessages.clientHeight - chatMessages.scrollTop < 60;
-  const rows = chat.visibleMessages();
+  const rows = chat.visibleMessages(savingBanChannelId);
   const openActions = chatMessages.querySelector<HTMLDetailsElement>("details[open]");
   const openRow = openActions?.closest<HTMLElement>(".chat-row");
   const focusedAction = openActions?.contains(document.activeElement)
@@ -603,15 +604,20 @@ banDialog.addEventListener("cancel", (event) => {
 confirmBan.addEventListener("click", async () => {
   if (!banTarget || confirmBan.disabled) return;
   confirmBan.disabled = cancelBan.disabled = true;
+  savingBanChannelId = banTarget.channelId;
+  renderChat();
+  speechQueue.enqueue([]);
   try {
     const settings = await banUser(banTarget);
     banTarget = undefined;
     banDialog.close();
-    applyBannedUsers(settings.bannedUsers);
+    applyBans(settings);
   } catch {
     showMessage(banError, "BANを保存できませんでした。もう一度お試しください。");
   } finally {
+    savingBanChannelId = undefined;
     confirmBan.disabled = cancelBan.disabled = false;
+    renderChat();
   }
 });
 
@@ -949,7 +955,7 @@ loginButton.addEventListener("click", () => void openLogin());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
-  onBannedUsers: applyBannedUsers,
+  onBansChanged: applyBans,
 });
 settingsButton.addEventListener("click", () => {
   void openSettings().catch(() => showMessage(settingsError, "設定を開けませんでした。"));

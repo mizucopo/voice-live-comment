@@ -26,14 +26,17 @@ export type ScoreConfig = {
 };
 
 export type BannedUser = { channelId: string; name: string };
+export type BanSettings = {
+  bannedUsers: BannedUser[];
+  unbannedAt: Record<string, number>;
+};
 
-export type Settings = {
+export type Settings = BanSettings & {
   recognition: RecognitionSettings & {
     googleVerification: Verification | null;
     grokVerification: Verification | null;
   };
   score: ScoreConfig & { enabled: boolean; verification: Verification | null };
-  bannedUsers: BannedUser[];
   credentialError: boolean;
   recognitionActive: boolean;
 };
@@ -78,6 +81,7 @@ export function defaultSettings(): Settings {
       verification: null,
     },
     bannedUsers: [],
+    unbannedAt: {},
     credentialError: false,
     recognitionActive: false,
   };

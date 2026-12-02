@@ -10,6 +10,7 @@ import {
   testApi,
   unbanUser,
   type BannedUser,
+  type BanSettings,
   type RecognitionSettings,
   type ScoreConfig,
   type Settings,
@@ -25,7 +26,7 @@ type ScoreEdit = "connection" | "model" | "criteria";
 type SettingsDialogHooks = {
   onOpen: () => Promise<void> | void;
   onClose: (settings: Settings | undefined) => void;
-  onBannedUsers?: (users: BannedUser[]) => void;
+  onBansChanged?: (settings: BanSettings) => void;
 };
 
 const services = ["google", "grok", "score"] as const;
@@ -69,7 +70,7 @@ function languageError(value: string): string | undefined {
 export function initializeSettingsDialog({
   onOpen,
   onClose,
-  onBannedUsers,
+  onBansChanged,
 }: SettingsDialogHooks): () => Promise<void> {
   const dialog = element<HTMLDialogElement>("settings-dialog");
   const closeButton = element<HTMLButtonElement>("close-settings");
@@ -142,7 +143,7 @@ export function initializeSettingsDialog({
           void write(async () => {
             try {
               settings = await unbanUser(channelId);
-              onBannedUsers?.(settings.bannedUsers);
+              onBansChanged?.(settings);
               renderBannedUsers(settings.bannedUsers);
             } catch {
               saveProblems++;
@@ -620,7 +621,7 @@ export function initializeSettingsDialog({
     try {
       await onOpen();
       settings = await loadSettings();
-      onBannedUsers?.(settings.bannedUsers);
+      onBansChanged?.(settings);
       renderBannedUsers(settings.bannedUsers);
       for (const name of Object.keys(detailFields) as RecognitionDetail[]) {
         detailFields[name].value = settings.recognition[name];
