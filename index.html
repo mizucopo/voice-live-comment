@@ -338,6 +338,28 @@
             <p id="score-settings-status" class="settings-feedback" role="status" hidden></p>
           </form>
         </section>
+        <section aria-labelledby="banned-users-heading">
+          <h2 id="banned-users-heading">BANユーザー</h2>
+          <p id="banned-users-empty">BANユーザーは登録されていません。</p>
+          <ul id="banned-users"></ul>
+          <p id="banned-users-status" class="settings-feedback" role="status" hidden></p>
+        </section>
+      </div>
+    </dialog>
+
+    <dialog
+      id="ban-user-dialog"
+      aria-labelledby="ban-user-question"
+      aria-describedby="ban-user-description"
+    >
+      <h2 id="ban-user-question"></h2>
+      <p id="ban-user-description">
+        このアプリでコメントを非表示にし、読み上げ・採点の対象から外します。
+      </p>
+      <p id="ban-user-error" class="settings-feedback" data-error="true" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button id="cancel-ban" type="button" autofocus>キャンセル</button>
+        <button id="confirm-ban" class="danger-button" type="button">BAN</button>
       </div>
     </dialog>
 

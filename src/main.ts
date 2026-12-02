@@ -1,9 +1,20 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { defaultSettings, loadSettings, type Settings } from "./app-settings.js";
+import {
+  banUser,
+  defaultSettings,
+  loadSettings,
+  type BannedUser,
+  type Settings,
+} from "./app-settings.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
-import { ChatReadout, type ChatSnapshot, type SpeechMode } from "./chat-readout.js";
+import {
+  ChatReadout,
+  type ChatMessage,
+  type ChatSnapshot,
+  type SpeechMode,
+} from "./chat-readout.js";
 import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
 import { ReadoutQueue } from "./readout-queue.js";
@@ -37,6 +48,11 @@ const connectionStatus = element("#connection-status");
 const targetTitle = element("#target-title");
 const chatEmpty = element("#chat-empty");
 const chatMessages = element<HTMLOListElement>("#chat-messages");
+const banDialog = element<HTMLDialogElement>("#ban-user-dialog");
+const banQuestion = element("#ban-user-question");
+const banError = element("#ban-user-error");
+const confirmBan = element<HTMLButtonElement>("#confirm-ban");
+const cancelBan = element<HTMLButtonElement>("#cancel-ban");
 const microphone = element<HTMLSelectElement>("#microphone");
 const refreshMics = element<HTMLButtonElement>("#refresh-mics");
 const provider = element<HTMLSelectElement>("#provider");
@@ -84,7 +100,10 @@ let automaticRevision = 0;
 let pendingSend: Connection | undefined;
 let hasGlobalShortcut = false;
 const pendingAutomatic: string[] = [];
-const seenByTarget = new Map<string, Set<string>>();
+const histories = new Map<string, { seen: Set<string>; excluded: Set<string> }>();
+const unbannedAt = new Map<string, number>();
+let bannedChannelIds = new Set<string>();
+let banTarget: BannedUser | undefined;
 
 const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
@@ -105,7 +124,16 @@ let recognitionSettingsLocked = false;
 let releasingRecognitionSettings = Promise.resolve();
 let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
 let speechRevision = 0;
-const speechQueue = new ReadoutQueue(speak, scoreComment, reportScoring);
+const speechQueue = new ReadoutQueue(
+  speak,
+  scoreComment,
+  reportScoring,
+  ({ authorChannelId, messageId }) =>
+    Boolean(
+      (authorChannelId && bannedChannelIds.has(authorChannelId)) ||
+      (messageId && chat.isExcluded(messageId)),
+    ),
+);
 
 const recognition = new DesktopRecognition(
   {
@@ -200,7 +228,9 @@ function applySettings(next: Settings): void {
 
 async function initializeSettings(): Promise<void> {
   try {
-    applySettings(await loadSettings(true));
+    const settings = await loadSettings(true);
+    applyBannedUsers(settings.bannedUsers);
+    applySettings(settings);
     restoreProvider();
   } catch {
     showMessage(settingsError, "設定を読み込めませんでした。");
@@ -330,6 +360,24 @@ function resetChat(): void {
   renderChat();
 }
 
+function excludedComment({ authorChannelId, firstSeenAt }: ChatMessage): boolean {
+  return Boolean(
+    authorChannelId &&
+    (bannedChannelIds.has(authorChannelId) ||
+      firstSeenAt <= (unbannedAt.get(authorChannelId) ?? -Infinity)),
+  );
+}
+
+function applyBannedUsers(users: BannedUser[]): void {
+  const next = new Set(users.map((user) => user.channelId));
+  for (const id of bannedChannelIds) {
+    if (!next.has(id)) unbannedAt.set(id, Date.now());
+  }
+  bannedChannelIds = next;
+  if (chat.discardExcluded()) renderChat();
+  speechQueue.enqueue([]);
+}
+
 async function openStream(): Promise<void> {
   if (connecting) return;
   const requestedUrl = urlInput.value.trim();
@@ -347,13 +395,17 @@ async function openStream(): Promise<void> {
 
   try {
     await automaticDestinationReady;
+    await settingsReady;
     connection = await invoke<Connection>("connect_chat", { url: requestedUrl });
     if (restoreAutomaticFor && restoreAutomaticFor.fingerprint !== connection.targetFingerprint) {
       void stopAutomatic("配信が変わったため、自動投稿を停止しました。");
     }
-    const seen = seenByTarget.get(connection.target) ?? new Set<string>();
-    seenByTarget.set(connection.target, seen);
-    chat = new ChatReadout(seen);
+    const history = histories.get(connection.target) ?? {
+      seen: new Set<string>(),
+      excluded: new Set<string>(),
+    };
+    histories.set(connection.target, history);
+    chat = new ChatReadout(history.seen, history.excluded, excludedComment);
     setConnectionStatus("チャットを確認中");
     void pollChat(connection);
   } catch (error) {
@@ -460,12 +512,22 @@ function renderChat(): void {
   const nearBottom =
     chatMessages.scrollHeight - chatMessages.clientHeight - chatMessages.scrollTop < 60;
   const rows = chat.visibleMessages();
+  const openActions = chatMessages.querySelector<HTMLDetailsElement>("details[open]");
+  const openRow = openActions?.closest<HTMLElement>(".chat-row");
+  const focusedAction = openActions?.contains(document.activeElement)
+    ? document.activeElement?.tagName.toLowerCase()
+    : undefined;
+  let restoreFocus: HTMLElement | null | undefined;
+  chatEmpty.textContent = snapshot?.ready
+    ? "表示できるコメントはまだありません。"
+    : "配信に接続すると、ここにコメントが表示されます。";
   chatEmpty.hidden = rows.length > 0;
   chatMessages.replaceChildren(
     ...rows.map((message) => {
       const row = document.createElement("li");
       row.className = "chat-row";
       row.dataset.own = String(message.own);
+      row.dataset.messageId = message.id;
       const avatar = document.createElement("span");
       avatar.className = "avatar";
       avatar.ariaHidden = "true";
@@ -484,12 +546,74 @@ function renderChat(): void {
       const body = document.createElement("p");
       body.textContent = message.text;
       content.append(body);
-      row.append(avatar, content);
+      const actions = commentActions(message);
+      if (openRow?.dataset.messageId === message.id) {
+        actions.open = true;
+        if (focusedAction) restoreFocus = actions.querySelector(focusedAction);
+      }
+      row.append(avatar, content, actions);
       return row;
     }),
   );
+  restoreFocus?.focus({ preventScroll: true });
   if (nearBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
 }
+
+function commentActions({ author, authorChannelId }: ChatMessage): HTMLDetailsElement {
+  const actions = document.createElement("details");
+  actions.className = "chat-actions";
+  const trigger = document.createElement("summary");
+  trigger.ariaLabel = `${author}のコメント操作`;
+  trigger.textContent = "⋯";
+  trigger.addEventListener("click", () => {
+    for (const other of chatMessages.querySelectorAll<HTMLDetailsElement>("details[open]")) {
+      if (other !== actions) other.open = false;
+    }
+  });
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "このユーザーをBAN";
+  button.disabled = !authorChannelId;
+  if (!authorChannelId) {
+    button.title = "チャンネルIDを取得できないためBANできません。";
+  } else {
+    button.addEventListener("click", () => {
+      banTarget = { channelId: authorChannelId, name: author };
+      banQuestion.textContent = `${author}をBANしますか？`;
+      showMessage(banError);
+      banDialog.showModal();
+      cancelBan.focus();
+    });
+  }
+  actions.append(trigger, button);
+  return actions;
+}
+
+function cancelBanDialog(): void {
+  if (confirmBan.disabled) return;
+  banTarget = undefined;
+  banDialog.close();
+}
+
+cancelBan.addEventListener("click", cancelBanDialog);
+banDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelBanDialog();
+});
+confirmBan.addEventListener("click", async () => {
+  if (!banTarget || confirmBan.disabled) return;
+  confirmBan.disabled = cancelBan.disabled = true;
+  try {
+    const settings = await banUser(banTarget);
+    banTarget = undefined;
+    banDialog.close();
+    applyBannedUsers(settings.bannedUsers);
+  } catch {
+    showMessage(banError, "BANを保存できませんでした。もう一度お試しください。");
+  } finally {
+    confirmBan.disabled = cancelBan.disabled = false;
+  }
+});
 
 function stopSpeech(): void {
   speechQueue.reset(scoringEnabled() && activeSpeechMode() !== "off");
@@ -825,6 +949,7 @@ loginButton.addEventListener("click", () => void openLogin());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
+  onBannedUsers: applyBannedUsers,
 });
 settingsButton.addEventListener("click", () => {
   void openSettings().catch(() => showMessage(settingsError, "設定を開けませんでした。"));

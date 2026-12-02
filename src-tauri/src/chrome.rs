@@ -45,6 +45,8 @@ pub struct ChatSnapshot {
 pub struct ChatMessage {
     pub id: String,
     pub author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_channel_id: Option<String>,
     pub text: String,
     pub timestamp: String,
     pub first_seen_at: u64,

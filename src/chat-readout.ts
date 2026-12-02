@@ -1,6 +1,7 @@
 export type ChatMessage = {
   id: string;
   author: string;
+  authorChannelId?: string;
   text: string;
   own: boolean;
   ownershipKnown: boolean;
@@ -22,7 +23,13 @@ export type ChatSnapshot = {
 };
 
 export type SpeechMode = "body" | "author-body" | "off";
-export type ReadoutCandidate = { body: string; speech: string; receivedAt: number };
+export type ReadoutCandidate = {
+  body: string;
+  speech: string;
+  receivedAt: number;
+  authorChannelId?: string;
+  messageId?: string;
+};
 
 const MAX_DISPLAYED_MESSAGES = 250;
 const OWNERSHIP_GRACE_MS = 2_500;
@@ -36,7 +43,32 @@ export class ChatReadout {
   private account = "";
   private readAfter = -Infinity;
 
-  constructor(private readonly seen = new Set<string>()) {}
+  constructor(
+    private readonly seen = new Set<string>(),
+    private readonly excluded = new Set<string>(),
+    private readonly exclude: (message: ChatMessage) => boolean = () => false,
+  ) {}
+
+  isExcluded(messageId: string): boolean {
+    return this.excluded.has(messageId);
+  }
+
+  private discard(messageId: string): void {
+    this.excluded.add(messageId);
+    this.messages.delete(messageId);
+    this.pending.delete(messageId);
+  }
+
+  discardExcluded(): boolean {
+    let changed = false;
+    for (const message of this.messages.values()) {
+      if (this.exclude(message)) {
+        this.discard(message.id);
+        changed = true;
+      }
+    }
+    return changed;
+  }
 
   markUnverified(): void {
     this.initialized = false;
@@ -69,11 +101,26 @@ export class ChatReadout {
     if (!newMessagesCanBeRead) this.pending.clear();
     const now = Date.now();
     let changed = false;
-    for (const message of snapshot.messages) {
+    for (const incoming of snapshot.messages) {
+      const previous = this.messages.get(incoming.id);
+      const message =
+        !incoming.authorChannelId && previous?.authorChannelId
+          ? { ...incoming, authorChannelId: previous.authorChannelId }
+          : incoming;
       const previouslySeen = this.seen.has(message.id);
       this.seen.add(message.id);
-      const previous = this.messages.get(message.id);
-      if (!previous || previous.own !== message.own || previous.text !== message.text) {
+      if (this.isExcluded(message.id) || this.exclude(message)) {
+        this.discard(message.id);
+        changed ||= previous !== undefined;
+        continue;
+      }
+      if (
+        !previous ||
+        previous.own !== message.own ||
+        previous.text !== message.text ||
+        previous.author !== message.author ||
+        previous.authorChannelId !== message.authorChannelId
+      ) {
         this.messages.set(message.id, message);
         changed = true;
       }
@@ -92,6 +139,8 @@ export class ChatReadout {
       this.pending.delete(message.id);
       if (ownershipKnown && !message.own) {
         speech.push({
+          messageId: message.id,
+          ...(message.authorChannelId ? { authorChannelId: message.authorChannelId } : {}),
           body: message.text,
           speech: mode === "author-body" ? `${message.author}。${message.text}` : message.text,
           receivedAt,

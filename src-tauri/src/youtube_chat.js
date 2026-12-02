@@ -154,6 +154,9 @@
     const text = label(content);
     if (!text) return null;
 
+    // The renderer can be reused. Only take the channel ID from data for this message.
+    const data = row.data;
+    const channelId = data?.id === id ? data.authorExternalChannelId : undefined;
     const handle = readHandle(authorElement);
     const photo = avatarKey(row.querySelector("#author-photo img"));
     const knownHandles = Boolean(account.handle && handle);
@@ -165,6 +168,10 @@
     return {
       id,
       author,
+      authorChannelId:
+        typeof channelId === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(channelId)
+          ? channelId
+          : undefined,
       text,
       timestamp: label(row.querySelector("#timestamp")),
       own,

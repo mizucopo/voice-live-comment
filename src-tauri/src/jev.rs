@@ -84,16 +84,20 @@ pub async fn score_chat_comment(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
     body: String,
+    author_channel_id: Option<String>,
 ) -> Result<Option<f64>, ScoreError> {
     if window.label() != "main" {
         return Err(ScoreError::Settings);
     }
-    let ScoringConfig {
+    let Some(ScoringConfig {
         endpoint: endpoint_url,
         model,
         criteria,
         api_key,
-    } = state.scoring_config()?;
+    }) = state.scoring_config(author_channel_id.as_deref())?
+    else {
+        return Ok(None);
+    };
     let url = endpoint(&endpoint_url)?;
     if !valid_model(&model)
         || !valid_criteria(&criteria)

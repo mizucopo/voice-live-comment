@@ -25,12 +25,15 @@ export type ScoreConfig = {
   criteria: string;
 };
 
+export type BannedUser = { channelId: string; name: string };
+
 export type Settings = {
   recognition: RecognitionSettings & {
     googleVerification: Verification | null;
     grokVerification: Verification | null;
   };
   score: ScoreConfig & { enabled: boolean; verification: Verification | null };
+  bannedUsers: BannedUser[];
   credentialError: boolean;
   recognitionActive: boolean;
 };
@@ -74,6 +77,7 @@ export function defaultSettings(): Settings {
       enabled: false,
       verification: null,
     },
+    bannedUsers: [],
     credentialError: false,
     recognitionActive: false,
   };
@@ -107,6 +111,14 @@ export function setScoreEnabled(enabled: boolean): Promise<Settings> {
 
 export function resetScoreCriteria(): Promise<Settings> {
   return invoke("reset_score_criteria");
+}
+
+export function banUser(user: BannedUser): Promise<Settings> {
+  return invoke("ban_user", { user });
+}
+
+export function unbanUser(channelId: string): Promise<Settings> {
+  return invoke("unban_user", { channelId });
 }
 
 export function testApi(config: TestConfig): Promise<{ result: TestResult; testId: number }> {

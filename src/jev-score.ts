@@ -51,6 +51,10 @@ export function scoreCriteriaError(input: string): string | undefined {
   }
 }
 
-export async function scoreComment(body: string): Promise<number | undefined> {
-  return (await invoke<number | null>("score_chat_comment", { body })) ?? undefined;
+export async function scoreComment(
+  body: string,
+  authorChannelId?: string,
+): Promise<number | undefined> {
+  const args = authorChannelId ? { body, authorChannelId } : { body };
+  return (await invoke<number | null>("score_chat_comment", args)) ?? undefined;
 }
