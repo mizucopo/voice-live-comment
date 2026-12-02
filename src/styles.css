@@ -254,6 +254,15 @@ button.primary:hover:not(:disabled) {
   gap: 0.5rem;
 }
 
+#apple-settings {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
+#apple-download {
+  margin-top: 0.4rem;
+}
+
 meter {
   width: 100%;
   height: 1.1rem;

@@ -1,3 +1,4 @@
+import { openAppleRecognition } from "./apple-recognition.js";
 import { createExternalPipeline } from "./external-pipeline.js";
 import { calculateRms } from "./recognition-volume-gate.js";
 import { GoogleSttProvider } from "./stt/google-stt-provider.js";
@@ -6,7 +7,7 @@ import { GrokSttProvider } from "./stt/grok-stt-provider.js";
 export type RecognitionState = "idle" | "starting" | "listening" | "stopping";
 
 export type DesktopRecognitionSettings = {
-  provider: "google" | "grok";
+  provider: "google" | "grok" | "apple";
   apiKey: string;
   language: string;
   deviceId: string;
@@ -118,7 +119,7 @@ export class DesktopRecognition {
     if (this.session) return;
 
     const apiKey = settings.apiKey.trim();
-    if (!apiKey) {
+    if (settings.provider !== "apple" && !apiKey) {
       const service = settings.provider === "google" ? "Google Cloud" : "xAI";
       this.callbacks.onError(new Error(`${service}のAPIキーを入力してください。`));
       return;
@@ -158,14 +159,60 @@ export class DesktopRecognition {
   ): Promise<RecognitionPipeline | null> {
     if (signal.aborted) return null;
 
-    const {
+    const { provider: name, deviceId, recognitionVolumeThreshold } = settings;
+    const onLevel = (level: number) => {
+      if (!signal.aborted) this.callbacks.onLevel(level);
+    };
+    const onInputEnded = () => {
+      if (signal.aborted) return;
+      void this.stop();
+      this.callbacks.onError(new Error("マイクとの接続が切れました。"));
+    };
+
+    try {
+      const pipeline =
+        name === "apple"
+          ? await openAppleRecognition({
+              deviceId,
+              threshold: recognitionVolumeThreshold,
+              signal,
+              onLevel,
+              onResult: (text) => this.callbacks.onResult(text),
+              onError: (error) => {
+                void this.stop().catch((stopError: unknown) => {
+                  this.callbacks.onError(microphoneError(stopError));
+                });
+                this.callbacks.onError(error);
+              },
+              onInputEnded,
+            })
+          : await this.openCloud(settings, signal, onLevel, onInputEnded);
+      if (!signal.aborted) this.setState("listening");
+      return pipeline;
+    } catch (error) {
+      if (!signal.aborted) {
+        this.session = null;
+        this.callbacks.onLevel(0);
+        this.setState("idle");
+        this.callbacks.onError(microphoneError(error));
+      }
+      return null;
+    }
+  }
+
+  private openCloud(
+    {
       provider: name,
       apiKey,
       language,
       boostPhrases,
       deviceId,
       recognitionVolumeThreshold,
-    } = settings;
+    }: DesktopRecognitionSettings,
+    signal: AbortSignal,
+    onLevel: (level: number) => void,
+    onInputEnded: () => void,
+  ): Promise<RecognitionPipeline> {
     const fetchClient = fetchSpeech(this.fetchClient, signal);
     const provider =
       name === "google"
@@ -178,30 +225,11 @@ export class DesktopRecognition {
       if (!signal.aborted)
         this.callbacks.onError(new Error(error.message.replaceAll(apiKey, "[APIキー]")));
     });
-
-    try {
-      const pipeline = await createExternalPipeline(provider, {
-        deviceId,
-        ...(recognitionVolumeThreshold === undefined ? {} : { recognitionVolumeThreshold }),
-        onPcmFrame: (frame) => {
-          if (!signal.aborted) this.callbacks.onLevel(calculateRms(frame));
-        },
-        onInputEnded: () => {
-          if (signal.aborted) return;
-          void this.stop();
-          this.callbacks.onError(new Error("マイクとの接続が切れました。"));
-        },
-      });
-      if (!signal.aborted) this.setState("listening");
-      return pipeline;
-    } catch (error) {
-      if (!signal.aborted) {
-        this.session = null;
-        this.callbacks.onLevel(0);
-        this.setState("idle");
-        this.callbacks.onError(microphoneError(error));
-      }
-      return null;
-    }
+    return createExternalPipeline(provider, {
+      deviceId,
+      ...(recognitionVolumeThreshold === undefined ? {} : { recognitionVolumeThreshold }),
+      onPcmFrame: (frame) => onLevel(calculateRms(frame)),
+      onInputEnded,
+    });
   }
 }
