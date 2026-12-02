@@ -545,6 +545,39 @@ describe("設定モーダル", () => {
     expect(find<HTMLInputElement>("score-enabled").disabled).toBe(true);
   });
 
+  it("切り替え前の自動保存に失敗したときは編集中のキーとエラーを残す", async () => {
+    await open();
+    await selectEngine("gemini");
+    const save = pending<void>();
+    invoke.mockClear().mockImplementation(async (command, args) => {
+      if (command === "save_score_settings") {
+        await save.promise;
+        throw new Error("OS credential store unavailable");
+      }
+      return localCommand(command, args);
+    });
+    const select = find<HTMLSelectElement>("score-engine");
+    enter("gemini-key", "unsaved-gemini-fixture");
+    enter(select.id, "openai", "change");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("save_score_settings", expect.anything()),
+    );
+    expect(select.disabled).toBe(true);
+
+    save.resolve();
+    await vi.waitFor(() => expect(select.disabled).toBe(false));
+    expect(select.value).toBe("gemini");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("unsaved-gemini-fixture");
+    expect(find("score-connection-status").textContent).toContain("設定を保存できませんでした");
+    expect(invoke).not.toHaveBeenCalledWith("select_score_engine", expect.anything());
+
+    invoke.mockImplementation(async (command, args) => localCommand(command, args));
+    await selectEngine("openai");
+    expect(find<HTMLInputElement>("openai-key").value).toBe("");
+    await selectEngine("gemini");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("unsaved-gemini-fixture");
+  });
+
   it("TypeSafe / OpenJev のモデルを編集すると絞り込みには再確認が必要になる", async () => {
     stored.score.apiKey = "typesafe-fixture";
     stored.score.enabled = true;

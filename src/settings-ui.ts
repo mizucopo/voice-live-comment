@@ -399,6 +399,7 @@ export function initializeSettingsDialog({
     }
 
     if (editedScore.size) {
+      const edits = [...editedScore];
       const draft: Partial<ScoreConfig> = {};
       const next = scoreConfig();
       const connectionEdited = editedScore.has("connection") || editedScore.has("model");
@@ -440,6 +441,7 @@ export function initializeSettingsDialog({
           }
         } catch {
           failed = true;
+          for (const edit of edits) editedScore.add(edit);
         }
         if (connectionEdited)
           reportSave(scoreConnectionStatus, [scoreEndpoint, scoreModel], failed);
@@ -605,6 +607,15 @@ export function initializeSettingsDialog({
     flushAutosave();
     render();
     void write(async () => {
+      if (
+        editedScore.size > 0 ||
+        [scoreEndpoint, scoreModel, scoreCriteria].some((field) => invalidFields.has(field))
+      ) {
+        scoreEngine.value = settings.score.engine;
+        switchingEngine = false;
+        render();
+        return;
+      }
       let failed = false;
       try {
         settings = await selectScoreEngine(engine);
