@@ -9,6 +9,8 @@ use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
 };
+#[cfg(target_os = "linux")]
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -201,9 +203,39 @@ fn global_shortcut_available(state: State<'_, Arc<Desktop>>) -> bool {
     state.shortcut_available.load(Ordering::Relaxed)
 }
 
+#[cfg(target_os = "linux")]
+fn microphone_permission(
+    label: &str,
+    url: &url::Url,
+    dev_url: Option<&url::Url>,
+    kind: PermissionKind,
+) -> PermissionResponse {
+    let bundled =
+        url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none();
+    let development = tauri::is_dev() && dev_url.is_some_and(|dev| dev.origin() == url.origin());
+    if label == "main" && kind == PermissionKind::Microphone && (bundled || development) {
+        PermissionResponse::Allow
+    } else {
+        PermissionResponse::Deny
+    }
+}
+
 pub fn run() {
     let state = Arc::new(Desktop::default());
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.on_permission_request(|webview, kind| {
+        let Ok(url) = webview.url() else {
+            return PermissionResponse::Deny;
+        };
+        microphone_permission(
+            webview.label(),
+            &url,
+            webview.app_handle().config().build.dev_url.as_ref(),
+            kind,
+        )
+    });
+    builder
         .manage(Arc::clone(&state))
         .plugin(tauri_plugin_http::init())
         .plugin(
@@ -255,6 +287,41 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::Posting;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_webview_grants_only_microphone_access_to_the_app() {
+        use super::microphone_permission;
+        use tauri::webview::{PermissionKind, PermissionResponse};
+        use url::Url;
+
+        let bundled = Url::parse("tauri://localhost/").unwrap();
+        let remote = Url::parse("https://localhost/").unwrap();
+        let dev = Url::parse("http://localhost:1420/").unwrap();
+        assert_eq!(
+            microphone_permission("main", &bundled, Some(&dev), PermissionKind::Microphone),
+            PermissionResponse::Allow
+        );
+        for (label, url, permission) in [
+            ("other", &bundled, PermissionKind::Microphone),
+            ("main", &remote, PermissionKind::Microphone),
+            ("main", &bundled, PermissionKind::Camera),
+            ("main", &bundled, PermissionKind::DisplayCapture),
+        ] {
+            assert_eq!(
+                microphone_permission(label, url, Some(&dev), permission),
+                PermissionResponse::Deny
+            );
+        }
+        assert_eq!(
+            microphone_permission("main", &dev, Some(&dev), PermissionKind::Microphone),
+            if tauri::is_dev() {
+                PermissionResponse::Allow
+            } else {
+                PermissionResponse::Deny
+            }
+        );
+    }
 
     #[test]
     fn delayed_enable_cannot_rearm_after_stop() {

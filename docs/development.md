@@ -14,7 +14,7 @@ npm run tauri -- dev
 
 `npm run check` は TypeScript と Rust のフォーマット・Lint・型・テストと、Vite によるフロントエンドビルドを実行します。`dist/` は生成物です。`npm run tauri -- build` でローカルのアプリをビルドできます。
 
-GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。公開時は SemVer で採番し、Windows x64、Windows ARM64、macOS ARM64 の ZIP を GitHub Releases に配布します。各 ZIP に `LICENSE.txt` が含まれます。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
+GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。Windows x64、Windows ARM64、macOS ARM64、Linux x86_64 で配布 ZIP を作成し、展開したアプリを起動します。Linux は Ubuntu 22.04 の Xvfb 上で起動を確認します。公開時は SemVer で採番し、`LICENSE.txt` を含む四つの ZIP を GitHub Releases に配布します。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
 
 ## アプリアイコン
 
@@ -35,6 +35,8 @@ GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テス
 macOS はビルドした `.app` を Finder で表示して起動し、Finder と Dock の両方で新しいアイコンを確認します。Windows はビルドした `.exe` をエクスプローラーで表示して起動し、エクスプローラーとタスクバーの両方で確認します。
 
 ## 手動検証
+
+Linux で検証する場合は、[README の起動手順](../README.md#linux-での起動)に沿って ZIP から起動します。マイク一覧の更新と入力レベル、eSpeak による新着コメントの読み上げ、専用 Chrome のログイン画面と配信への接続を確認します。接続確認には閲覧できるライブ配信を使い、自動投稿は OFF にしておきます。
 
 Windows と macOS のアプリで、最小幅から起動時の幅を経て上限の 1,500 論理ピクセルまでウィンドウを広げ、最小幅まで戻します。上限で横方向のドラッグが止まり、最大化ボタンが無効になっていることを確認します。長い配信 URL、配信タイトル、コメントがある状態で、追加の幅がコメント表示に使われ、URL 入力、コメント一覧、投稿操作が重なったり横にはみ出したりしないことを確認します。
 
