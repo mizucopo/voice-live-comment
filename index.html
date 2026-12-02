@@ -46,11 +46,14 @@
               <button id="refresh-mics" type="button">更新</button>
             </div>
             <label for="provider">音声認識</label>
-            <select id="provider">
+            <select id="provider" aria-describedby="provider-status">
               <option value="google">Google Cloud STT</option>
               <option value="grok">Grok STT</option>
               <option value="apple" disabled hidden>Apple（ローカル）</option>
+              <option value="windows" disabled hidden>Windows（ローカル・実験機能）</option>
+              <option value="" disabled hidden>音声認識サービスを選択</option>
             </select>
+            <p id="provider-status" role="status" hidden></p>
             <label for="api-key">API キー</label>
             <input id="api-key" type="password" autocomplete="off" autocapitalize="off" />
             <div id="apple-settings" hidden>

@@ -46,12 +46,17 @@ const chatMessages = element<HTMLOListElement>("#chat-messages");
 const microphone = element<HTMLSelectElement>("#microphone");
 const refreshMics = element<HTMLButtonElement>("#refresh-mics");
 const provider = element<HTMLSelectElement>("#provider");
+const providerStatus = element("#provider-status");
 const appleOption = element<HTMLOptionElement>('#provider option[value="apple"]');
+const windowsOption = element<HTMLOptionElement>('#provider option[value="windows"]');
 const appleSettings = element("#apple-settings");
 const appleStatus = element("#apple-status");
 const applePrivacy = element("#apple-privacy");
 const appleDownload = element<HTMLButtonElement>("#apple-download");
 const macDesktop = isTauri() && navigator.userAgent.includes("Macintosh");
+const windowsDesktop = isTauri() && navigator.userAgent.includes("Windows");
+const windowsZipReason =
+  "Windows（ローカル・実験機能）には Windows のパッケージ ID が必要です。この ZIP 版では利用できません。";
 let appleModel: AppleModelStatus | undefined;
 let checkingAppleModel = false;
 let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -103,8 +108,7 @@ let speechMode: SpeechMode =
   savedMode === "author-body" || savedMode === "off" ? savedMode : "body";
 element<HTMLInputElement>(`#readout input[value="${speechMode}"]`).checked = true;
 
-const savedSettings: [HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, string][] = [
-  [provider, "google"],
+const savedSettings: [HTMLInputElement | HTMLTextAreaElement, string][] = [
   [language, "ja-JP"],
   [threshold, String(DEFAULT_RECOGNITION_VOLUME_THRESHOLD)],
   [wordBoost, ""],
@@ -116,7 +120,16 @@ for (const [field, defaultValue] of savedSettings) {
 }
 
 appleOption.hidden = !macDesktop;
-if (!macDesktop && provider.value === "apple") provider.value = "google";
+windowsOption.hidden = !windowsDesktop;
+provider.value = localStorage.getItem(provider.id) ?? "google";
+const savedOption = provider.selectedOptions[0];
+let unavailableProviderMessage = "";
+if (!savedOption?.value) {
+  unavailableProviderMessage = "保存した音声認識サービスを利用できません。";
+} else if (savedOption.hidden) {
+  unavailableProviderMessage = `この OS では、保存した ${savedOption.text} を利用できません。`;
+}
+if (unavailableProviderMessage || savedOption === windowsOption) provider.value = "";
 
 scoreEnabled.checked = localStorage.getItem(scoreEnabled.id) === "true";
 scoreEndpoint.value = localStorage.getItem(scoreEndpoint.id) ?? DEFAULT_SCORE_ENDPOINT;
@@ -146,7 +159,7 @@ const recognition = new DesktopRecognition(
       recognitionStatus.dataset.active = String(state === "listening");
       recognitionButton.textContent =
         state === "idle" || state === "stopping" ? "認識を開始" : "認識を停止";
-      updateAppleControls();
+      updateRecognitionControls();
       microphone.disabled = state !== "idle";
       apiKey.disabled = state !== "idle";
       provider.disabled = state !== "idle";
@@ -595,21 +608,37 @@ async function populateMicrophones(requestAccess: boolean): Promise<void> {
   }
 }
 
-function updateAppleControls(): void {
+function updateRecognitionControls(): void {
+  if (provider.value === "apple" && appleModel?.type === "unsupported") {
+    provider.value = "";
+    unavailableProviderMessage = "保存した Apple（ローカル）を利用できません。";
+  }
   const selected = provider.value === "apple";
   const unsupported = appleModel?.type === "unsupported";
+  const needsSelection = provider.value === "";
+  showMessage(
+    providerStatus,
+    [
+      windowsDesktop ? windowsZipReason : "",
+      unavailableProviderMessage,
+      needsSelection ? "音声認識サービスを選び直してください。" : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
   appleOption.disabled = !appleModel || unsupported;
   appleSettings.hidden = !macDesktop || (!selected && !unsupported);
   applePrivacy.hidden = !selected || unsupported;
   for (const field of [apiKey, language, wordBoost]) {
-    field.hidden = selected;
-    for (const label of field.labels ?? []) label.hidden = selected;
+    field.hidden = selected || needsSelection;
+    for (const label of field.labels ?? []) label.hidden = field.hidden;
   }
   const idle = recognition.state === "idle";
   language.disabled = !idle;
   wordBoost.disabled = !idle;
   recognitionButton.disabled =
-    recognition.state === "stopping" || (idle && selected && appleModel?.type !== "ready");
+    recognition.state === "stopping" ||
+    (idle && (needsSelection || (selected && appleModel?.type !== "ready")));
 
   appleDownload.hidden =
     !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
@@ -634,14 +663,14 @@ async function refreshAppleModel(install = false): Promise<void> {
   if (appleModelTimer !== undefined) clearTimeout(appleModelTimer);
   checkingAppleModel = true;
   if (install) appleModel = { type: "downloading" };
-  updateAppleControls();
+  updateRecognitionControls();
   try {
     appleModel = await appleModelStatus(install);
   } catch {
     appleModel = { type: "failed" };
   } finally {
     checkingAppleModel = false;
-    updateAppleControls();
+    updateRecognitionControls();
     if (provider.value === "apple" && appleModel?.type === "downloading") {
       appleModelTimer = setTimeout(() => void refreshAppleModel(), 2000);
     }
@@ -659,9 +688,15 @@ async function toggleRecognition(): Promise<void> {
     }
     return;
   }
-  const selectedProvider =
-    provider.value === "apple" || provider.value === "grok" ? provider.value : "google";
-  if (selectedProvider === "apple" && appleModel?.type !== "ready") return;
+  const selectedProvider = provider.value;
+  if (
+    selectedProvider !== "google" &&
+    selectedProvider !== "grok" &&
+    selectedProvider !== "apple"
+  ) {
+    return;
+  }
+  if (selectedProvider === "apple" && (!macDesktop || appleModel?.type !== "ready")) return;
   const key = selectedProvider === "apple" ? "" : apiKey.value.trim();
   if (selectedProvider !== "apple" && !key) {
     showMessage(recognitionError, "選択した音声認識サービスの API キーを入力してください。");
@@ -697,9 +732,13 @@ disconnectButton.addEventListener("click", () => void disconnect());
 loginButton.addEventListener("click", () => void openLogin());
 refreshMics.addEventListener("click", () => void populateMicrophones(true));
 provider.addEventListener("change", () => {
+  const option = provider.selectedOptions[0];
+  if (!option || option.disabled || option.hidden) return;
+  localStorage.setItem(provider.id, option.value);
+  unavailableProviderMessage = "";
   apiKey.value = "";
   showMessage(recognitionError);
-  updateAppleControls();
+  updateRecognitionControls();
   if (provider.value === "apple") void refreshAppleModel();
 });
 appleDownload.addEventListener("click", () => void refreshAppleModel(true));
@@ -779,5 +818,5 @@ if (isTauri()) {
 }
 updateControls();
 void populateMicrophones(false);
-updateAppleControls();
+updateRecognitionControls();
 void refreshAppleModel();

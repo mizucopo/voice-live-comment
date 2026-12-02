@@ -7,12 +7,17 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   isTauri: false,
   startRecognition: vi.fn<() => Promise<void>>(),
+  toggleRecognition: undefined as (() => void) | undefined,
   recognize: (_text: string) => undefined as void,
   recognitionState: (_state: RecognitionState) => undefined as void,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => mocks.isTauri }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => undefined }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (event: string, listener: () => void) => {
+    if (event === "toggle-recognition") mocks.toggleRecognition = listener;
+  },
+}));
 vi.mock("../src/desktop-recognition.js", () => ({
   DesktopRecognition: class {
     state: RecognitionState = "idle";
@@ -82,6 +87,12 @@ async function restartDesktop(): Promise<void> {
   await openDesktop();
 }
 
+async function openOnDesktop(userAgent: string): Promise<void> {
+  mocks.isTauri = true;
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+  await restartDesktop();
+}
+
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
@@ -115,15 +126,86 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
   mocks.isTauri = false;
+  mocks.toggleRecognition = undefined;
+});
+
+describe("音声認識サービスの選択", () => {
+  it.each([
+    ["Windows NT 10.0", ["google", "grok", "windows"]],
+    ["Macintosh", ["google", "grok", "apple"]],
+    ["X11; Linux x86_64", ["google", "grok"]],
+  ])("shows the options for %s and defaults to Google", async (userAgent, expected) => {
+    await openOnDesktop(userAgent);
+    const provider = find<HTMLSelectElement>("#provider");
+    const visibleOptions = Array.from(provider.options).filter((option) => !option.hidden);
+    expect(visibleOptions.map((option) => option.value)).toEqual(expected);
+    expect(provider.value).toBe("google");
+    if (userAgent.includes("Windows")) {
+      expect(find<HTMLOptionElement>('#provider option[value="windows"]').disabled).toBe(true);
+      expect(find("#provider-status").textContent).toContain("パッケージ ID");
+      expect(mocks.invoke).not.toHaveBeenCalledWith("apple_model", expect.anything());
+    }
+  });
+
+  it.each([
+    ["Windows NT 10.0", "apple", "保存した Apple（ローカル）"],
+    ["Windows NT 10.0", "windows", "この ZIP 版では利用できません"],
+    ["X11; Linux x86_64", "windows", "保存した Windows（ローカル・実験機能）"],
+    ["Macintosh", "apple", "macOS 26 以降が必要です"],
+    ["Macintosh", "other", "保存した音声認識サービスを利用できません"],
+  ])("requires a new choice on %s when %s is unavailable", async (userAgent, saved, reason) => {
+    mocks.invoke.mockImplementation(async (command) => {
+      if (command === "apple_model")
+        return { type: "unsupported", reason: "macOS 26 以降が必要です。" };
+      if (command === "global_shortcut_available") return false;
+    });
+    const addWindowListener = vi.spyOn(window, "addEventListener");
+    localStorage.setItem("provider", saved);
+    await openOnDesktop(userAgent);
+
+    const provider = find<HTMLSelectElement>("#provider");
+    const start = find<HTMLButtonElement>("#toggle-recognition");
+    const key = find<HTMLInputElement>("#api-key");
+    expect(provider.value).toBe("");
+    expect(localStorage.getItem("provider")).toBe(saved);
+    expect(find("#provider-status").textContent).toContain("選び直してください");
+    const visibleStatuses = document.querySelectorAll(
+      "#provider-status:not([hidden]), #apple-settings:not([hidden]) #apple-status",
+    );
+    expect(Array.from(visibleStatuses, (status) => status.textContent).join(" ")).toContain(reason);
+    expect(start.disabled).toBe(true);
+
+    key.value = "test-key";
+    start.click();
+    expect(mocks.toggleRecognition).toBeTypeOf("function");
+    mocks.toggleRecognition?.();
+    await vi.waitFor(() => expect(find("#shortcut").textContent).toContain("この画面内"));
+    const keyboardListener = addWindowListener.mock.calls.find(
+      ([event]) => event === "keydown",
+    )?.[1];
+    const keydown = new KeyboardEvent("keydown", {
+      code: "Digit9",
+      shiftKey: true,
+      ctrlKey: true,
+      cancelable: true,
+    });
+    if (typeof keyboardListener === "function") keyboardListener(keydown);
+    expect(keydown.defaultPrevented).toBe(true);
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+
+    provider.value = "grok";
+    provider.dispatchEvent(new Event("change"));
+    expect(find("#provider-status").textContent).not.toContain("選び直してください");
+    expect(localStorage.getItem("provider")).toBe("grok");
+    key.value = "test-key";
+    start.click();
+    expect(mocks.startRecognition).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "grok" }),
+    );
+  });
 });
 
 describe("Apple（ローカル）のモデル", () => {
-  async function openMac(): Promise<void> {
-    mocks.isTauri = true;
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
-    await restartDesktop();
-  }
-
   it("blocks starting until the model is ready and keeps Apple selected after a failed download", async () => {
     let modelAvailable = false;
     let attempts = 0;
@@ -137,7 +219,7 @@ describe("Apple（ローカル）のモデル", () => {
     });
     const savedCloudLanguage = "en-US";
     localStorage.setItem("language", savedCloudLanguage);
-    await openMac();
+    await openOnDesktop("Macintosh");
 
     const provider = find<HTMLSelectElement>("#provider");
     expect(provider.value).toBe("google");
@@ -175,11 +257,19 @@ describe("Apple（ローカル）のモデル", () => {
   it("explains why Apple is disabled and retains the saved cloud provider", async () => {
     mocks.invoke.mockResolvedValue({ type: "unsupported", reason: "macOS 26 以降が必要です。" });
     localStorage.setItem("provider", "grok");
-    await openMac();
+    await openOnDesktop("Macintosh");
     expect(find<HTMLSelectElement>("#provider").value).toBe("grok");
     expect(find<HTMLOptionElement>('#provider option[value="apple"]').disabled).toBe(true);
     expect(find("#apple-status").textContent).toContain("macOS 26");
     expect(find("#api-key").hidden).toBe(false);
+  });
+
+  it("restores Apple when its model is ready", async () => {
+    mocks.invoke.mockResolvedValue({ type: "ready" });
+    localStorage.setItem("provider", "apple");
+    await openOnDesktop("Macintosh");
+    expect(find<HTMLSelectElement>("#provider").value).toBe("apple");
+    expect(find<HTMLButtonElement>("#toggle-recognition").disabled).toBe(false);
   });
 });
 
