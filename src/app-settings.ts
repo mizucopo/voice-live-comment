@@ -29,8 +29,6 @@ export type Settings = {
   recognition: RecognitionSettings & {
     googleVerification: Verification | null;
     grokVerification: Verification | null;
-    googleTesting: boolean;
-    grokTesting: boolean;
   };
   score: ScoreConfig & { enabled: boolean; verification: Verification | null };
   credentialError: boolean;
@@ -66,8 +64,6 @@ export function defaultSettings(): Settings {
       grokKey: "",
       googleVerification: null,
       grokVerification: null,
-      googleTesting: false,
-      grokTesting: false,
     },
     score: {
       endpoint: DEFAULT_SCORE_ENDPOINT,
@@ -123,12 +119,4 @@ export function acceptApiTest(config: TestConfig, testId: number): Promise<Setti
 
 export function discardApiTest(service: TestConfig["service"]): Promise<void> {
   return invoke("discard_api_test", { service });
-}
-
-export function openSettings(): Promise<void> {
-  return invoke("open_settings");
-}
-
-export function closeSettings(): Promise<void> {
-  return invoke("close_settings");
 }

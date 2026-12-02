@@ -173,11 +173,19 @@
   }
 
   function collect(observation) {
+    const now = Date.now();
     for (const row of observation.items.children) {
       if (!row.matches(rowSelector)) continue;
+      let seen = observation.firstSeen.get(row);
+      if (!seen || (row.id && seen.id && row.id !== seen.id)) {
+        seen = { id: row.id, time: now };
+        observation.firstSeen.set(row, seen);
+      }
+      if (row.id) seen.id = row.id;
       const message = readMessage(row, observation.account);
       if (message) {
-        observation.messages.set(message.id, message);
+        const firstSeenAt = observation.messages.get(message.id)?.firstSeenAt ?? seen.time;
+        observation.messages.set(message.id, { ...message, firstSeenAt });
       } else if (row.hasAttribute("is-deleted")) {
         observation.messages.delete(row.id);
       }
@@ -198,6 +206,7 @@
         items,
         account,
         messages: new Map(),
+        firstSeen: new WeakMap(),
         observer: null,
         readyAfter: Date.now() + 700,
       };

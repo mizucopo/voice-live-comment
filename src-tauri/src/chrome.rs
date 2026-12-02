@@ -47,6 +47,7 @@ pub struct ChatMessage {
     pub author: String,
     pub text: String,
     pub timestamp: String,
+    pub first_seen_at: u64,
     pub own: bool,
     pub ownership_known: bool,
 }

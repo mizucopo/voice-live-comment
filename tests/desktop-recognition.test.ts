@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopRecognition, type DesktopRecognitionSettings } from "../src/desktop-recognition.js";
+import { Vad } from "../src/vad.js";
 import { MockAudioContext, mockGetUserMedia } from "./setup.js";
 
 const settings: DesktopRecognitionSettings = {
@@ -35,6 +36,22 @@ afterEach(() => {
 });
 
 describe("DesktopRecognition", () => {
+  it("初期化中に停止した場合はマイクを開かない", async () => {
+    const { recognition } = createSession();
+    let finishInitialization: () => void = () => undefined;
+    const vadReady = new Promise<void>((resolve) => {
+      finishInitialization = resolve;
+    });
+    const initialize = vi.spyOn(Vad.prototype, "init").mockReturnValue(vadReady);
+    const starting = recognition.start(settings);
+    await vi.waitFor(() => expect(initialize).toHaveBeenCalledOnce());
+    const stopping = recognition.stop();
+    finishInitialization();
+    await Promise.all([starting, stopping]);
+    expect(mockGetUserMedia).not.toHaveBeenCalled();
+    expect(recognition.state).toBe("idle");
+  });
+
   it("マイクを指定して連続認識し、停止後の認識結果を通知しない", async () => {
     vi.useFakeTimers();
     const { recognition, callbacks, fetchClient, track } = createSession();
@@ -143,12 +160,12 @@ describe("DesktopRecognition", () => {
     const stopping = recognition.stop();
     expect(recognition.state).toBe("stopping");
 
-    grant();
     await Promise.all([starting, stopping]);
 
     expect(recognition.state).toBe("idle");
     expect(callbacks.onStateChange).not.toHaveBeenCalledWith("listening");
-    expect(track.stop).toHaveBeenCalledOnce();
+    grant();
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
     expect(fetchClient).not.toHaveBeenCalled();
   });
 });

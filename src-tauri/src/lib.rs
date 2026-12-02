@@ -14,7 +14,7 @@ use std::sync::{
 };
 #[cfg(target_os = "linux")]
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 #[derive(Default)]
@@ -273,22 +273,6 @@ pub fn run() {
                 .store(available, Ordering::Relaxed);
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::Destroyed = event {
-                let app = window.app_handle();
-                if window.label() == "settings" {
-                    app.state::<Arc<settings::Settings>>().forget_tests();
-                    let _ = app.emit_to("main", "settings-changed", ());
-                    if let Some(main) = app.get_webview_window("main") {
-                        let _ = main.set_focus();
-                    }
-                } else if window.label() == "main"
-                    && let Some(settings) = app.get_webview_window("settings")
-                {
-                    let _ = settings.destroy();
-                }
-            }
-        })
         .invoke_handler(tauri::generate_handler![
             apple_speech::apple_model,
             apple_speech::apple_start,
@@ -304,8 +288,6 @@ pub fn run() {
             speak_comment,
             cancel_speech,
             jev::score_chat_comment,
-            settings::open_settings,
-            settings::close_settings,
             settings::load_settings,
             settings::save_recognition_settings,
             settings::save_score_settings,

@@ -24,6 +24,34 @@ type TimedChunk<T> = {
   capturedToMs: number;
 };
 
+async function finishBeforeAbort<T>(
+  task: Promise<T>,
+  signal?: AbortSignal,
+  release?: (value: T) => void,
+): Promise<T> {
+  if (!signal) return task;
+  let cancel: () => void = () => undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+  });
+  const result = task.then((value) => {
+    if (signal.aborted) release?.(value);
+    signal.throwIfAborted();
+    return value;
+  });
+  try {
+    return await Promise.race([result, aborted]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+function stopTracks(stream: MediaStream | null): void {
+  for (const track of stream?.getTracks() ?? []) track.stop();
+}
+
 export class AudioCapture {
   private readonly recordingFormat: RecordingFormat;
   private readonly deviceId: string | undefined;
@@ -72,7 +100,8 @@ export class AudioCapture {
     return this.currentAudioContext;
   }
 
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const mediaDevices = navigator.mediaDevices;
     if (!mediaDevices) throw new Error("この環境ではマイクにアクセスできません。");
 
@@ -84,10 +113,16 @@ export class AudioCapture {
             echoCancellation: true,
             noiseSuppression: true,
           };
-    const stream = await mediaDevices.getUserMedia({ audio });
+    // The browser may grant a pending permission request after recognition was stopped.
+    const stream = await finishBeforeAbort(
+      mediaDevices.getUserMedia({ audio }),
+      signal,
+      stopTracks,
+    );
     this.stream = stream;
 
     try {
+      signal?.throwIfAborted();
       const onInputEnded = this.onInputEnded;
       if (onInputEnded) {
         for (const track of stream.getAudioTracks()) {
@@ -128,7 +163,9 @@ export class AudioCapture {
       if (this.recordingFormat === "webm") {
         this.startMediaRecorderSegment(startedAtMs);
       }
-      if (audioContext.state === "suspended") await audioContext.resume();
+      if (audioContext.state === "suspended") {
+        await finishBeforeAbort(audioContext.resume(), signal);
+      }
     } catch (e) {
       try {
         await this.stop();
@@ -346,7 +383,7 @@ export class AudioCapture {
   async stop(): Promise<void> {
     const stream = this.stream;
     this.stream = null;
-    for (const track of stream?.getTracks() ?? []) track.stop();
+    stopTracks(stream);
 
     if (this.currentMediaRecorder && this.currentMediaRecorder.state !== "inactive") {
       this.currentMediaRecorder.stop();

@@ -114,6 +114,9 @@ function fixture() {
       pageUrl = url;
       navigate({ destination: { url } });
     },
+    advanceClock(ms: number) {
+      now += ms;
+    },
     call(action = "snapshot", data?: object) {
       return bridge(action, videoId, data);
     },
@@ -153,6 +156,39 @@ describe("the Chrome live chat bridge", () => {
     await Promise.resolve();
     page.items.querySelector("#later")?.remove();
     expect(page.call().messages?.map((message) => message.id)).toEqual(["first", "own", "later"]);
+  });
+
+  it("retains when a chat row first appeared even if its content became readable later", async () => {
+    const page = fixture();
+    const initial = page.ready() as ChatSnapshot;
+    const chat = new ChatReadout();
+    chat.observe(initial, "body");
+
+    page.items.insertAdjacentHTML("beforeend", row("before", "@viewer", ""));
+    await Promise.resolve();
+    page.advanceClock(25);
+    chat.skipReadoutThrough(825);
+
+    page.advanceClock(10);
+    page.items.querySelector("#before #message")!.textContent = "設定中の新着";
+    page.items.insertAdjacentHTML("beforeend", row("after", "@viewer", "閉じた後の新着"));
+    const update = page.call() as ChatSnapshot;
+    expect(update.messages.slice(-2)).toMatchObject([
+      { id: "before", firstSeenAt: 800 },
+      { id: "after", firstSeenAt: 835 },
+    ]);
+    expect(chat.observe(update, "body").speech.map(({ body }) => body)).toEqual(["閉じた後の新着"]);
+    expect(chat.visibleMessages().map(({ id }) => id)).toContain("before");
+
+    page.advanceClock(10);
+    const reused = page.items.querySelector("#first")!;
+    reused.id = "reused";
+    reused.querySelector("#message")!.textContent = "再利用された行の新着";
+    const next = page.call() as ChatSnapshot;
+    expect(next.messages.at(-1)).toMatchObject({ id: "reused", firstSeenAt: 845 });
+    expect(chat.observe(next, "body").speech.map(({ body }) => body)).toEqual([
+      "再利用された行の新着",
+    ]);
   });
 
   it.each([

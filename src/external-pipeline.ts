@@ -16,7 +16,7 @@ export type AudioCapturePort = {
   startRecording: (options?: { preRollMs?: number }) => void;
   stopRecording: () => Blob;
   markPreRollBoundary?: () => void;
-  start: () => Promise<void>;
+  start: (signal?: AbortSignal) => Promise<void>;
   stop: () => Promise<void>;
 };
 
@@ -35,6 +35,7 @@ export type ExternalPipelineOptions = {
   ) => AudioCapturePort;
   VadClass?: new (options: { recognitionVolumeThreshold: number }) => VadPort;
   recognitionVolumeThreshold?: number;
+  signal?: AbortSignal;
   deviceId?: string;
   onPcmFrame?: (frame: Float32Array<ArrayBuffer>) => void;
   onInputEnded?: () => void;
@@ -46,6 +47,7 @@ export async function createExternalPipeline(
     AudioCaptureClass = AudioCapture,
     VadClass = Vad,
     recognitionVolumeThreshold = DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
+    signal,
     deviceId,
     onPcmFrame,
     onInputEnded,
@@ -93,9 +95,10 @@ export async function createExternalPipeline(
 
   try {
     await vad.init();
+    signal?.throwIfAborted();
 
     audioCapture.onPcmData((frame) => {
-      if (isStopped) return;
+      if (isStopped || signal?.aborted) return;
       onPcmFrame?.(frame);
       if (segmentDurationMs !== null) {
         segmentDurationMs += calculateFrameDurationMs(frame);
@@ -108,18 +111,19 @@ export async function createExternalPipeline(
       vad.processFrame(frame);
     });
     vad.onSpeechStart(() => {
-      if (!isStopped) {
+      if (!isStopped && !signal?.aborted) {
         audioCapture.startRecording({ preRollMs: recognitionTargetDurationMs });
         segmentDurationMs = recognitionTargetDurationMs;
       }
     });
     vad.onSpeechEnd(() => {
-      if (isStopped) return;
+      if (isStopped || signal?.aborted) return;
 
       submitRecording();
     });
 
-    await audioCapture.start();
+    await audioCapture.start(signal);
+    signal?.throwIfAborted();
   } catch (error) {
     isStopped = true;
     vad.destroy();

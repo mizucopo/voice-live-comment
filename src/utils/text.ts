@@ -17,14 +17,20 @@ export function trimText(text: unknown): string {
  */
 export type DictionaryRule = { from: string; to: string };
 
-export function parseDictionaryRules(text: unknown): DictionaryRule[] {
-  if (!text || typeof text !== "string") {
-    return [];
-  }
+function dictionaryEntries(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#"))
+    .filter((line) => line && !line.startsWith("#"));
+}
+
+export function isValidDictionary(text: string): boolean {
+  return dictionaryEntries(text).every((line) => line.indexOf("→") > 0);
+}
+
+export function parseDictionaryRules(text: unknown): DictionaryRule[] {
+  if (typeof text !== "string") return [];
+  return dictionaryEntries(text)
     .map((line): DictionaryRule | null => {
       const idx = line.indexOf("→");
       if (idx <= 0) return null;
