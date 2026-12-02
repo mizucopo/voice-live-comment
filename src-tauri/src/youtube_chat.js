@@ -270,6 +270,7 @@
       ready: false,
       canPost: false,
       identityKnown: false,
+      signedOut: false,
       title: "",
       account: "",
       accountPhoto: "",
@@ -301,7 +302,7 @@
     const chatDocument = frame?.contentDocument;
     if (!shown(frame) || !chatDocument) {
       return unavailable(
-        "ライブチャットを確認できません。配信 URL を確認し、ログインが必要な場合は「Googleログイン」を押してから接続し直してください。",
+        "ライブチャットを確認できません。配信 URL を確認し、接続し直してください。",
       );
     }
 
@@ -365,9 +366,17 @@
     snapshot.canPost = Boolean(shown(input) && shown(button) && snapshot.identityKnown);
     snapshot.epoch = `${window.performance.timeOrigin}:${frame.contentWindow.performance.timeOrigin}:${state.generation}`;
     if (action === "snapshot") {
+      // A missing identity also occurs during account changes and while the composer loads.
+      snapshot.signedOut =
+        !snapshot.identityKnown &&
+        window.ytcfg?.get?.("LOGGED_IN") === false &&
+        frame.contentWindow.ytcfg?.get?.("LOGGED_IN") === false &&
+        !shown(input) &&
+        !shown(document.querySelector("ytd-masthead #avatar-btn"));
       collect(observation);
       snapshot.messages = [...observation.messages.values()];
-      if (!snapshot.identityKnown) snapshot.message = loginMessage;
+      if (snapshot.signedOut) snapshot.message = `未ログインで閲覧中。${loginMessage}`;
+      else if (!snapshot.identityKnown) snapshot.message = loginMessage;
       else if (!snapshot.canPost) snapshot.message = "このライブチャットには現在投稿できません。";
       return snapshot;
     }

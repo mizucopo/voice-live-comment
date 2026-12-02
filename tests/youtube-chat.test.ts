@@ -62,6 +62,8 @@ function fixture() {
 
   let iframeUrl = chatUrl;
   let pageUrl = watchUrl;
+  let watchLoggedIn: unknown;
+  let chatLoggedIn: unknown;
   let now = 0;
   let navigate: (event: { destination: { url: string } }) => void = () => undefined;
   const appWindow = {
@@ -72,6 +74,7 @@ function fixture() {
       return this;
     },
     performance: { timeOrigin: 1 },
+    ytcfg: { get: (key: string) => (key === "LOGGED_IN" ? watchLoggedIn : undefined) },
     navigation: {
       addEventListener(_type: string, listener: typeof navigate) {
         navigate = listener;
@@ -79,6 +82,9 @@ function fixture() {
     },
   };
   Object.defineProperty(chat, "URL", { get: () => iframeUrl });
+  Object.defineProperty(frame.contentWindow, "ytcfg", {
+    value: { get: (key: string) => (key === "LOGGED_IN" ? chatLoggedIn : undefined) },
+  });
   const bridge = runInNewContext(source, {
     document,
     window: appWindow,
@@ -97,6 +103,10 @@ function fixture() {
     modeLabel,
     topMode,
     liveMode,
+    setLogin(watchValue: unknown, frameValue: unknown) {
+      watchLoggedIn = watchValue;
+      chatLoggedIn = frameValue;
+    },
     changeFrame(url: string) {
       iframeUrl = url;
     },
@@ -193,6 +203,7 @@ describe("the Chrome live chat bridge", () => {
     expect(page.ready()).toMatchObject({
       ready: true,
       canPost: false,
+      signedOut: false,
       message: expect.stringContaining("Googleログイン"),
       messages: [
         { own: false, ownershipKnown: false },
@@ -205,20 +216,72 @@ describe("the Chrome live chat bridge", () => {
     expect(page.click).not.toHaveBeenCalled();
   });
 
-  it("offers the login action when the watch page has no chat or redirects to sign-in", () => {
+  it("explains an unavailable chat and offers the login action on a sign-in redirect", () => {
     const page = fixture();
     document.querySelector("iframe#chatframe")?.remove();
     expect(page.call()).toMatchObject({
       ready: false,
       canPost: false,
-      message: expect.stringContaining("Googleログイン"),
+      message: expect.stringContaining("ライブチャットを確認できません"),
     });
 
     page.navigate("https://www.youtube.com/signin");
     expect(page.call()).toMatchObject({
       ready: false,
       canPost: false,
-      message: expect.stringContaining("Googleログイン"),
+      message: expect.stringContaining("投稿するには「Googleログイン」"),
+    });
+  });
+
+  it("reads new guest chat without requiring a handle or avatar and blocks posting", () => {
+    const page = fixture();
+    page.composer.remove();
+    page.setLogin(false, false);
+    const baseline = page.ready();
+    expect(baseline).toMatchObject({
+      ready: true,
+      signedOut: true,
+      identityKnown: false,
+      canPost: false,
+      message: expect.stringContaining("未ログインで閲覧中。投稿するには"),
+    });
+    const readout = new ChatReadout();
+    expect(readout.observe(baseline as ChatSnapshot, "body").speech).toEqual([]);
+
+    page.items.insertAdjacentHTML("beforeend", row("new-guest-row", "視聴者", "未ログインで新着"));
+    const update = page.call();
+    expect(update.messages?.at(-1)).toMatchObject({ own: false, ownershipKnown: false });
+    expect(readout.observe(update as ChatSnapshot, "body").speech).toMatchObject([
+      { speech: "未ログインで新着" },
+    ]);
+    expect(
+      page.call("prepare", { epoch: baseline.epoch, text: "投稿内容", token: "1" }).status,
+    ).toBe("blocked");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+    [false, undefined],
+    [undefined, false],
+    ["false", "false"],
+  ])("does not infer guest access from watch=%s and chat=%s", (watch, chat) => {
+    const page = fixture();
+    page.composer.remove();
+    page.setLogin(watch, chat);
+    expect(page.ready()).toMatchObject({ ready: true, identityKnown: false, signedOut: false });
+  });
+
+  it("does not report guest access when a signed-in composer is still visible", () => {
+    const page = fixture();
+    page.composer.querySelector("#author-name")?.remove();
+    page.setLogin(false, false);
+    expect(page.ready()).toMatchObject({
+      ready: true,
+      canPost: false,
+      identityKnown: false,
+      signedOut: false,
     });
   });
 

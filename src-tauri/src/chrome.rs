@@ -31,6 +31,7 @@ pub struct ChatSnapshot {
     pub ready: bool,
     pub can_post: bool,
     pub identity_known: bool,
+    pub signed_out: bool,
     pub epoch: String,
     pub title: String,
     pub account: String,
@@ -406,7 +407,7 @@ impl Session {
         self.last_posting_epoch.clear();
         let result: Option<ChatSnapshot> = self.evaluate("snapshot", &Value::Null)?;
         let snapshot = result.unwrap_or_else(|| ChatSnapshot {
-            message: "接続先の配信ページを確認できません。ログインが必要な場合は「Googleログイン」を押し、配信に接続し直してください。".into(),
+            message: "接続先の配信ページを確認できません。配信 URL を確認してください。".into(),
             ..ChatSnapshot::default()
         });
         if snapshot.can_post {

@@ -12,6 +12,7 @@ export type ChatSnapshot = {
   canPost: boolean;
   title: string;
   identityKnown: boolean;
+  signedOut: boolean;
   epoch: string;
   account: string;
   accountPhoto: string;
@@ -30,7 +31,7 @@ export class ChatReadout {
   private readonly pending = new Map<string, { message: ChatMessage; receivedAt: number }>();
   private epoch: string | undefined;
   private initialized = false;
-  private identityKnown = false;
+  private signedOut = false;
   private account = "";
 
   constructor(private readonly seen = new Set<string>()) {}
@@ -49,12 +50,13 @@ export class ChatReadout {
       return { changed: false, speech: [] };
     }
 
-    // Loading a document or learning which user is signed in starts a fresh baseline.
+    const canRead = snapshot.signedOut || snapshot.identityKnown;
+    // Establish a fresh baseline after reconnecting or changing the login state or account.
     const newMessagesCanBeRead =
       this.initialized &&
       this.epoch === snapshot.epoch &&
-      this.identityKnown &&
-      snapshot.identityKnown &&
+      canRead &&
+      this.signedOut === snapshot.signedOut &&
       this.account === snapshot.account &&
       mode !== "off";
     if (!newMessagesCanBeRead) this.pending.clear();
@@ -78,9 +80,10 @@ export class ChatReadout {
     // Avatars can arrive on a later poll. Wait briefly for ownership without changing arrival order.
     const speech: ReadoutCandidate[] = [];
     for (const { message, receivedAt } of this.pending.values()) {
-      if (!message.ownershipKnown && now - receivedAt < OWNERSHIP_GRACE_MS) break;
+      const ownershipKnown = snapshot.signedOut || message.ownershipKnown;
+      if (!ownershipKnown && now - receivedAt < OWNERSHIP_GRACE_MS) break;
       this.pending.delete(message.id);
-      if (message.ownershipKnown && !message.own) {
+      if (ownershipKnown && !message.own) {
         speech.push({
           body: message.text,
           speech: mode === "author-body" ? `${message.author}。${message.text}` : message.text,
@@ -89,9 +92,9 @@ export class ChatReadout {
       }
     }
 
-    this.initialized = true;
+    this.initialized = canRead;
     this.epoch = snapshot.epoch;
-    this.identityKnown = snapshot.identityKnown;
+    this.signedOut = snapshot.signedOut;
     this.account = snapshot.account;
     return { changed, speech };
   }
