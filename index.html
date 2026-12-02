@@ -49,9 +49,15 @@
             <select id="provider">
               <option value="google">Google Cloud STT</option>
               <option value="grok">Grok STT</option>
+              <option value="apple" disabled hidden>Apple（ローカル）</option>
             </select>
             <label for="api-key">API キー</label>
             <input id="api-key" type="password" autocomplete="off" autocapitalize="off" />
+            <div id="apple-settings" hidden>
+              <p id="apple-status" role="status"></p>
+              <p id="apple-privacy" hidden>音声は端末内で処理されます。</p>
+              <button id="apple-download" type="button" hidden>日本語モデルをダウンロード</button>
+            </div>
             <label for="input-level">入力レベル</label>
             <meter id="input-level" min="0" max="1" value="0">0</meter>
           </div>

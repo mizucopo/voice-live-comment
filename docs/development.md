@@ -4,7 +4,7 @@
 
 ## ビルドとテスト
 
-Node.js 24、Rust stable、[Tauri の OS 別開発要件](https://v2.tauri.app/start/prerequisites/)を用意します。YouTube Live への接続を確認する場合は Google Chrome もインストールします。
+Node.js 24、Rust stable、[Tauri の OS 別開発要件](https://v2.tauri.app/start/prerequisites/)を用意します。macOS ビルドには macOS 26 以降の SDK を含む Xcode または Command Line Tools を使用します。YouTube Live への接続を確認する場合は Google Chrome もインストールします。
 
 ```bash
 npm ci
@@ -56,3 +56,10 @@ macOS では、メニューの最大化とフルスクリーンでも横幅が�
 - `src/main.ts` が GUI と Tauri コマンドの境界です。音声の取得と STT は `src/desktop-recognition.ts` から呼び出します。
 - `src-tauri/src/chrome.rs` が専用 Chrome と視聴タブを管理します。`src-tauri/src/youtube_chat.js` は視聴ページとチャットの DOM から配信先、アカウント、投稿結果を確認します。
 - 共通の Tauri ビルド・配布と品質ゲートは `mizucopo/repo-template` の Copier 構成を使います。
+
+### Apple（ローカル）の実機確認
+
+1. macOS 26 以降の対応 Mac で配布用の `Voice Live Comment.app` を起動します。「Apple（ローカル）」を選び、日本語モデルの状態を確認します。未導入ならダウンロードし、準備完了まで認識を開始できないことを確認します。
+2. マイクを選択し、日本語で話して、入力レベルと編集可能な確定結果を確認します。ボタンとショートカットで停止・再開し、停止後の結果がエディターに追加されないことを確認します。
+3. モデル導入後、ネットワークを切断して同じマイクで再度認識します。配信には接続せず、認識結果をエディターで確認します。
+4. 未導入の環境でダウンロードに失敗したとき、再試行が案内されることを確認します。旧 macOS では Apple を選択できない理由が表示され、Google Cloud STT と Grok STT は従来の操作で利用できます。

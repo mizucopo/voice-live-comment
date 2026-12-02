@@ -1,0 +1,151 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { AudioCapture } from "./audio-capture.js";
+import {
+  calculateRms,
+  DEFAULT_PCM_SAMPLE_RATE,
+  RecognitionVolumeGate,
+} from "./recognition-volume-gate.js";
+
+export type AppleModelStatus =
+  | { type: "unsupported"; reason: string }
+  | { type: "downloadRequired" | "downloading" | "ready" | "failed" };
+
+type AppleEvent =
+  | { type: "ready" }
+  | { type: "final"; text: string; from: number; to: number }
+  | { type: "error"; message: string };
+
+type AppleRecognitionOptions = {
+  deviceId: string;
+  threshold: number | undefined;
+  signal: AbortSignal;
+  onLevel: (level: number) => void;
+  onResult: (text: string) => void;
+  onError: (error: Error) => void;
+  onInputEnded: () => void;
+};
+
+const MAX_QUEUED_FRAMES = 24;
+const VOLUME_HISTORY_SECONDS = 60;
+
+export function appleModelStatus(install = false): Promise<AppleModelStatus> {
+  return invoke<AppleModelStatus>("apple_model", { install });
+}
+
+export async function openAppleRecognition({
+  deviceId,
+  threshold,
+  signal,
+  onLevel,
+  onResult,
+  onError,
+  onInputEnded,
+}: AppleRecognitionOptions): Promise<{ stop: () => Promise<void> }> {
+  signal.throwIfAborted();
+  const capture = new AudioCapture({ recordingFormat: "pcm16", deviceId, onInputEnded });
+  const volumeGate = new RecognitionVolumeGate(
+    threshold === undefined ? {} : { recognitionVolumeThreshold: threshold },
+  );
+  let capturedSamples = 0;
+  const audible: { from: number; to: number }[] = [];
+
+  let resolveReady!: () => void;
+  let rejectReady!: (reason: unknown) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const cancelOpening = () => rejectReady(signal.reason);
+  signal.addEventListener("abort", cancelOpening, { once: true });
+  let started = false;
+  const events = new Channel<AppleEvent>((event) => {
+    if (signal.aborted) return;
+    if (event.type === "ready") {
+      started = true;
+      resolveReady();
+    } else if (event.type === "error") {
+      const error = new Error(event.message);
+      if (started) onError(error);
+      else rejectReady(error);
+    } else if (event.type === "final" && started && event.to > event.from) {
+      if (
+        volumeGate.isDisabled ||
+        audible.some(({ from, to }) => from < event.to && to > event.from)
+      ) {
+        onResult(event.text);
+      }
+    }
+  });
+
+  let revision: number | undefined;
+  const opening = invoke<number>("apple_start", { events }).then((id) => {
+    revision = id;
+  });
+  const pending: number[][] = [];
+  let draining = false;
+
+  async function drain(): Promise<void> {
+    if (draining || revision === undefined) return;
+    draining = true;
+    try {
+      while (!signal.aborted && pending.length > 0) {
+        const samples = pending.shift();
+        await invoke("apple_feed", { revision, samples });
+      }
+    } catch (error) {
+      if (!signal.aborted) onError(asError(error));
+    } finally {
+      draining = false;
+    }
+  }
+
+  capture.onPcmData((frame) => {
+    if (signal.aborted || frame.length === 0) return;
+    if (pending.length >= MAX_QUEUED_FRAMES) {
+      onError(new Error("Apple（ローカル）がマイク入力を処理できなくなりました。"));
+      return;
+    }
+
+    const level = calculateRms(frame);
+    onLevel(level);
+    // Result ranges share the contiguous PCM timeline that Swift submits to SpeechAnalyzer.
+    const from = capturedSamples / DEFAULT_PCM_SAMPLE_RATE;
+    capturedSamples += frame.length;
+    const to = capturedSamples / DEFAULT_PCM_SAMPLE_RATE;
+    if (!volumeGate.isDisabled && volumeGate.processRms(level, (to - from) * 1000, to * 1000)) {
+      audible.push({ from, to });
+    }
+    while (audible[0] && audible[0].to < to - VOLUME_HISTORY_SECONDS) audible.shift();
+
+    pending.push(
+      Array.from(frame, (sample) => Math.round(Math.max(-1, Math.min(1, sample)) * 32767)),
+    );
+    void drain();
+  });
+
+  async function stop(): Promise<void> {
+    pending.length = 0;
+    await Promise.all([
+      capture.stop(),
+      revision === undefined ? undefined : invoke("apple_stop", { revision }),
+    ]);
+  }
+
+  try {
+    await Promise.all([opening, ready]);
+    signal.throwIfAborted();
+    await capture.start();
+    signal.throwIfAborted();
+    return { stop };
+  } catch (error) {
+    await opening.catch(() => undefined);
+    await stop().catch(() => undefined);
+    throw asError(error);
+  } finally {
+    signal.removeEventListener("abort", cancelOpening);
+  }
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}

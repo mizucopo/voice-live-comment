@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
 import { ChatReadout, type ChatSnapshot, type SpeechMode } from "./chat-readout.js";
 import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
 import {
@@ -45,6 +46,16 @@ const chatMessages = element<HTMLOListElement>("#chat-messages");
 const microphone = element<HTMLSelectElement>("#microphone");
 const refreshMics = element<HTMLButtonElement>("#refresh-mics");
 const provider = element<HTMLSelectElement>("#provider");
+const appleOption = element<HTMLOptionElement>('#provider option[value="apple"]');
+const appleSettings = element("#apple-settings");
+const appleStatus = element("#apple-status");
+const applePrivacy = element("#apple-privacy");
+const appleDownload = element<HTMLButtonElement>("#apple-download");
+const macDesktop = isTauri() && navigator.userAgent.includes("Macintosh");
+let appleModel: AppleModelStatus | undefined;
+let checkingAppleModel = false;
+let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
+
 const apiKey = element<HTMLInputElement>("#api-key");
 const language = element<HTMLInputElement>("#language");
 const threshold = element<HTMLInputElement>("#threshold");
@@ -104,6 +115,9 @@ for (const [field, defaultValue] of savedSettings) {
   field.addEventListener("change", () => localStorage.setItem(field.id, field.value));
 }
 
+appleOption.hidden = !macDesktop;
+if (!macDesktop && provider.value === "apple") provider.value = "google";
+
 scoreEnabled.checked = localStorage.getItem(scoreEnabled.id) === "true";
 scoreEndpoint.value = localStorage.getItem(scoreEndpoint.id) ?? DEFAULT_SCORE_ENDPOINT;
 scoreModel.value = localStorage.getItem(scoreModel.id) ?? DEFAULT_SCORE_MODEL;
@@ -132,13 +146,11 @@ const recognition = new DesktopRecognition(
       recognitionStatus.dataset.active = String(state === "listening");
       recognitionButton.textContent =
         state === "idle" || state === "stopping" ? "認識を開始" : "認識を停止";
-      recognitionButton.disabled = state === "stopping";
+      updateAppleControls();
       microphone.disabled = state !== "idle";
       apiKey.disabled = state !== "idle";
       provider.disabled = state !== "idle";
-      language.disabled = state !== "idle";
       threshold.disabled = state !== "idle";
-      wordBoost.disabled = state !== "idle";
       refreshMics.disabled = state !== "idle";
       if (state === "listening") void populateMicrophones(false);
       if (state === "idle") {
@@ -161,7 +173,10 @@ const recognition = new DesktopRecognition(
       pendingAutomatic.push(result);
       void drainAutomatic();
     },
-    onError: (error) => showMessage(recognitionError, errorMessage(error)),
+    onError: (error) => {
+      showMessage(recognitionError, errorMessage(error));
+      if (provider.value === "apple") void refreshAppleModel();
+    },
   },
   (url, init) => tauriFetch(url, { ...init, maxRedirections: 0 }),
 );
@@ -571,6 +586,59 @@ async function populateMicrophones(requestAccess: boolean): Promise<void> {
   }
 }
 
+function updateAppleControls(): void {
+  const selected = provider.value === "apple";
+  const unsupported = appleModel?.type === "unsupported";
+  appleOption.disabled = !appleModel || unsupported;
+  appleSettings.hidden = !macDesktop || (!selected && !unsupported);
+  applePrivacy.hidden = !selected || unsupported;
+  for (const field of [apiKey, language, wordBoost]) {
+    field.hidden = selected;
+    for (const label of field.labels ?? []) label.hidden = selected;
+  }
+  const idle = recognition.state === "idle";
+  language.disabled = !idle;
+  wordBoost.disabled = !idle;
+  recognitionButton.disabled =
+    recognition.state === "stopping" || (idle && selected && appleModel?.type !== "ready");
+
+  appleDownload.hidden =
+    !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
+  appleDownload.disabled = checkingAppleModel || !idle;
+  appleDownload.textContent =
+    appleModel?.type === "failed" ? "再試行" : "日本語モデルをダウンロード";
+  if (appleModel?.type === "unsupported") {
+    appleStatus.textContent = appleModel.reason;
+  } else {
+    const labels = {
+      downloadRequired: "日本語モデルのダウンロードが必要です。",
+      downloading: "日本語モデルをダウンロード中…",
+      ready: "日本語 · モデル準備完了",
+      failed: "日本語モデルを準備できませんでした。通信環境を確認して再試行してください。",
+    };
+    appleStatus.textContent = appleModel ? labels[appleModel.type] : "日本語モデルを確認中…";
+  }
+}
+
+async function refreshAppleModel(install = false): Promise<void> {
+  if (!macDesktop || checkingAppleModel) return;
+  if (appleModelTimer !== undefined) clearTimeout(appleModelTimer);
+  checkingAppleModel = true;
+  if (install) appleModel = { type: "downloading" };
+  updateAppleControls();
+  try {
+    appleModel = await appleModelStatus(install);
+  } catch {
+    appleModel = { type: "failed" };
+  } finally {
+    checkingAppleModel = false;
+    updateAppleControls();
+    if (provider.value === "apple" && appleModel?.type === "downloading") {
+      appleModelTimer = setTimeout(() => void refreshAppleModel(), 2000);
+    }
+  }
+}
+
 async function toggleRecognition(): Promise<void> {
   if (recognition.state === "stopping") return;
   if (recognition.state !== "idle") {
@@ -582,8 +650,11 @@ async function toggleRecognition(): Promise<void> {
     }
     return;
   }
-  const key = apiKey.value.trim();
-  if (!key) {
+  const selectedProvider =
+    provider.value === "apple" || provider.value === "grok" ? provider.value : "google";
+  if (selectedProvider === "apple" && appleModel?.type !== "ready") return;
+  const key = selectedProvider === "apple" ? "" : apiKey.value.trim();
+  if (selectedProvider !== "apple" && !key) {
     showMessage(recognitionError, "選択した音声認識サービスの API キーを入力してください。");
     apiKey.focus();
     return;
@@ -591,7 +662,7 @@ async function toggleRecognition(): Promise<void> {
   showMessage(recognitionError);
   try {
     await recognition.start({
-      provider: provider.value === "grok" ? "grok" : "google",
+      provider: selectedProvider,
       apiKey: key,
       language: language.value.trim() || "ja-JP",
       recognitionVolumeThreshold: normalizeRecognitionVolumeThreshold(threshold.valueAsNumber),
@@ -619,7 +690,10 @@ refreshMics.addEventListener("click", () => void populateMicrophones(true));
 provider.addEventListener("change", () => {
   apiKey.value = "";
   showMessage(recognitionError);
+  updateAppleControls();
+  if (provider.value === "apple") void refreshAppleModel();
 });
+appleDownload.addEventListener("click", () => void refreshAppleModel(true));
 recognitionButton.addEventListener("click", () => void toggleRecognition());
 editor.addEventListener("input", updateControls);
 sendButton.addEventListener("click", async () => {
@@ -696,3 +770,5 @@ if (isTauri()) {
 }
 updateControls();
 void populateMicrophones(false);
+updateAppleControls();
+void refreshAppleModel();

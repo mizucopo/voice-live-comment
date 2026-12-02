@@ -1,0 +1,109 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { DesktopRecognition } from "../src/desktop-recognition.js";
+import { MockAudioContext, mockGetUserMedia } from "./setup.js";
+
+type Events = { notify: (event: unknown) => void };
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+  Channel: class {
+    constructor(readonly notify: (event: unknown) => void) {}
+  },
+}));
+
+const settings = {
+  provider: "apple",
+  apiKey: "",
+  language: "ja-JP",
+  deviceId: "selected-mic",
+} as const;
+
+afterEach(() => vi.restoreAllMocks());
+
+it("uses the selected microphone without a key and forwards only audible final results", async () => {
+  const processor = new MockAudioContext().createScriptProcessor(4096, 1, 1);
+  vi.spyOn(MockAudioContext.prototype, "createScriptProcessor").mockReturnValue(processor);
+  const stopTrack = vi.fn();
+  const track = { addEventListener: vi.fn(), stop: stopTrack };
+  mockGetUserMedia.mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] });
+  let channel: Events | undefined;
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "apple_start") {
+      channel = args?.events as Events;
+      channel.notify({ type: "ready" });
+      return 41;
+    }
+    return undefined;
+  });
+  const onResult = vi.fn();
+  const onError = vi.fn();
+  const cloud = vi.fn<typeof fetch>();
+  const recognition = new DesktopRecognition(
+    { onResult, onError, onStateChange: vi.fn(), onLevel: vi.fn() },
+    cloud,
+  );
+
+  await recognition.start(settings);
+  expect(recognition.state).toBe("listening");
+  expect(mockGetUserMedia).toHaveBeenCalledWith({
+    audio: { deviceId: { exact: "selected-mic" }, echoCancellation: true, noiseSuppression: true },
+  });
+  const emitFrame = (amplitude: number) => {
+    processor.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(4096).fill(amplitude) },
+    });
+  };
+  emitFrame(0.001);
+  channel?.notify({ type: "final", text: "小さい声", from: 0, to: 0.08 });
+  emitFrame(0.4);
+  emitFrame(0.4);
+  emitFrame(0.4);
+  channel?.notify({ type: "partial", text: "暫定結果", from: 0.08, to: 0.34 });
+  channel?.notify({ type: "final", text: "確定結果", from: 0.08, to: 0.34 });
+  expect(onResult.mock.calls).toEqual([["確定結果"]]);
+  expect(mocks.invoke).toHaveBeenCalledWith("apple_feed", {
+    revision: 41,
+    samples: expect.any(Array),
+  });
+  expect(cloud).not.toHaveBeenCalled();
+
+  const first = channel;
+  await recognition.stop();
+  expect(stopTrack).toHaveBeenCalledTimes(1);
+  expect(mocks.invoke).toHaveBeenCalledWith("apple_stop", { revision: 41 });
+  await recognition.start(settings);
+  first?.notify({ type: "final", text: "停止後の結果", from: 0.08, to: 0.34 });
+  expect(onResult).toHaveBeenCalledTimes(1);
+  expect(onError).not.toHaveBeenCalled();
+  await recognition.stop();
+});
+
+it("stops a native session even if the IPC response arrives after a stop request", async () => {
+  let reply: ((id: number) => void) | undefined;
+  mocks.invoke.mockImplementation(async (command) => {
+    if (command === "apple_start")
+      return new Promise<number>((resolve) => {
+        reply = resolve;
+      });
+    return undefined;
+  });
+  const onError = vi.fn();
+  const recognition = new DesktopRecognition({
+    onResult: vi.fn(),
+    onError,
+    onStateChange: vi.fn(),
+    onLevel: vi.fn(),
+  });
+  const opening = recognition.start(settings);
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  const closing = recognition.stop();
+  reply?.(7);
+  await Promise.all([opening, closing]);
+  expect(mocks.invoke).toHaveBeenCalledWith("apple_stop", { revision: 7 });
+  expect(mockGetUserMedia).not.toHaveBeenCalled();
+  expect(recognition.state).toBe("idle");
+  expect(onError).not.toHaveBeenCalled();
+});

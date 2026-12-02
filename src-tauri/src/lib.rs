@@ -1,3 +1,4 @@
+mod apple_speech;
 mod chrome;
 mod jev;
 mod speech;
@@ -237,6 +238,7 @@ pub fn run() {
     });
     builder
         .manage(Arc::clone(&state))
+        .manage(apple_speech::Native::default())
         .plugin(tauri_plugin_http::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -258,6 +260,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            apple_speech::apple_model,
+            apple_speech::apple_start,
+            apple_speech::apple_feed,
+            apple_speech::apple_stop,
             connect_chat,
             open_login,
             disconnect_chat,
@@ -271,8 +277,10 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("could not initialize Voice Live Comment")
-        .run(move |_, event| {
+        .run(move |_app, event| {
             if let RunEvent::Exit = event {
+                #[cfg(target_os = "macos")]
+                _app.state::<apple_speech::Native>().shutdown();
                 let _ = state.speech.cancel(u32::MAX);
                 if let Ok(mut posting) = state.posting.lock() {
                     posting.replace_session();

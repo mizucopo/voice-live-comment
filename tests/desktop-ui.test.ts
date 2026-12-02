@@ -5,19 +5,28 @@ import type { RecognitionState } from "../src/desktop-recognition.js";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
+  isTauri: false,
+  startRecognition: vi.fn<() => Promise<void>>(),
   recognize: (_text: string) => undefined as void,
   recognitionState: (_state: RecognitionState) => undefined as void,
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => false }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => mocks.isTauri }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => undefined }));
 vi.mock("../src/desktop-recognition.js", () => ({
   DesktopRecognition: class {
+    state: RecognitionState = "idle";
+    readonly start = mocks.startRecognition;
+
     constructor(callbacks: {
       onResult: (text: string) => void;
       onStateChange: (state: RecognitionState) => void;
     }) {
       mocks.recognize = callbacks.onResult;
-      mocks.recognitionState = callbacks.onStateChange;
+      mocks.recognitionState = (state) => {
+        this.state = state;
+        callbacks.onStateChange(state);
+      };
     }
   },
   listMicrophones: async () => [],
@@ -102,7 +111,75 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.resetAllMocks();
+  mocks.isTauri = false;
+});
+
+describe("Apple（ローカル）のモデル", () => {
+  async function openMac(): Promise<void> {
+    mocks.isTauri = true;
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    await restartDesktop();
+  }
+
+  it("blocks starting until the model is ready and keeps Apple selected after a failed download", async () => {
+    let modelAvailable = false;
+    let attempts = 0;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "apple_model") {
+        if (args?.install) modelAvailable = ++attempts === 2;
+        if (modelAvailable) return { type: "ready" };
+        return { type: args?.install ? "failed" : "downloadRequired" };
+      }
+      return undefined;
+    });
+    const savedCloudLanguage = "en-US";
+    localStorage.setItem("language", savedCloudLanguage);
+    await openMac();
+
+    const provider = find<HTMLSelectElement>("#provider");
+    expect(provider.value).toBe("google");
+    expect(find<HTMLOptionElement>('#provider option[value="apple"]').disabled).toBe(false);
+    provider.value = "apple";
+    provider.dispatchEvent(new Event("change"));
+    const start = find<HTMLButtonElement>("#toggle-recognition");
+    const download = find<HTMLButtonElement>("#apple-download");
+    expect(find("#api-key").hidden).toBe(true);
+    expect(find('label[for="api-key"]').hidden).toBe(true);
+    expect(start.disabled).toBe(true);
+
+    await vi.waitFor(() => expect(download.disabled).toBe(false));
+    download.click();
+    expect(find("#apple-status").textContent).toContain("ダウンロード中");
+    await vi.waitFor(() => expect(find("#apple-status").textContent).toContain("再試行"));
+    expect(provider.value).toBe("apple");
+    expect(start.disabled).toBe(true);
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+
+    download.click();
+    await vi.waitFor(() => expect(start.disabled).toBe(false));
+    start.click();
+    expect(mocks.startRecognition).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "apple", apiKey: "" }),
+    );
+
+    provider.value = "grok";
+    provider.dispatchEvent(new Event("change"));
+    expect(find("#api-key").hidden).toBe(false);
+    expect(find<HTMLInputElement>("#language").value).toBe(savedCloudLanguage);
+    expect(localStorage.getItem("provider")).toBe("grok");
+  });
+
+  it("explains why Apple is disabled and retains the saved cloud provider", async () => {
+    mocks.invoke.mockResolvedValue({ type: "unsupported", reason: "macOS 26 以降が必要です。" });
+    localStorage.setItem("provider", "grok");
+    await openMac();
+    expect(find<HTMLSelectElement>("#provider").value).toBe("grok");
+    expect(find<HTMLOptionElement>('#provider option[value="apple"]').disabled).toBe(true);
+    expect(find("#apple-status").textContent).toContain("macOS 26");
+    expect(find("#api-key").hidden).toBe(false);
+  });
 });
 
 describe("Voice Live Comment の配信接続", () => {
