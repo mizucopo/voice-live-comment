@@ -794,7 +794,7 @@ pub async fn open_settings(
 pub async fn close_settings(window: WebviewWindow) -> Result<(), String> {
     allowed(&window, "settings")?;
     window
-        .close()
+        .destroy()
         .map_err(|_| "設定ウィンドウを閉じられませんでした。".into())
 }
 

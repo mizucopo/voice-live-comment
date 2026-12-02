@@ -6,12 +6,20 @@ import { DEFAULT_SCORE_CRITERIA } from "../src/jev-score.js";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   recognitionState: (_event: { payload: boolean }) => undefined as void,
+  closeRequested: (_event: { preventDefault: () => void }) => undefined as void | Promise<void>,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (_event: string, handler: typeof mocks.recognitionState) => {
     mocks.recognitionState = handler;
   },
+}));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    onCloseRequested: async (handler: typeof mocks.closeRequested) => {
+      mocks.closeRequested = handler;
+    },
+  }),
 }));
 
 const markup = readFileSync("settings.html", "utf8");
@@ -46,6 +54,7 @@ async function startSettings(): Promise<void> {
 beforeEach(() => {
   vi.resetModules();
   localStorage.clear();
+  document.body.inert = false;
   saved = defaultSettings();
   document.body.innerHTML = new DOMParser().parseFromString(markup, "text/html").body.innerHTML;
   const dialog = find<HTMLDialogElement>("reset-score-dialog");
@@ -257,8 +266,56 @@ describe("設定ウィンドウ", () => {
     esc({ isComposing: true });
     expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
     esc();
-    expect(mocks.invoke).toHaveBeenCalledWith("close_settings");
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("close_settings"));
   });
+
+  it.each(["Esc", "native close"])(
+    "%s は詳細設定の自動保存が完了してから閉じる",
+    async (action) => {
+      await startSettings();
+      let finishKeySave = (_reply: Settings) => undefined as void;
+      let finishDictionarySave = (_reply: Settings) => undefined as void;
+      mocks.invoke.mockReturnValueOnce(
+        new Promise<Settings>((resolve) => (finishKeySave = resolve)),
+      );
+      mocks.invoke.mockReturnValueOnce(
+        new Promise<Settings>((resolve) => (finishDictionarySave = resolve)),
+      );
+      click("save-recognition-keys");
+      await vi.waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith(
+          "save_recognition_settings",
+          expect.objectContaining({ saveKeys: true }),
+        ),
+      );
+
+      const dictionary = find<HTMLTextAreaElement>("dictionary");
+      dictionary.value = "古い表記→表記";
+      dictionary.focus();
+      dictionary.addEventListener("blur", () => dictionary.dispatchEvent(new Event("change")), {
+        once: true,
+      });
+      if (action === "Esc") esc();
+      else {
+        const preventDefault = vi.fn();
+        void mocks.closeRequested({ preventDefault });
+        expect(preventDefault).toHaveBeenCalledOnce();
+      }
+
+      expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
+      finishKeySave(saved);
+      await vi.waitFor(() =>
+        expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_settings", {
+          settings: expect.objectContaining({ dictionary: "古い表記→表記" }),
+          saveKeys: false,
+        }),
+      );
+      expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
+      finishDictionarySave(saved);
+      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("close_settings"));
+      expect(mocks.invoke).not.toHaveBeenCalledWith("save_score_settings", expect.anything());
+    },
+  );
 
   it("認識中はサービスのキーと認識開始時に使う設定をロックし、辞書の編集は独立して保存する", async () => {
     await startSettings();

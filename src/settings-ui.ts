@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   acceptApiTest,
   closeSettings,
@@ -88,6 +89,7 @@ let ready = false;
 let recognitionActive = false;
 let recognitionKeysSaving = false;
 let scoreWriting = false;
+let closing = false;
 let writes = Promise.resolve();
 
 function showStatus(target: HTMLElement, text = "", error = false): void {
@@ -270,9 +272,9 @@ async function runTest(service: Service): Promise<void> {
   render();
   try {
     await writes;
-    if (field.revision !== revision) return;
+    if (closing || field.revision !== revision) return;
     const { result, testId } = await testApi(config);
-    if (field.revision !== revision) return;
+    if (closing || field.revision !== revision) return;
     await write(async () => {
       if (field.revision !== revision) return;
       field.accepting = true;
@@ -435,6 +437,23 @@ confirmReset.addEventListener("click", () => {
   });
 });
 
+async function requestClose(): Promise<void> {
+  if (closing) return;
+  closing = true;
+  const focused = document.activeElement;
+  // Moving focus commits the same change event that normally saves an edited detail field.
+  if (focused instanceof HTMLElement) focused.blur();
+  document.body.inert = true;
+  try {
+    await writes;
+    await closeSettings();
+  } catch {
+    document.body.inert = false;
+    closing = false;
+    showStatus(pageStatus, "設定ウィンドウを閉じられませんでした。");
+  }
+}
+
 window.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.repeat) return;
   if (
@@ -448,9 +467,7 @@ window.addEventListener("keydown", (event) => {
     resetDialog.close();
     return;
   }
-  void closeSettings().catch(() =>
-    showStatus(pageStatus, "設定ウィンドウを閉じられませんでした。"),
-  );
+  void requestClose();
 });
 
 window.addEventListener("storage", (event) => {
@@ -461,6 +478,10 @@ async function initialize(): Promise<void> {
   render();
   let observedRecognitionState = false;
   try {
+    await getCurrentWindow().onCloseRequested((event) => {
+      event.preventDefault();
+      return requestClose();
+    });
     await listen<boolean>("recognition-state", ({ payload }) => {
       observedRecognitionState = true;
       recognitionActive = payload;

@@ -665,7 +665,7 @@ function updateRecognitionControls(): void {
       windowsDesktop ? windowsZipReason : "",
       unavailableProviderMessage,
       needsSelection ? "音声認識サービスを選び直してください。" : "",
-      !cloudKey("google") || !cloudKey("grok")
+      needsSelection && (googleOption.disabled || grokOption.disabled)
         ? "クラウド音声認識は設定で疎通テストを実行し、キーを保存してください。"
         : "",
     ]

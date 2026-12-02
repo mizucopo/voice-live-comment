@@ -98,7 +98,7 @@
               </span>
             </span>
           </div>
-          <textarea id="word-boost" rows="2"></textarea>
+          <textarea id="word-boost" rows="2" placeholder="Grok STT · 1 行に 1 語"></textarea>
           <div class="label-with-help">
             <label for="dictionary">カスタム辞書</label>
             <span class="tooltip-host">
@@ -116,7 +116,7 @@
               </span>
             </span>
           </div>
-          <textarea id="dictionary" rows="2"></textarea>
+          <textarea id="dictionary" rows="2" placeholder="誤認識→正しい表記"></textarea>
           <p id="recognition-settings-status" class="settings-feedback" role="status" hidden></p>
         </div>
       </section>
@@ -126,8 +126,8 @@
         <div class="score-controls">
           <div class="tooltip-host" id="score-toggle-help">
             <label class="switch">
-              <span>混雑時のみスコアで絞る</span>
               <input id="score-enabled" type="checkbox" role="switch" disabled />
+              <span>混雑時のみスコアで絞る</span>
             </label>
             <span id="score-toggle-description" class="tooltip" role="tooltip" hidden>
               疎通テストに合格して設定を保存すると有効にできます。
@@ -194,7 +194,7 @@
             <textarea id="score-criteria" rows="5" required></textarea>
             <button id="reset-score-criteria" type="button">採点基準を初期値に戻す</button>
           </div>
-          <button id="save-score" class="settings-save primary" type="submit">保存</button>
+          <button id="save-score" class="settings-save" type="submit">保存</button>
           <p id="score-settings-status" class="settings-feedback" role="status" hidden></p>
         </form>
       </section>
