@@ -7,7 +7,7 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 1. [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) で、OS に合うデスクトップ配布 ZIP を選んで展開します。
    - Windows は Intel・AMD 搭載機なら `windows-x64.zip`、Arm 搭載機なら `windows-arm64.zip` を選びます。展開した `voice-live-comment.exe` を開きます。Microsoft Edge WebView2 Runtime が必要です。
    - Apple シリコンの Mac は `macos-arm64.zip` を選びます。展開した `Voice Live Comment.app` を「アプリケーション」へ移動して開きます。
-   - Linux x86_64 は `voice-live-comment-<version>-linux-x86_64.zip` を選びます。必要なパッケージと起動手順は [Linux での起動](#linux-での起動) を参照してください。
+   - Linux x86_64 は対応後の安定版から `voice-live-comment-<version>-linux-x86_64.zip` を選べます。必要なパッケージと起動手順は [Linux での起動](#linux-での起動) を参照してください。
 2. Google Chrome をインストールします。アプリはライブチャットの閲覧・投稿に専用 Chrome を使います。
 3. コメントを投稿できる YouTube アカウント、マイク、Google Cloud STT または Grok STT の API キーを用意します。各サービスの利用料金が発生する場合があります。
 
@@ -17,7 +17,7 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 
 ### Linux での起動
 
-配布 ZIP は Ubuntu 22.04 x86_64 でビルドしています。デスクトップセッションで WebKitGTK 4.1 と GTK 3 を用意し、ZIP を展開したディレクトリで起動します。Ubuntu 22.04 では次の手順を使えます。
+配布 ZIP は Ubuntu 22.04 x86_64 でビルドしています。デスクトップセッションで最新の WebKitGTK 4.1 と GTK 3 を用意し、ZIP を展開したディレクトリで起動します。Ubuntu 22.04 では次の手順を使えます。
 
 ```bash
 sudo apt update
