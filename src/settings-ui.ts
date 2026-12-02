@@ -8,6 +8,9 @@ import {
   saveScoreSettings,
   setScoreEnabled,
   testApi,
+  unbanUser,
+  type BannedUser,
+  type BanSettings,
   type RecognitionSettings,
   type ScoreConfig,
   type Settings,
@@ -23,6 +26,7 @@ type ScoreEdit = "connection" | "model" | "criteria";
 type SettingsDialogHooks = {
   onOpen: () => Promise<void> | void;
   onClose: (settings: Settings | undefined) => void;
+  onBansChanged?: (settings: BanSettings) => void;
 };
 
 const services = ["google", "grok", "score"] as const;
@@ -66,6 +70,7 @@ function languageError(value: string): string | undefined {
 export function initializeSettingsDialog({
   onOpen,
   onClose,
+  onBansChanged,
 }: SettingsDialogHooks): () => Promise<void> {
   const dialog = element<HTMLDialogElement>("settings-dialog");
   const closeButton = element<HTMLButtonElement>("close-settings");
@@ -96,6 +101,9 @@ export function initializeSettingsDialog({
   const resetDialog = element<HTMLDialogElement>("reset-score-dialog");
   const confirmReset = element<HTMLButtonElement>("confirm-score-reset");
   const cancelReset = element<HTMLButtonElement>("cancel-score-reset");
+  const bannedUsers = element<HTMLUListElement>("banned-users");
+  const bannedUsersEmpty = element("banned-users-empty");
+  const bannedUsersStatus = element("banned-users-status");
 
   let settings = defaultSettings();
   let opening = Promise.resolve();
@@ -116,6 +124,38 @@ export function initializeSettingsDialog({
     const next = writes.then(operation);
     writes = next.catch(() => undefined);
     return next;
+  }
+
+  function renderBannedUsers(users: BannedUser[]): void {
+    bannedUsersEmpty.hidden = users.length > 0;
+    bannedUsers.replaceChildren(
+      ...users.map(({ name, channelId }) => {
+        const row = document.createElement("li");
+        const label = document.createElement("span");
+        label.textContent = `${name} - ${channelId}`;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "解除";
+        remove.ariaLabel = `${name}（${channelId}）のBANを解除`;
+        remove.addEventListener("click", () => {
+          remove.disabled = true;
+          showStatus(bannedUsersStatus);
+          void write(async () => {
+            try {
+              settings = await unbanUser(channelId);
+              onBansChanged?.(settings);
+              renderBannedUsers(settings.bannedUsers);
+            } catch {
+              saveProblems++;
+              showStatus(bannedUsersStatus, "BANを解除できませんでした。", true);
+              remove.disabled = false;
+            }
+          });
+        });
+        row.append(label, remove);
+        return row;
+      }),
+    );
   }
 
   function scoreConfig(): ScoreConfig {
@@ -581,6 +621,8 @@ export function initializeSettingsDialog({
     try {
       await onOpen();
       settings = await loadSettings();
+      onBansChanged?.(settings);
+      renderBannedUsers(settings.bannedUsers);
       for (const name of Object.keys(detailFields) as RecognitionDetail[]) {
         detailFields[name].value = settings.recognition[name];
       }
@@ -606,6 +648,9 @@ export function initializeSettingsDialog({
     showStatus(recognitionStatus);
     showStatus(recognitionKeysStatus);
     showStatus(scoreStatus);
+    showStatus(bannedUsersStatus);
+    bannedUsers.replaceChildren();
+    bannedUsersEmpty.hidden = true;
     for (const field of invalidFields.keys()) field.removeAttribute("aria-invalid");
     invalidFields.clear();
     for (const service of services) {

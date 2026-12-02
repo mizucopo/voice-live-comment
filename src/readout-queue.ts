@@ -25,8 +25,9 @@ export class ReadoutQueue {
 
   constructor(
     private readonly speak: (text: string) => Promise<void>,
-    private readonly score: (body: string) => Promise<number | undefined>,
+    private readonly score: (body: string, authorChannelId?: string) => Promise<number | undefined>,
     private readonly report: (congested: boolean, error: unknown) => void,
+    private readonly excluded: (candidate: ReadoutCandidate) => boolean = () => false,
   ) {}
 
   get speaking(): boolean {
@@ -49,10 +50,12 @@ export class ReadoutQueue {
   }
 
   enqueue(candidates: ReadoutCandidate[]): void {
-    const entries = candidates.map((candidate) => ({
-      ...candidate,
-      duration: Math.max(900, 400 + candidate.speech.length * 145),
-    }));
+    const entries = candidates
+      .filter((candidate) => !this.excluded(candidate))
+      .map((candidate) => ({
+        ...candidate,
+        duration: Math.max(900, 400 + candidate.speech.length * 145),
+      }));
     if (this.congested) this.admit(entries, Date.now());
     else this.entries.push(...entries);
     this.advance();
@@ -94,6 +97,7 @@ export class ReadoutQueue {
   }
 
   private advance(): void {
+    this.entries = this.entries.filter((entry) => !this.excluded(entry));
     const now = Date.now();
     if (this.congested) this.expire(now);
     else if (this.filtering) {
@@ -157,7 +161,7 @@ export class ReadoutQueue {
     while (this.requests < MAX_REQUESTS) {
       const entry = batch.waiting.shift();
       if (!entry) break;
-      if (!this.entries.includes(entry)) continue;
+      if (this.excluded(entry) || !this.entries.includes(entry)) continue;
       this.recent.set(bodyKey(entry.body), Date.now());
       batch.running++;
       this.requests++;
@@ -174,7 +178,9 @@ export class ReadoutQueue {
     let score: number | undefined;
     let error: unknown;
     try {
-      score = await this.score(entry.body);
+      score = await (entry.authorChannelId
+        ? this.score(entry.body, entry.authorChannelId)
+        : this.score(entry.body));
     } catch (reason) {
       error = reason;
     }
@@ -183,7 +189,7 @@ export class ReadoutQueue {
     if (this.batch === batch) {
       this.expire(Date.now());
       const index = this.entries.indexOf(entry);
-      if (index >= 0) {
+      if (index >= 0 && !this.excluded(entry)) {
         if (score === undefined) this.entries.splice(index, 1);
         else entry.score = score;
         if (error !== undefined && !batch.failed) {

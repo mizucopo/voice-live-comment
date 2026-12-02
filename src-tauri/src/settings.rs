@@ -5,10 +5,12 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
@@ -29,6 +31,15 @@ const STALE_TEST: &str = "入力内容が変わりました。もう一度疎通
 struct Preferences {
     recognition: Recognition,
     score: Score,
+    banned_users: Vec<BannedUser>,
+    unbanned_at: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannedUser {
+    channel_id: String,
+    name: String,
 }
 
 // Credentials are serialized only for the OS store and IPC, never for Preferences.
@@ -122,6 +133,7 @@ impl From<Legacy> for Preferences {
                 criteria: legacy.score_criteria.unwrap_or(defaults.score.criteria),
                 ..defaults.score
             },
+            ..defaults
         }
     }
 }
@@ -150,6 +162,8 @@ pub struct ScoreInput {
 pub struct Snapshot {
     recognition: RecognitionView,
     score: ScoreView,
+    banned_users: Vec<BannedUser>,
+    unbanned_at: BTreeMap<String, u64>,
     credential_error: bool,
     recognition_active: bool,
 }
@@ -207,6 +221,19 @@ impl Score {
 
 pub fn fingerprint(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn validate_channel_id(channel_id: &str) -> Result<(), String> {
+    if channel_id.strip_prefix("UC").is_some_and(|suffix| {
+        suffix.len() == 22
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    }) {
+        Ok(())
+    } else {
+        Err("有効な YouTube チャンネル ID を確認できませんでした。".into())
+    }
 }
 
 fn read_preferences(path: &Path) -> Result<Option<Preferences>, String> {
@@ -421,6 +448,8 @@ impl SettingsData {
                 enabled: score.enabled && verification.is_some(),
                 verification,
             },
+            banned_users: preferences.banned_users.clone(),
+            unbanned_at: preferences.unbanned_at.clone(),
             credential_error: self.credentials.is_none(),
             recognition_active: self.recognition_active,
         })
@@ -678,6 +707,48 @@ impl SettingsData {
         preferences.score.enabled = enabled;
         self.commit(path, vault, preferences, credentials)
     }
+
+    fn ban_user(
+        &mut self,
+        path: &Path,
+        vault: &impl Vault,
+        user: BannedUser,
+    ) -> Result<Snapshot, String> {
+        validate_channel_id(&user.channel_id)?;
+        let mut preferences = self.preferences()?.clone();
+        if !preferences
+            .banned_users
+            .iter()
+            .any(|existing| existing.channel_id == user.channel_id)
+        {
+            preferences.banned_users.push(user);
+        }
+        self.commit(path, vault, preferences, self.credential_values())
+    }
+
+    fn unban_user(
+        &mut self,
+        path: &Path,
+        vault: &impl Vault,
+        channel_id: &str,
+    ) -> Result<Snapshot, String> {
+        validate_channel_id(channel_id)?;
+        let mut preferences = self.preferences()?.clone();
+        let banned_count = preferences.banned_users.len();
+        preferences
+            .banned_users
+            .retain(|user| user.channel_id != channel_id);
+        if preferences.banned_users.len() < banned_count {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| STORE_ERROR)?
+                .as_millis()
+                .try_into()
+                .map_err(|_| STORE_ERROR)?;
+            preferences.unbanned_at.insert(channel_id.into(), now);
+        }
+        self.commit(path, vault, preferences, self.credential_values())
+    }
 }
 
 fn require_main(window: &WebviewWindow) -> Result<(), String> {
@@ -802,6 +873,30 @@ pub async fn set_score_enabled(
 }
 
 #[tauri::command]
+pub async fn ban_user(
+    window: WebviewWindow,
+    state: State<'_, Arc<Settings>>,
+    user: BannedUser,
+) -> Result<Snapshot, String> {
+    update(window, state, move |data, path, vault| {
+        data.ban_user(path, vault, user)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn unban_user(
+    window: WebviewWindow,
+    state: State<'_, Arc<Settings>>,
+    channel_id: String,
+) -> Result<Snapshot, String> {
+    update(window, state, move |data, path, vault| {
+        data.unban_user(path, vault, &channel_id)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn set_recognition_active(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
@@ -877,28 +972,39 @@ pub struct ScoringConfig {
 }
 
 impl Settings {
-    pub fn scoring_config(&self) -> Result<ScoringConfig, jev::ScoreError> {
+    pub fn scoring_config(
+        &self,
+        author_channel_id: Option<&str>,
+    ) -> Result<Option<ScoringConfig>, jev::ScoreError> {
         let data = lock(&self.data).map_err(|_| jev::ScoreError::Settings)?;
-        let score = &data
-            .preferences()
-            .map_err(|_| jev::ScoreError::Settings)?
-            .score;
+        let preferences = data.preferences().map_err(|_| jev::ScoreError::Settings)?;
+        if author_channel_id.is_some_and(|channel_id| {
+            preferences
+                .banned_users
+                .iter()
+                .any(|user| user.channel_id == channel_id)
+        }) {
+            return Ok(None);
+        }
+        let score = &preferences.score;
         let credentials = data.credential_values();
         if !score.enabled || score.verification(&credentials).is_none() {
             return Err(jev::ScoreError::Settings);
         }
-        Ok(ScoringConfig {
+        Ok(Some(ScoringConfig {
             endpoint: score.endpoint.clone(),
             model: score.model.clone(),
             criteria: jev::parse_criteria(&score.criteria),
             api_key: score.key(&credentials).into(),
-        })
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DEMO_CHANNEL_ID: &str = "UC0123456789abcdefghij_-";
 
     #[derive(Default)]
     struct MemoryVault {
@@ -984,6 +1090,156 @@ mod tests {
             auth,
             api_key: api_key.into(),
         }
+    }
+
+    #[test]
+    fn bans_persist_with_the_original_name_and_can_be_removed_without_credentials() {
+        let mut fixture = Fixture::new();
+        fixture.vault.unavailable = true;
+        fs::write(&fixture.path, r#"{"recognition":{"language":"en-US"}}"#).unwrap();
+        let before = fixture.restart();
+        assert!(before.credential_error);
+        assert!(before.banned_users.is_empty());
+        assert!(before.unbanned_at.is_empty());
+
+        let user = BannedUser {
+            channel_id: DEMO_CHANNEL_ID.into(),
+            name: "デモ太郎".into(),
+        };
+        let banned = fixture
+            .data
+            .update_from_storage(&fixture.path, &fixture.vault, None, |data, path, vault| {
+                data.ban_user(path, vault, user.clone())
+            })
+            .unwrap();
+        assert_eq!(banned.banned_users.as_slice(), std::slice::from_ref(&user));
+        assert_eq!(banned.recognition.values.language, "en-US");
+
+        let mut other = SettingsData::default();
+        let duplicate = other
+            .update_from_storage(&fixture.path, &fixture.vault, None, |data, path, vault| {
+                data.ban_user(
+                    path,
+                    vault,
+                    BannedUser {
+                        channel_id: DEMO_CHANNEL_ID.into(),
+                        name: "名前変更後".into(),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            duplicate.banned_users.as_slice(),
+            std::slice::from_ref(&user)
+        );
+        assert_eq!(fixture.restart().banned_users, [user]);
+
+        let unbanned = fixture
+            .data
+            .update_from_storage(&fixture.path, &fixture.vault, None, |data, path, vault| {
+                data.unban_user(path, vault, DEMO_CHANNEL_ID)
+            })
+            .unwrap();
+        assert!(unbanned.banned_users.is_empty());
+        assert!(unbanned.unbanned_at[DEMO_CHANNEL_ID] > 0);
+        let restarted = fixture.restart();
+        assert!(restarted.banned_users.is_empty());
+        assert_eq!(restarted.unbanned_at, unbanned.unbanned_at);
+    }
+
+    #[test]
+    fn updates_the_cutoff_only_when_a_current_ban_is_removed() {
+        let mut fixture = Fixture::new();
+        let previous_cutoff = 1234;
+        fs::write(
+            &fixture.path,
+            serde_json::to_vec(&serde_json::json!({
+                "unbannedAt": BTreeMap::from([(DEMO_CHANNEL_ID, previous_cutoff)]),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fixture.restart();
+
+        let repeated = fixture
+            .data
+            .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+            .unwrap();
+        assert_eq!(repeated.unbanned_at[DEMO_CHANNEL_ID], previous_cutoff);
+        let rebanned = fixture
+            .data
+            .ban_user(
+                &fixture.path,
+                &fixture.vault,
+                BannedUser {
+                    channel_id: DEMO_CHANNEL_ID.into(),
+                    name: "デモ太郎".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(rebanned.unbanned_at[DEMO_CHANNEL_ID], previous_cutoff);
+
+        let unbanned = fixture
+            .data
+            .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+            .unwrap();
+        assert!(unbanned.banned_users.is_empty());
+        assert!(unbanned.unbanned_at[DEMO_CHANNEL_ID] > previous_cutoff);
+        assert_eq!(fixture.restart().unbanned_at, unbanned.unbanned_at);
+    }
+
+    #[test]
+    fn rejects_a_handle_as_a_ban_key() {
+        let mut fixture = Fixture::new();
+        assert!(
+            fixture
+                .data
+                .ban_user(
+                    &fixture.path,
+                    &fixture.vault,
+                    BannedUser {
+                        channel_id: "@demo".into(),
+                        name: "デモ太郎".into(),
+                    }
+                )
+                .is_err()
+        );
+        assert!(fixture.data.snapshot().unwrap().banned_users.is_empty());
+    }
+
+    #[test]
+    fn scoring_uses_the_current_ban_before_loading_api_settings() {
+        let mut fixture = Fixture::new();
+        fixture
+            .data
+            .ban_user(
+                &fixture.path,
+                &fixture.vault,
+                BannedUser {
+                    channel_id: DEMO_CHANNEL_ID.into(),
+                    name: "デモ太郎".into(),
+                },
+            )
+            .unwrap();
+        let settings = Settings {
+            data: Mutex::new(fixture.data),
+        };
+        assert!(matches!(
+            settings.scoring_config(Some(DEMO_CHANNEL_ID)),
+            Ok(None)
+        ));
+        assert!(matches!(
+            settings.scoring_config(None),
+            Err(jev::ScoreError::Settings)
+        ));
+        lock(&settings.data)
+            .unwrap()
+            .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+            .unwrap();
+        assert!(matches!(
+            settings.scoring_config(Some(DEMO_CHANNEL_ID)),
+            Err(jev::ScoreError::Settings)
+        ));
     }
 
     #[test]

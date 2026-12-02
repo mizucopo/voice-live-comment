@@ -293,6 +293,8 @@ pub fn run() {
             settings::save_score_settings,
             settings::reset_score_criteria,
             settings::set_score_enabled,
+            settings::ban_user,
+            settings::unban_user,
             settings::set_recognition_active,
             settings::test_api,
             settings::accept_api_test,

@@ -193,4 +193,37 @@ describe("混雑時の読み上げキュー", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(speak).toHaveBeenCalledExactlyOnceWith("発話中");
   });
+
+  it("採点中・送信待ち・新着のBAN対象を取り除き、解除しても遅延結果を読まない", async () => {
+    const channel = "UC_DEMO00000000000000001";
+    const inFlight = deferred<number>();
+    const other = deferred<number>();
+    const speak = vi.fn(async (_text: string) => {});
+    const score = vi.fn((body: string, _channel?: string) =>
+      body === "送信済み" ? inFlight.promise : other.promise,
+    );
+    let banned = false;
+    const queue = new ReadoutQueue(
+      speak,
+      score,
+      vi.fn(),
+      (entry) => banned && entry.authorChannelId === channel,
+    );
+    const target = (body: string, speech = body) => ({
+      ...candidate(body, speech),
+      authorChannelId: channel,
+    });
+    queue.reset(true);
+    queue.enqueue([target("送信待ち", longSpeech), candidate("対象外"), target("送信済み")]);
+    expect(score.mock.calls).toEqual([["送信済み", channel], ["対象外"]]);
+
+    banned = true;
+    queue.enqueue([target("BAN中の新着")]);
+    banned = false;
+    other.resolve(1);
+    inFlight.resolve(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(score).toHaveBeenCalledTimes(2);
+    expect(speak).toHaveBeenCalledExactlyOnceWith("対象外");
+  });
 });

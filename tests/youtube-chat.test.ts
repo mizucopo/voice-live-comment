@@ -158,6 +158,54 @@ describe("the Chrome live chat bridge", () => {
     expect(page.call().messages?.map((message) => message.id)).toEqual(["first", "own", "later"]);
   });
 
+  it("reads an immutable author channel ID only from the current renderer data", () => {
+    const page = fixture();
+    const channelId = "UCabcdefghijklmnopqrstuv";
+    const alternateId = "UCABCDEFGHIJKLMNOPQRSTUV";
+    const first = page.items.querySelector("#first")!;
+    const own = page.items.querySelector("#own")!;
+    Object.assign(first, {
+      polymerController: { data: { id: "first", authorExternalChannelId: channelId } },
+    });
+    Object.assign(own, { data: { id: "old-own", authorExternalChannelId: alternateId } });
+    page.items.insertAdjacentHTML(
+      "beforeend",
+      row("spoof", alternateId, `<a href="/channel/${alternateId}">リンク</a>`),
+    );
+    const spoof = page.items.querySelector("#spoof")!;
+    Object.assign(spoof, { data: { id: "spoof", authorExternalChannelId: "@speaker" } });
+
+    expect(page.ready().messages).toMatchObject([
+      { id: "first", authorChannelId: channelId },
+      { id: "own", authorChannelId: undefined },
+      { id: "spoof", authorChannelId: undefined },
+    ]);
+  });
+
+  it("uses current renderer data for the absolute posting time", () => {
+    const page = fixture();
+    const first = page.items.querySelector("#first")!;
+    const own = page.items.querySelector("#own")!;
+    Object.assign(first, { data: { id: "first", timestampUsec: "1796256252123456" } });
+    Object.assign(own, { data: { id: "old-own", timestampUsec: "1796256252123456" } });
+
+    expect(page.ready().messages).toMatchObject([
+      { id: "first", postedAt: 1_796_256_252_123, firstSeenAt: 800 },
+      { id: "own", postedAt: undefined, timestamp: "12:12 PM" },
+    ]);
+
+    for (const timestampUsec of [
+      "1796256252123456.7",
+      "9007199254740993",
+      "-1",
+      "",
+      1796256252123456,
+    ]) {
+      Object.assign(own, { data: { id: "own", timestampUsec } });
+      expect(page.call().messages?.at(1)).toMatchObject({ postedAt: undefined });
+    }
+  });
+
   it("retains when a chat row first appeared even if its content became readable later", async () => {
     const page = fixture();
     const initial = page.ready() as ChatSnapshot;

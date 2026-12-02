@@ -80,6 +80,15 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
       return args?.enabled ? enableRequest : undefined;
     case "score_chat_comment":
       return scoreReply;
+    case "ban_user":
+      settings.bannedUsers.push(args?.user as Settings["bannedUsers"][number]);
+      return structuredClone(settings);
+    case "unban_user":
+      settings.bannedUsers = settings.bannedUsers.filter(
+        (user) => user.channelId !== args?.channelId,
+      );
+      settings.unbannedAt[String(args?.channelId)] = Date.now();
+      return structuredClone(settings);
     case "submit_comment":
       return confirmSend
         ? { status: "sent", message: "送信しました。" }
@@ -112,13 +121,15 @@ async function openDesktop(): Promise<void> {
   vi.resetModules();
   const html = readFileSync("index.html", "utf8");
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
-  const dialog = find<HTMLDialogElement>("#settings-dialog");
-  dialog.showModal = () => {
-    dialog.open = true;
-  };
-  dialog.close = () => {
-    dialog.open = false;
-  };
+  for (const selector of ["#settings-dialog", "#ban-user-dialog"]) {
+    const dialog = find<HTMLDialogElement>(selector);
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+  }
   await import("../src/main.js");
   await vi.advanceTimersByTimeAsync(0);
 }
@@ -659,6 +670,149 @@ describe("デスクトップの混雑時採点", () => {
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", expect.anything());
     expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: first.text });
+  });
+});
+
+describe("アプリ内BAN", () => {
+  const channel = "UC_DEMO00000000000000001";
+  const otherChannel = "UC_DEMO00000000000000002";
+  const message = (
+    id: string,
+    author = "はる",
+    authorChannelId: string | undefined = channel,
+  ): ChatMessage => ({
+    id,
+    author,
+    authorChannelId,
+    text: `コメント ${id}`,
+    own: false,
+    ownershipKnown: true,
+    firstSeenAt: Date.now(),
+    postedAt: Date.now(),
+  });
+
+  function openBan(): void {
+    find<HTMLElement>('[data-message-id="original"] summary').click();
+    find<HTMLButtonElement>('[data-message-id="original"] button').click();
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
+  }
+
+  it("Escapeとキャンセルで変更せず、IDがない投稿者のBANを無効にする", async () => {
+    const unknown = message("unknown");
+    delete unknown.authorChannelId;
+    snapshot = { ...initialSnapshot, messages: [message("original"), unknown] };
+    await connect();
+    expect(find<HTMLButtonElement>('[data-message-id="unknown"] button').disabled).toBe(true);
+    openBan();
+    find("#ban-user-dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    find<HTMLButtonElement>('[data-message-id="original"] button').click();
+    find<HTMLButtonElement>("#cancel-ban").click();
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    expect(find("#chat-messages").children).toHaveLength(2);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "ban_user")).toBe(false);
+  });
+
+  it("チャンネルIDで一致するコメントを除外し、再起動と配信切替を経て確認なしで解除する", async () => {
+    await openOnDesktop("X11; Linux x86_64");
+    const original = message("original");
+    const sameName = message("same-name", "はる", otherChannel);
+    snapshot = { ...initialSnapshot, messages: [original, sameName] };
+    await connect();
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    expect(find("#chat-messages").textContent).not.toContain(original.text);
+    expect(find("#chat-messages").textContent).toContain(sameName.text);
+
+    const renamed = message("renamed", "新しい名前");
+    snapshot.messages = [original, sameName, renamed];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).not.toContain(renamed.text);
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "speak_comment")).toBe(false);
+    await restartDesktop();
+    await connect("https://www.youtube.com/watch?v=bbbbbbbbbbb");
+    expect(find("#chat-messages").children).toHaveLength(1);
+    await openOptions();
+    expect(find("#banned-users").textContent).toContain(`はる - ${channel}`);
+    expect(find("#banned-users-empty").hidden).toBe(true);
+    find<HTMLButtonElement>("#banned-users button").click();
+    await vi.waitFor(() => expect(find("#banned-users-empty").hidden).toBe(false));
+    expect(mocks.invoke).toHaveBeenCalledWith("unban_user", { channelId: channel });
+    await closeOptions();
+    await vi.advanceTimersByTimeAsync(1);
+    const fresh = message("fresh", "新しい名前");
+    snapshot.messages = [original, sameName, renamed, fresh];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").children).toHaveLength(2);
+    expect(find("#chat-messages").textContent).toContain(fresh.text);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: fresh.text });
+
+    await restartDesktop();
+    snapshot.messages = snapshot.messages.map((row) => ({ ...row, firstSeenAt: Date.now() }));
+    await connect("https://www.youtube.com/watch?v=bbbbbbbbbbb");
+    expect(find("#chat-messages").children).toHaveLength(2);
+    expect(find("#chat-messages").textContent).toContain(fresh.text);
+    expect(find("#chat-messages").textContent).not.toContain(renamed.text);
+  });
+
+  it("確定した瞬間から、保存待ちの間もBAN対象を表示・読み上げ・採点しない", async () => {
+    let finishWrite = () => {};
+    const write = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "ban_user") await write;
+      return desktopCommand(command, args);
+    });
+    settings.score.verification = "connected";
+    settings.score.enabled = true;
+    await openOnDesktop("X11; Linux x86_64");
+    const original = message("original");
+    snapshot = { ...initialSnapshot, messages: [original] };
+    await connect();
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    expect(find("#chat-messages").textContent).not.toContain(original.text);
+
+    const fresh = { ...message("fresh"), text: "採点に送ってはいけない本文".repeat(7) };
+    const other = {
+      ...message("other", "他の投稿者", otherChannel),
+      text: "対象外の本文".repeat(12),
+    };
+    snapshot.messages = [original, fresh, other];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).not.toContain(fresh.text);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", {
+      body: fresh.text,
+      authorChannelId: channel,
+    });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: fresh.text,
+    });
+    expect(find("#chat-messages").textContent).toContain(other.text);
+    finishWrite();
+    await vi.waitFor(() => expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false));
+    expect(find("#chat-messages").children).toHaveLength(1);
+  });
+
+  it("保存に失敗した場合はコメントを表示し直して、変更前の状態でキャンセルできる", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "ban_user") throw new Error("保存に失敗");
+      return desktopCommand(command, args);
+    });
+    const original = message("original");
+    snapshot = { ...initialSnapshot, messages: [original] };
+    await connect();
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.waitFor(() => expect(find("#ban-user-error").hidden).toBe(false));
+    expect(find("#chat-messages").textContent).toContain(original.text);
+    find<HTMLButtonElement>("#cancel-ban").click();
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    expect(settings.bannedUsers).toEqual([]);
   });
 });
 

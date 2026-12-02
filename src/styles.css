@@ -248,7 +248,7 @@ button.icon-button {
 
 .chat-row {
   display: grid;
-  grid-template-columns: 2.5rem minmax(0, 1fr);
+  grid-template-columns: 2.5rem minmax(0, 1fr) auto;
   gap: 0.75rem;
   border-radius: 10px;
   padding: 0.6rem;
@@ -288,6 +288,41 @@ button.icon-button {
   margin-left: 0.55rem;
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.chat-actions {
+  display: grid;
+  justify-items: end;
+  align-content: start;
+}
+
+.chat-actions summary {
+  display: grid;
+  place-items: center;
+  min-width: 2rem;
+  min-height: 2rem;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.chat-actions summary::-webkit-details-marker {
+  display: none;
+}
+
+.chat-actions summary:hover,
+.chat-actions[open] summary {
+  background: var(--surface);
+}
+
+.chat-actions button {
+  display: block;
+  margin-block-start: 0.25rem;
+  color: var(--error);
+}
+
+.chat-actions:not([open]) button {
+  display: none;
 }
 
 .voice {
@@ -521,6 +556,38 @@ footer {
   font-size: 1.08rem;
 }
 
+#banned-users-empty {
+  margin-block-start: 0.35rem;
+  color: var(--muted);
+}
+
+#banned-users {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#banned-users:empty {
+  margin: 0;
+}
+
+#banned-users li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+#banned-users button {
+  flex-shrink: 0;
+}
+
 .settings-workspace :is(input:not([type="checkbox"]), select, textarea) {
   background: #fff;
 }
@@ -636,6 +703,25 @@ dialog::backdrop {
   justify-content: flex-end;
   gap: 0.55rem;
   margin-block-start: 1rem;
+}
+
+#ban-user-dialog {
+  width: min(29rem, calc(100vw - 2rem));
+  overflow-wrap: anywhere;
+}
+
+#ban-user-question {
+  margin-block-end: 0.45rem;
+}
+
+button.danger-button:not(:disabled) {
+  color: #fff;
+  border-color: #ad2437;
+  background: #ad2437;
+}
+
+button.danger-button:not(:disabled):hover {
+  background: #8c1b2c;
 }
 
 fieldset {

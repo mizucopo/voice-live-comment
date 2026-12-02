@@ -140,6 +140,14 @@
     };
   }
 
+  function readPostedAt(timestampUsec) {
+    if (typeof timestampUsec !== "string" || !/^\d+$/u.test(timestampUsec)) return undefined;
+    const microseconds = Number(timestampUsec);
+    return Number.isSafeInteger(microseconds) && microseconds > 0
+      ? Math.floor(microseconds / 1000)
+      : undefined;
+  }
+
   function readMessage(row, account) {
     const id = row.id;
     const authorElement = row.querySelector("yt-live-chat-author-chip #author-name");
@@ -154,6 +162,10 @@
     const text = label(content);
     if (!text) return null;
 
+    // The renderer can be reused. Only take metadata from data for this message.
+    const rendererData = row.polymerController?.data ?? row.data;
+    const data = rendererData?.id === id ? rendererData : undefined;
+    const channelId = data?.authorExternalChannelId;
     const handle = readHandle(authorElement);
     const photo = avatarKey(row.querySelector("#author-photo img"));
     const knownHandles = Boolean(account.handle && handle);
@@ -165,8 +177,13 @@
     return {
       id,
       author,
+      authorChannelId:
+        typeof channelId === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(channelId)
+          ? channelId
+          : undefined,
       text,
       timestamp: label(row.querySelector("#timestamp")),
+      postedAt: readPostedAt(data?.timestampUsec),
       own,
       ownershipKnown,
     };
