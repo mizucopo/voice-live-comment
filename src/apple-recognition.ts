@@ -139,7 +139,7 @@ export async function openAppleRecognition({
   try {
     await Promise.all([opening, ready]);
     signal.throwIfAborted();
-    await capture.start();
+    await capture.start(signal);
     signal.throwIfAborted();
     return { stop };
   } catch (error) {

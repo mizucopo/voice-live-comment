@@ -8,12 +8,9 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 const DEFAULT_CRITERIA: &str = concat!(
     "荒らし・宣伝・連投、配信に無関係な発言、攻撃的な内容や個人情報を含む投稿。\n",
@@ -166,8 +163,6 @@ struct RecognitionView {
     grok_key: String,
     google_verification: Option<Verification>,
     grok_verification: Option<Verification>,
-    google_testing: bool,
-    grok_testing: bool,
 }
 
 #[derive(Serialize)]
@@ -290,8 +285,6 @@ impl Vault for SystemVault<'_> {
 #[derive(Default)]
 pub struct Settings {
     data: Mutex<SettingsData>,
-    window: Mutex<()>,
-    discard_tests: AtomicBool,
 }
 
 #[derive(Default)]
@@ -411,12 +404,6 @@ impl SettingsData {
         let score = &preferences.score;
         let verification = score.verification(&credentials);
         let score_key = score.key(&credentials).to_owned();
-        let google_testing = self.testing(&Config::Google {
-            api_key: credentials.google.key.clone(),
-        });
-        let grok_testing = self.testing(&Config::Grok {
-            api_key: credentials.grok.key.clone(),
-        });
         Ok(Snapshot {
             recognition: RecognitionView {
                 values: preferences.recognition.clone(),
@@ -424,8 +411,6 @@ impl SettingsData {
                 grok_key: credentials.grok.key,
                 google_verification: credentials.google.verification,
                 grok_verification: credentials.grok.verification,
-                google_testing,
-                grok_testing,
             },
             score: ScoreView {
                 endpoint: score.endpoint.clone(),
@@ -443,13 +428,6 @@ impl SettingsData {
 
     fn slot(&mut self, service: Service) -> &mut TestSlot {
         &mut self.tests[service.index()]
-    }
-
-    fn testing(&self, config: &Config) -> bool {
-        self.tests[config.service().index()]
-            .pending
-            .as_ref()
-            .is_some_and(|pending| &pending.config == config)
     }
 
     fn begin_test(&mut self, config: Config) -> Result<u32, String> {
@@ -702,8 +680,8 @@ impl SettingsData {
     }
 }
 
-fn allowed(window: &WebviewWindow, label: &str) -> Result<(), String> {
-    if window.label() == label {
+fn require_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
         Ok(())
     } else {
         Err("このウィンドウから設定を操作できません。".into())
@@ -729,7 +707,6 @@ async fn with_data<T: Send + 'static>(
     let path = preferences_path(&app)?;
     worker(move || {
         let mut data = lock(&state.data)?;
-        state.discard_closed_window_tests(&mut data);
         let vault = SystemVault(&app.config().identifier);
         if persists || legacy.is_some() {
             data.update_from_storage(&path, &vault, legacy, action)
@@ -741,73 +718,13 @@ async fn with_data<T: Send + 'static>(
     .await
 }
 
-impl Settings {
-    pub fn forget_tests(&self) {
-        self.discard_tests.store(true, Ordering::Relaxed);
-    }
-
-    fn discard_closed_window_tests(&self, data: &mut SettingsData) {
-        if self.discard_tests.swap(false, Ordering::Relaxed) {
-            for service in [Service::Google, Service::Grok, Service::Score] {
-                data.discard_test(service);
-            }
-        }
-    }
-}
-
-#[tauri::command]
-pub async fn open_settings(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, Arc<Settings>>,
-) -> Result<(), String> {
-    allowed(&window, "main")?;
-    let state = Arc::clone(&state);
-    worker(move || {
-        let _opening = lock(&state.window)?;
-        let window = if let Some(window) = app.get_webview_window("settings") {
-            window
-        } else {
-            WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
-                .title("設定")
-                .parent(&window)
-                .and_then(|builder| {
-                    builder
-                        .center()
-                        .inner_size(700.0, 760.0)
-                        .min_inner_size(460.0, 480.0)
-                        .use_https_scheme(true)
-                        .build()
-                })
-                .map_err(|_| "設定ウィンドウを開けませんでした。")?
-        };
-        window
-            .show()
-            .and_then(|_| window.unminimize())
-            .and_then(|_| window.set_focus())
-            .map_err(|_| "設定ウィンドウを表示できませんでした。".into())
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn close_settings(window: WebviewWindow) -> Result<(), String> {
-    allowed(&window, "settings")?;
-    window
-        .destroy()
-        .map_err(|_| "設定ウィンドウを閉じられませんでした。".into())
-}
-
 #[tauri::command]
 pub async fn load_settings(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
     legacy: Option<Legacy>,
 ) -> Result<Snapshot, String> {
-    if !matches!(window.label(), "main" | "settings") {
-        return Err("このウィンドウから設定を読み込めません。".into());
-    }
-    let legacy = legacy.filter(|_| window.label() == "main");
+    require_main(&window)?;
     with_data(
         Arc::clone(&state),
         window.app_handle().clone(),
@@ -825,11 +742,15 @@ async fn update(
     + Send
     + 'static,
 ) -> Result<Snapshot, String> {
-    allowed(&window, "settings")?;
-    let app = window.app_handle().clone();
-    let snapshot = with_data(Arc::clone(&state), app.clone(), None, true, action).await;
-    let _ = app.emit_to("main", "settings-changed", ());
-    snapshot
+    require_main(&window)?;
+    with_data(
+        Arc::clone(&state),
+        window.app_handle().clone(),
+        None,
+        true,
+        action,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -886,11 +807,10 @@ pub async fn set_recognition_active(
     state: State<'_, Arc<Settings>>,
     active: bool,
 ) -> Result<Snapshot, String> {
-    allowed(&window, "main")?;
-    let app = window.app_handle().clone();
-    let snapshot = with_data(
+    require_main(&window)?;
+    with_data(
         Arc::clone(&state),
-        app.clone(),
+        window.app_handle().clone(),
         None,
         false,
         move |data, _, _| {
@@ -898,9 +818,7 @@ pub async fn set_recognition_active(
             data.snapshot()
         },
     )
-    .await?;
-    let _ = app.emit_to("settings", "recognition-state", active);
-    Ok(snapshot)
+    .await
 }
 
 #[tauri::command]
@@ -909,14 +827,12 @@ pub async fn test_api(
     state: State<'_, Arc<Settings>>,
     config: Config,
 ) -> Result<TestOutcome, String> {
-    allowed(&window, "settings")?;
+    require_main(&window)?;
     let config = config.normalized();
     let id = {
         let mut data = lock(&state.data)?;
-        state.discard_closed_window_tests(&mut data);
         data.begin_test(config.clone())?
     };
-    let _ = window.app_handle().emit_to("main", "settings-changed", ());
     let result = api_test::check(&config).await;
     lock(&state.data)?.finish_test(config.service(), id, result);
     Ok(TestOutcome {
@@ -944,15 +860,13 @@ pub async fn discard_api_test(
     state: State<'_, Arc<Settings>>,
     service: Service,
 ) -> Result<(), String> {
-    allowed(&window, "settings")?;
+    require_main(&window)?;
     let state = Arc::clone(&state);
     worker(move || {
         lock(&state.data)?.discard_test(service);
         Ok(())
     })
-    .await?;
-    let _ = window.app_handle().emit_to("main", "settings-changed", ());
-    Ok(())
+    .await
 }
 
 pub struct ScoringConfig {
@@ -1100,13 +1014,17 @@ mod tests {
         assert_eq!(stored.recognition.grok_verification, None);
         assert_eq!(stored.score.verification, None);
         let id = fixture.data.begin_test(google.clone()).unwrap();
-        assert!(fixture.data.snapshot().unwrap().recognition.google_testing);
-        assert!(!fixture.data.snapshot().unwrap().recognition.grok_testing);
+        assert!(fixture.data.begin_test(google.clone()).is_err());
         fixture.data.discard_test(Service::Google);
         fixture
             .data
             .finish_test(Service::Google, id, TestResult::ConnectionFailed);
-        assert!(!fixture.data.snapshot().unwrap().recognition.google_testing);
+        assert!(
+            fixture
+                .data
+                .accept_test(&fixture.path, &fixture.vault, google.clone(), id)
+                .is_err()
+        );
         fixture.accept(grok, TestResult::AuthenticationFailed);
         assert_eq!(
             fixture.restart().recognition.google_verification,

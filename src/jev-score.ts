@@ -10,14 +10,6 @@ export const DEFAULT_SCORE_CRITERIA = [
   "今の場面で特に役立つ要点や見落としの指摘、配信者や視聴者の会話を前に進める具体的な質問・情報。",
 ].join("\n");
 
-export type ScoreSettings = {
-  endpoint: string;
-  model: string;
-  criteria: string[];
-  apiKey: string;
-  auth: "bearer" | "none";
-};
-
 export function parseScoreCriteria(input: string): string[] {
   return input
     .split("\n")
@@ -44,14 +36,16 @@ export function scoreEndpointError(endpoint: string): string | undefined {
   }
 }
 
-export function scoreSettingsError(settings: ScoreSettings): string | undefined {
-  const endpointError = scoreEndpointError(settings.endpoint);
-  if (endpointError) return endpointError;
-  if (!settings.model || settings.model.length > 200) return "モデル名を入力してください。";
+export function scoreModelError(model: string): string | undefined {
+  if (!model || model.length > 200) return "モデル名を入力してください。";
+}
+
+export function scoreCriteriaError(input: string): string | undefined {
+  const criteria = parseScoreCriteria(input);
   if (
-    settings.criteria.length < 2 ||
-    settings.criteria.length > 10 ||
-    settings.criteria.some((criterion) => criterion.length > 1000)
+    criteria.length < 2 ||
+    criteria.length > 10 ||
+    criteria.some((criterion) => criterion.length > 1000)
   ) {
     return "採点基準を低い順に 2〜10 行、1 行あたり 1000 文字以内で入力してください。";
   }

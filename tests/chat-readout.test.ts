@@ -6,6 +6,7 @@ function message(id: string, options: Partial<ChatMessage> = {}): ChatMessage {
     id,
     author: "ソラ",
     text: `コメント ${id}`,
+    firstSeenAt: Date.now(),
     own: false,
     ownershipKnown: true,
     ...options,

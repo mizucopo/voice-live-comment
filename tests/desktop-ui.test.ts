@@ -9,8 +9,8 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   isTauri: false,
   startRecognition: vi.fn<() => Promise<void>>(),
+  stopRecognition: vi.fn<() => Promise<void>>(),
   toggleRecognition: undefined as (() => void) | undefined,
-  settingsChanged: undefined as (() => void) | undefined,
   microphones: [] as { id: string; label: string }[],
   recognize: (_text: string) => undefined as void,
   recognitionState: (_state: RecognitionState) => undefined as void,
@@ -20,13 +20,13 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => mo
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, listener: () => void) => {
     if (event === "toggle-recognition") mocks.toggleRecognition = listener;
-    if (event === "settings-changed") mocks.settingsChanged = listener;
   },
 }));
 vi.mock("../src/desktop-recognition.js", () => ({
   DesktopRecognition: class {
     state: RecognitionState = "idle";
     readonly start = mocks.startRecognition;
+    readonly stop = mocks.stopRecognition;
 
     constructor(callbacks: {
       onResult: (text: string) => void;
@@ -112,14 +112,20 @@ async function openDesktop(): Promise<void> {
   vi.resetModules();
   const html = readFileSync("index.html", "utf8");
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const dialog = find<HTMLDialogElement>("#settings-dialog");
+  dialog.showModal = () => {
+    dialog.open = true;
+  };
+  dialog.close = () => {
+    dialog.open = false;
+  };
   await import("../src/main.js");
-  if (mocks.isTauri) await vi.waitFor(() => expect(mocks.settingsChanged).toBeTypeOf("function"));
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 async function restartDesktop(): Promise<void> {
   vi.clearAllTimers();
   mocks.invoke.mockClear();
-  mocks.settingsChanged = undefined;
   await openDesktop();
 }
 
@@ -127,6 +133,17 @@ async function openOnDesktop(userAgent: string): Promise<void> {
   mocks.isTauri = true;
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
   await restartDesktop();
+}
+
+async function openOptions(): Promise<void> {
+  find<HTMLButtonElement>("#open-settings").click();
+  await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
+  await vi.waitFor(() => expect(find<HTMLInputElement>("#language").disabled).toBe(false));
+}
+
+async function closeOptions(): Promise<void> {
+  find<HTMLButtonElement>("#close-settings").click();
+  await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(false));
 }
 
 beforeEach(async () => {
@@ -138,6 +155,7 @@ beforeEach(async () => {
   scoreReply = 2;
   settings = defaultSettings();
   mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
+  mocks.stopRecognition.mockImplementation(async () => mocks.recognitionState("idle"));
   await openDesktop();
 });
 
@@ -147,7 +165,6 @@ afterEach(() => {
   vi.resetAllMocks();
   mocks.isTauri = false;
   mocks.toggleRecognition = undefined;
-  mocks.settingsChanged = undefined;
   mocks.microphones = [];
 });
 
@@ -161,12 +178,18 @@ describe("音声認識サービスの選択", () => {
     async (userAgent, expected) => {
       await openOnDesktop(userAgent);
       const provider = find<HTMLSelectElement>("#provider");
-      const visibleOptions = Array.from(provider.options).filter((option) => !option.hidden);
-      expect(visibleOptions.map((option) => option.value)).toEqual(expected);
+      const options = Array.from(provider.options).filter((option) => option.value !== "");
+      expect(options.map((option) => option.value)).toEqual(expected);
+      expect(options.every((option) => !option.hidden)).toBe(true);
       expect(provider.value).toBe("");
-      expect(find<HTMLOptionElement>('#provider option[value="google"]').disabled).toBe(true);
-      expect(find<HTMLOptionElement>('#provider option[value="grok"]').disabled).toBe(true);
-      expect(find("#provider-status").textContent).toContain("設定で疎通テスト");
+      const google = find<HTMLOptionElement>('#provider option[value="google"]');
+      const grok = find<HTMLOptionElement>('#provider option[value="grok"]');
+      expect(google.text).toBe("Google Cloud STT");
+      expect(grok.text).toBe("Grok STT");
+      expect(google.disabled).toBe(true);
+      expect(grok.disabled).toBe(true);
+      expect(find("#provider-status").textContent).not.toContain("設定で疎通テスト");
+      expect(find("#provider-status").textContent).not.toContain("選び直してください");
       if (userAgent.includes("Windows")) {
         expect(find<HTMLOptionElement>('#provider option[value="windows"]').disabled).toBe(true);
         expect(find("#provider-status").textContent).toContain("パッケージ ID");
@@ -198,7 +221,6 @@ describe("音声認識サービスの選択", () => {
     const start = find<HTMLButtonElement>("#toggle-recognition");
     expect(provider.value).toBe("");
     expect(localStorage.getItem("provider")).toBe(saved);
-    expect(find("#provider-status").textContent).toContain("選び直してください");
     const visibleStatuses = document.querySelectorAll(
       "#provider-status:not([hidden]), #apple-settings:not([hidden]) #apple-status",
     );
@@ -224,7 +246,7 @@ describe("音声認識サービスの選択", () => {
 
     provider.value = "grok";
     provider.dispatchEvent(new Event("change"));
-    expect(find("#provider-status").textContent).not.toContain("選び直してください");
+    expect(find("#provider-status").textContent).not.toContain("保存した");
     expect(localStorage.getItem("provider")).toBe("grok");
     start.click();
     await vi.waitFor(() =>
@@ -249,7 +271,8 @@ describe("音声認識サービスの選択", () => {
 
     settings.recognition.googleKey = "google-test-key";
     settings.recognition.googleVerification = "connected";
-    mocks.settingsChanged?.();
+    await openOptions();
+    await closeOptions();
     await vi.waitFor(() => expect(google.disabled).toBe(false));
     expect(grok.disabled).toBe(true);
     expect(provider.value).toBe("");
@@ -259,18 +282,12 @@ describe("音声認識サービスの選択", () => {
     await restartDesktop();
     expect(find<HTMLSelectElement>("#provider").value).toBe("google");
 
-    settings.recognition.googleTesting = true;
-    mocks.settingsChanged?.();
-    await vi.waitFor(() =>
-      expect(find('#provider option[value="google"]').textContent).toContain("確認中"),
-    );
-    expect(find<HTMLButtonElement>("#toggle-recognition").disabled).toBe(true);
+    settings.recognition.googleVerification = null;
+    await openOptions();
     mocks.toggleRecognition?.();
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
-    settings.recognition.googleTesting = false;
-    settings.recognition.googleVerification = null;
-    mocks.settingsChanged?.();
+    await closeOptions();
     await vi.waitFor(() => expect(find<HTMLSelectElement>("#provider").value).toBe(""));
     mocks.toggleRecognition?.();
     expect(mocks.startRecognition).not.toHaveBeenCalled();
@@ -417,27 +434,146 @@ describe("メイン画面の設定", () => {
     expect(mocks.startRecognition).not.toHaveBeenCalled();
   });
 
-  it("設定を開いても配信と認識を維持する", async () => {
+  it("配信とコメント一覧を維持し、読み上げと認識を停止して現在の設定で再開する", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
     await openOnDesktop("X11; Linux x86_64");
+    let speechFinished: (() => void) | undefined;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "speak_comment") {
+        return new Promise<void>((resolve) => {
+          speechFinished = resolve;
+        });
+      }
+      if (command === "cancel_speech") speechFinished?.();
+      return desktopCommand(command, args);
+    });
     await connect();
-    mocks.recognitionState("listening");
-    find<HTMLButtonElement>("#open-settings").click();
-    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_settings"));
-    settings.recognition.dictionary = "誤認識→修正";
-    mocks.settingsChanged?.();
+    mocks.startRecognition.mockImplementation(async () => mocks.recognitionState("listening"));
+    find<HTMLButtonElement>("#toggle-recognition").click();
+    await vi.waitFor(() => expect(find("#recognition-status").textContent).toBe("認識中"));
+    const messages: ChatMessage[] = [];
+    const comment = (text: string) => {
+      messages.push({
+        id: text,
+        author: "視聴者",
+        text,
+        firstSeenAt: Date.now(),
+        own: false,
+        ownershipKnown: true,
+      });
+      snapshot = { ...initialSnapshot, messages: [...messages] };
+    };
+    comment("読み上げ中のコメント");
+    comment("読み上げ待ちのコメント");
     await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: expect.any(Number),
+      text: "読み上げ中のコメント",
+    });
+
+    await openOptions();
+    expect(mocks.stopRecognition).toHaveBeenCalledOnce();
+    expect(mocks.invoke).toHaveBeenCalledWith("cancel_speech", { revision: expect.any(Number) });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_recognition_active", { active: false });
+    expect(find("#recognition-status").textContent).toBe("停止中");
+    mocks.toggleRecognition?.();
+    mocks.recognize("誤認識");
+    expect(find<HTMLTextAreaElement>("#comment").value).toBe("");
+    comment("設定中のコメント");
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).toContain("設定中のコメント");
+    expect(find("#connection-status").dataset.active).toBe("true");
+    expect(mocks.startRecognition).toHaveBeenCalledOnce();
+
+    comment("閉じる直前のコメント");
+    settings.recognition.language = "en-US";
+    settings.recognition.dictionary = "誤認識→修正";
+    await closeOptions();
+    await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledTimes(2));
+    expect(mocks.startRecognition).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: "grok", language: "en-US" }),
+    );
     mocks.recognize("誤認識");
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("修正");
-    expect(find("#recognition-status").textContent).toBe("認識中");
-    expect(find("#connection-status").dataset.active).toBe("true");
+    expect(find("#chat-messages").textContent).not.toContain("閉じる直前のコメント");
+    await vi.advanceTimersByTimeAsync(1);
+    comment("閉じた後のコメント");
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).toContain("閉じる直前のコメント");
+    expect(
+      mocks.invoke.mock.calls
+        .filter(([command]) => command === "speak_comment")
+        .map(([, args]) => args?.text),
+    ).toEqual(["読み上げ中のコメント", "閉じた後のコメント"]);
     expect(mocks.invoke).not.toHaveBeenCalledWith("disconnect_chat", expect.anything());
-    expect(mocks.invoke).not.toHaveBeenCalledWith("cancel_speech", expect.anything());
+  });
+
+  it("未確認になった認識サービスと設定を開く前から無効な読み上げを再開しない", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("X11; Linux x86_64");
+    await connect();
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    mocks.recognitionState("listening");
+    await openOptions();
+    expect(
+      find("#settings-dialog").querySelector('[name="speech"], #settings-speech-mode'),
+    ).toBeNull();
+    settings.recognition.grokVerification = null;
+    await closeOptions();
+
+    snapshot = {
+      ...initialSnapshot,
+      messages: [
+        {
+          id: "new",
+          author: "視聴者",
+          text: "新着",
+          firstSeenAt: Date.now() + 1,
+          own: false,
+          ownershipKnown: true,
+        },
+      ],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).toContain("新着");
+    expect(find<HTMLInputElement>('#readout input[value="off"]').checked).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("speak_comment", expect.anything());
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+  });
+
+  it("開始のための設定取得中にモーダルを開くとマイクを開かない", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("X11; Linux x86_64");
+    let unlock: ((value: Settings) => void) | undefined;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "set_recognition_active" && args?.active) {
+        return new Promise<Settings>((resolve) => {
+          unlock = resolve;
+        });
+      }
+      return desktopCommand(command, args);
+    });
+    find<HTMLButtonElement>("#toggle-recognition").click();
+    await vi.waitFor(() => expect(unlock).toBeTypeOf("function"));
+    find<HTMLButtonElement>("#open-settings").click();
+    expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true);
+    unlock?.(settings);
+    await vi.waitFor(() => expect(find<HTMLInputElement>("#language").disabled).toBe(false));
+    await closeOptions();
+    expect(mocks.invoke).toHaveBeenCalledWith("set_recognition_active", { active: false });
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
   });
 });
 
 describe("デスクトップの混雑時採点", () => {
   function chatMessage(id: string, text: string, own = false): ChatMessage {
-    return { id, text, author: "投稿者名", own, ownershipKnown: true };
+    return { id, text, author: "投稿者名", firstSeenAt: Date.now(), own, ownershipKnown: true };
   }
 
   it("設定を反映して本文だけで採点し、一覧と名前付き読み上げを維持する", async () => {
@@ -455,7 +591,8 @@ describe("デスクトップの混雑時採点", () => {
       enabled: true,
       verification: "authenticated",
     };
-    mocks.settingsChanged?.();
+    await openOptions();
+    await closeOptions();
     await vi.waitFor(() => expect(lamp.dataset.enabled).toBe("true"));
     expect(lamp.ariaLabel).toContain("有効");
     expect(Object.values(localStorage)).not.toContain("test-key");
@@ -539,6 +676,7 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
       id: "existing",
       author: "視聴者",
       text: "既存コメント",
+      firstSeenAt: Date.now(),
       own: false,
       ownershipKnown: false,
     };
@@ -569,6 +707,7 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
       id: "guest",
       author: "視聴者",
       text: "未ログイン中の新着",
+      firstSeenAt: Date.now(),
       own: false,
       ownershipKnown: false,
     };

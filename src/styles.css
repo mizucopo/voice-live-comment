@@ -1,21 +1,21 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light;
   font:
     16px/1.5 -apple-system,
     BlinkMacSystemFont,
     "Yu Gothic UI",
     "Meiryo",
     sans-serif;
-  color: #f0f4f8;
-  background: #14191f;
-  --surface: #202832;
-  --line: #414d5b;
-  --muted: #b5c0cc;
-  --primary: #38b8fc;
-  --primary-ink: #081721;
-  --positive: #73e5a4;
-  --error: #ffb5aa;
-  --invalid: #ff6d69;
+  color: #17253a;
+  background: #fff;
+  --surface: #f5f8fc;
+  --line: #d2deee;
+  --muted: #52657c;
+  --primary: #1758b4;
+  --primary-ink: #fff;
+  --positive: #176844;
+  --error: #a3212b;
+  --invalid: #c32b36;
 }
 
 * {
@@ -32,7 +32,8 @@ body {
 
 p,
 h1,
-h2 {
+h2,
+h3 {
   margin: 0;
 }
 
@@ -66,8 +67,12 @@ button {
   font-weight: 650;
 }
 
+select {
+  min-height: 2.65rem;
+}
+
 button:hover:not(:disabled, [aria-disabled="true"]) {
-  border-color: #b5c0cc;
+  border-color: #879ab3;
 }
 
 button:is(:disabled, [aria-disabled="true"]) {
@@ -87,7 +92,7 @@ button.primary {
 }
 
 button.primary:hover:not(:disabled) {
-  background: #77d1ff;
+  background: #124892;
 }
 
 .workspace {
@@ -108,7 +113,6 @@ button.primary:hover:not(:disabled) {
 }
 
 .connection {
-  border-bottom: 1px solid var(--line);
   padding: 1rem 0;
 }
 
@@ -170,8 +174,9 @@ button.icon-button {
   padding: 0.35rem 0.55rem;
   border: 1px solid var(--line);
   border-radius: 5px;
-  background: #11171e;
-  color: #f0f4f8;
+  background: #fff;
+  color: #17253a;
+  box-shadow: 0 2px 8px #17253a1c;
   font-size: 0.82rem;
   font-weight: 450;
   line-height: 1.45;
@@ -212,20 +217,21 @@ button.icon-button {
 .panes {
   display: grid;
   grid-template-columns: minmax(0, 1fr) min(45%, 30rem);
+  gap: 0.85rem;
 }
 
 .chat,
 .voice {
   min-width: 0;
   min-height: 0;
-  padding-top: 1rem;
+  padding: 0.9rem 1.05rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
 }
 
 .chat {
   display: flex;
   flex-direction: column;
-  padding-right: 1.2rem;
-  border-right: 1px solid var(--line);
 }
 
 #chat-empty {
@@ -250,7 +256,7 @@ button.icon-button {
 }
 
 .chat-row[data-own="true"] {
-  background: #1e3445;
+  background: #edf5ff;
 }
 
 .avatar {
@@ -259,14 +265,15 @@ button.icon-button {
   inline-size: 2.5rem;
   block-size: 2.5rem;
   border-radius: 50%;
-  background: #4b4a76;
-  color: #fff;
+  background: #eae7f7;
+  color: #534581;
   font-weight: 700;
   font-size: 1.15rem;
 }
 
 .chat-row[data-own="true"] .avatar {
-  background: #286088;
+  background: #d5e7fc;
+  color: #23588e;
 }
 
 .author {
@@ -274,7 +281,7 @@ button.icon-button {
 }
 
 .chat-row[data-own="true"] .author {
-  color: #7bd2ff;
+  color: #23588e;
 }
 
 .timestamp {
@@ -286,7 +293,6 @@ button.icon-button {
 .voice {
   display: flex;
   flex-direction: column;
-  padding-left: 1.2rem;
   overflow: auto;
 }
 
@@ -403,7 +409,7 @@ textarea {
   margin: 0;
   border-radius: 1rem;
   border: 1px solid var(--line);
-  background: #485360;
+  background: #d2deee;
   cursor: inherit;
 }
 
@@ -413,11 +419,11 @@ textarea {
   height: 1rem;
   margin: 0 0.18rem;
   border-radius: 50%;
-  background: #f0f4f8;
+  background: #fff;
 }
 
 .switch input:checked {
-  background: #157aa9;
+  background: var(--primary);
 }
 
 .switch input:checked::before {
@@ -430,8 +436,7 @@ textarea {
 }
 
 footer {
-  border-top: 1px solid var(--line);
-  padding: 0.9rem 0 1.1rem;
+  padding: 0.95rem 0 1rem;
 }
 
 .score-controls {
@@ -473,13 +478,56 @@ footer {
   background: var(--invalid);
 }
 
-.settings-workspace {
-  padding: 1.2rem 1.5rem 1.5rem;
+#settings-dialog {
+  width: min(43rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 3rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0;
+  border-radius: 13px;
 }
 
-.settings-workspace section + section {
-  margin-block-start: 1.15rem;
-  padding-block-start: 1rem;
+.settings-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  background: #fff;
+}
+
+#close-settings {
+  font-size: 1.25rem;
+  line-height: 1;
+}
+
+.settings-workspace {
+  display: grid;
+  gap: 0.85rem;
+  padding: 0 1.15rem 1.15rem;
+}
+
+.settings-workspace section {
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.settings-workspace h2 {
+  font-size: 1.08rem;
+}
+
+.settings-workspace :is(input:not([type="checkbox"]), select, textarea) {
+  background: #fff;
+}
+
+.settings-workspace .settings-subheading {
+  margin-block-start: 0.85rem;
+  padding-block-start: 0.75rem;
   border-block-start: 1px solid var(--line);
 }
 
@@ -496,12 +544,8 @@ footer {
   min-height: 4rem;
 }
 
-.settings-subheading {
-  margin-block-start: 1rem;
-}
-
-.settings-subheading h2,
-h2.settings-subheading {
+.settings-subheading h3,
+h3.settings-subheading {
   font-size: 1rem;
 }
 
@@ -544,7 +588,7 @@ h2.settings-subheading {
   display: none;
 }
 
-.key-entry input[aria-invalid="true"] {
+.settings-workspace :is(input, select, textarea)[aria-invalid="true"] {
   border-color: var(--invalid);
 }
 
@@ -573,22 +617,18 @@ h2.settings-subheading {
   grid-column: 1 / -1;
 }
 
-.settings-save {
-  grid-column: 2;
-  justify-self: end;
-}
-
 dialog {
   max-width: calc(100vw - 2rem);
   padding: 1.1rem;
   color: inherit;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface);
+  background: #fff;
+  box-shadow: 0 16px 48px #17253a30;
 }
 
 dialog::backdrop {
-  background: #0009;
+  background: #111c2c45;
 }
 
 .dialog-actions {
@@ -637,8 +677,12 @@ legend {
 }
 
 .segments label:has(:focus-visible) {
-  outline: 2px solid #fff;
+  outline: 2px solid var(--primary);
   outline-offset: -3px;
+}
+
+.segments label:has(:checked:focus-visible) {
+  outline-color: var(--primary-ink);
 }
 
 .segments input {
@@ -668,12 +712,9 @@ legend {
     border: 0;
   }
 
-  .chat {
-    padding-right: 0.75rem;
-  }
-
+  .chat,
   .voice {
-    padding-left: 0.75rem;
+    padding-inline: 0.75rem;
   }
 }
 
@@ -685,9 +726,5 @@ legend {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 0.35rem;
-  }
-
-  .settings-save {
-    grid-column: 1;
   }
 }

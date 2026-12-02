@@ -1,13 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { defaultSettings, loadSettings, openSettings, type Settings } from "./app-settings.js";
+import { defaultSettings, loadSettings, type Settings } from "./app-settings.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
 import { ChatReadout, type ChatSnapshot, type SpeechMode } from "./chat-readout.js";
 import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
 import { ReadoutQueue } from "./readout-queue.js";
 import { normalizeRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
+import { initializeSettingsDialog } from "./settings-ui.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
 type Connection = { session: number; target: string; targetFingerprint: string };
@@ -89,14 +90,17 @@ const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
   savedMode === "author-body" || savedMode === "off" ? savedMode : "body";
 element<HTMLInputElement>(`#readout input[value="${speechMode}"]`).checked = true;
+let settingsActivity: { resumeRecognition: boolean } | undefined;
 
-appleOption.hidden = !macDesktop;
-windowsOption.hidden = !windowsDesktop;
+if (macDesktop) appleOption.hidden = false;
+else appleOption.remove();
+if (windowsDesktop) windowsOption.hidden = false;
+else windowsOption.remove();
 provider.value = "";
 let unavailableProviderMessage = "";
 let appSettings = defaultSettings();
-let settingsRevision = 0;
 let acquiringRecognitionSettings = false;
+let pendingRecognitionStart: Promise<void> | undefined;
 let recognitionSettingsLocked = false;
 let releasingRecognitionSettings = Promise.resolve();
 let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
@@ -129,6 +133,7 @@ const recognition = new DesktopRecognition(
       inputLevel.value = level;
     },
     onResult: (text) => {
+      if (settingsActivity) return;
       const result = applyDictionary(
         text,
         parseDictionaryRules(appSettings.recognition.dictionary),
@@ -157,6 +162,10 @@ function scoringEnabled(): boolean {
   return Boolean(appSettings.score.enabled && appSettings.score.verification);
 }
 
+function activeSpeechMode(): SpeechMode {
+  return settingsActivity ? "off" : speechMode;
+}
+
 function updateScoreLamp(): void {
   const enabled = scoringEnabled();
   scoreLamp.dataset.enabled = String(enabled);
@@ -170,7 +179,7 @@ function applySettings(next: Settings): void {
   const current = next.score;
   const enabled = scoringEnabled();
   if (
-    speechMode !== "off" &&
+    activeSpeechMode() !== "off" &&
     (wasEnabled !== enabled ||
       (enabled &&
         (previous.endpoint !== current.endpoint ||
@@ -189,14 +198,11 @@ function applySettings(next: Settings): void {
   );
 }
 
-async function refreshSettings(migrate = false): Promise<void> {
-  const revision = ++settingsRevision;
+async function initializeSettings(): Promise<void> {
   try {
-    const next = await loadSettings(migrate);
-    if (revision === settingsRevision) applySettings(next);
+    applySettings(await loadSettings(true));
+    restoreProvider();
   } catch {
-    if (revision !== settingsRevision) return;
-    applySettings(defaultSettings());
     showMessage(settingsError, "設定を読み込めませんでした。");
   }
 }
@@ -210,7 +216,9 @@ function reportScoring(congested: boolean, error: unknown): void {
     detail = "採点 API の応答が不正なコメントをスキップしました。";
   else if (error !== undefined) detail = "採点できなかったコメントをスキップしました。";
   const status =
-    scoringEnabled() && speechMode !== "off" ? [mode, detail].filter(Boolean).join(" · ") : "";
+    scoringEnabled() && activeSpeechMode() !== "off"
+      ? [mode, detail].filter(Boolean).join(" · ")
+      : "";
   if (scoreStatus.textContent !== status) showMessage(scoreStatus, status);
 }
 
@@ -430,7 +438,7 @@ async function pollChat(active: Connection): Promise<void> {
     } else if (restoreAutomaticFor && !arming && canPost) {
       restoreAutomatic(restoreAutomaticFor, next);
     }
-    const result = chat.observe(next, speechMode);
+    const result = chat.observe(next, activeSpeechMode());
     if (result.changed) renderChat();
     speechQueue.enqueue(result.speech);
   } catch (error) {
@@ -484,7 +492,7 @@ function renderChat(): void {
 }
 
 function stopSpeech(): void {
-  speechQueue.reset(scoringEnabled() && speechMode !== "off");
+  speechQueue.reset(scoringEnabled() && activeSpeechMode() !== "off");
   if (!speechQueue.speaking) return;
   speechRevision += 1;
   const revision = speechRevision;
@@ -618,17 +626,15 @@ function cloudKey(name: string, settings = appSettings.recognition): string {
   return "";
 }
 
-function cloudTesting(name: string, settings = appSettings.recognition): boolean {
-  return (name === "google" && settings.googleTesting) || (name === "grok" && settings.grokTesting);
-}
-
 function restoreProvider(): void {
   const savedProvider = localStorage.getItem(provider.id);
   if (!savedProvider) return;
-  const option = Array.from(provider.options).find(({ value }) => value === savedProvider);
+  const option = [googleOption, grokOption, appleOption, windowsOption].find(
+    ({ value }) => value === savedProvider,
+  );
   if (!option) {
     unavailableProviderMessage = "保存した音声認識サービスを利用できません。";
-  } else if (option.hidden) {
+  } else if (option.parentElement !== provider) {
     unavailableProviderMessage = `この OS では、保存した ${option.text} を利用できません。`;
   } else if (option === appleOption || cloudKey(savedProvider)) {
     provider.value = savedProvider;
@@ -641,15 +647,9 @@ function updateRecognitionControls(): void {
   microphone.disabled = !idle || acquiringRecognitionSettings;
   provider.disabled = !idle || acquiringRecognitionSettings;
   refreshMics.disabled = !idle || acquiringRecognitionSettings;
-  for (const [option, name] of [
-    [googleOption, "Google Cloud STT"],
-    [grokOption, "Grok STT"],
-  ] as const) {
+  for (const option of [googleOption, grokOption]) {
     const verified = Boolean(cloudKey(option.value));
-    const testing = cloudTesting(option.value);
-    option.disabled = !verified || testing;
-    if (testing) option.text = `${name}（確認中）`;
-    else option.text = verified ? name : `${name}（疎通未確認）`;
+    option.disabled = !verified;
     if (idle && !verified && provider.value === option.value) provider.value = "";
   }
   if (provider.value === "apple" && appleModel?.type === "unsupported") {
@@ -661,16 +661,7 @@ function updateRecognitionControls(): void {
   const needsSelection = provider.value === "";
   showMessage(
     providerStatus,
-    [
-      windowsDesktop ? windowsZipReason : "",
-      unavailableProviderMessage,
-      needsSelection ? "音声認識サービスを選び直してください。" : "",
-      needsSelection && (googleOption.disabled || grokOption.disabled)
-        ? "クラウド音声認識は設定で疎通テストを実行し、キーを保存してください。"
-        : "",
-    ]
-      .filter(Boolean)
-      .join(" "),
+    [windowsDesktop ? windowsZipReason : "", unavailableProviderMessage].filter(Boolean).join(" "),
   );
   appleOption.disabled = !appleModel || unsupported;
   appleSettings.hidden = !macDesktop || (!selected && !unsupported);
@@ -678,10 +669,7 @@ function updateRecognitionControls(): void {
   recognitionButton.disabled =
     acquiringRecognitionSettings ||
     recognition.state === "stopping" ||
-    (idle &&
-      (needsSelection ||
-        cloudTesting(provider.value) ||
-        (selected && appleModel?.type !== "ready")));
+    (idle && (needsSelection || (selected && appleModel?.type !== "ready")));
 
   appleDownload.hidden =
     !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
@@ -729,7 +717,7 @@ function releaseRecognitionSettings(): void {
 }
 
 async function toggleRecognition(): Promise<void> {
-  if (recognition.state === "stopping" || acquiringRecognitionSettings) return;
+  if (settingsActivity || recognition.state === "stopping" || acquiringRecognitionSettings) return;
   if (recognition.state !== "idle") {
     void stopAutomatic("認識を停止しました。");
     try {
@@ -739,6 +727,16 @@ async function toggleRecognition(): Promise<void> {
     }
     return;
   }
+  const opening = startRecognition();
+  pendingRecognitionStart = opening;
+  try {
+    await opening;
+  } finally {
+    if (pendingRecognitionStart === opening) pendingRecognitionStart = undefined;
+  }
+}
+
+async function startRecognition(): Promise<void> {
   const selectedProvider = provider.value;
   if (
     selectedProvider !== "google" &&
@@ -748,11 +746,7 @@ async function toggleRecognition(): Promise<void> {
     return;
   }
   if (selectedProvider === "apple" && (!macDesktop || appleModel?.type !== "ready")) return;
-  if (
-    selectedProvider !== "apple" &&
-    (!cloudKey(selectedProvider) || cloudTesting(selectedProvider))
-  )
-    return;
+  if (selectedProvider !== "apple" && !cloudKey(selectedProvider)) return;
   showMessage(recognitionError);
   acquiringRecognitionSettings = true;
   updateRecognitionControls();
@@ -760,14 +754,15 @@ async function toggleRecognition(): Promise<void> {
     let current = appSettings.recognition;
     if (isTauri()) {
       await releasingRecognitionSettings;
-      const revision = ++settingsRevision;
+      if (settingsActivity) return;
       const locked = await invoke<Settings>("set_recognition_active", { active: true });
       recognitionSettingsLocked = true;
+      if (settingsActivity) return;
       current = locked.recognition;
-      if (revision === settingsRevision) applySettings(locked);
+      applySettings(locked);
     }
     const key = cloudKey(selectedProvider, current);
-    if (selectedProvider !== "apple" && (!key || cloudTesting(selectedProvider, current))) return;
+    if (selectedProvider !== "apple" && !key) return;
     const { language, threshold, wordBoost } = current;
     acquiringRecognitionSettings = false;
     await recognition.start({
@@ -790,6 +785,34 @@ async function toggleRecognition(): Promise<void> {
   }
 }
 
+async function pauseForSettings(): Promise<void> {
+  settingsActivity = {
+    resumeRecognition: recognition.state === "listening",
+  };
+  stopSpeech();
+  try {
+    if (recognition.state !== "idle") {
+      void stopAutomatic("音声認識が停止しました。");
+      await recognition.stop();
+    }
+  } catch (error) {
+    showMessage(recognitionError, errorMessage(error));
+  }
+  await pendingRecognitionStart;
+  await releasingRecognitionSettings;
+  await settingsReady;
+}
+
+function resumeAfterSettings(next: Settings | undefined): void {
+  const paused = settingsActivity;
+  if (next) applySettings(next);
+  settingsActivity = undefined;
+  // Chrome may have seen rows during settings that will only reach the UI on the next poll.
+  chat.skipReadoutThrough(Date.now());
+  speechQueue.configure(scoringEnabled() && activeSpeechMode() !== "off");
+  if (paused?.resumeRecognition) void toggleRecognition();
+}
+
 const shortcutLabel = navigator.userAgent.includes("Mac") ? "⌘ + Shift + 9" : "Ctrl + Shift + 9";
 shortcut.textContent = shortcutLabel;
 
@@ -799,13 +822,12 @@ connectionForm.addEventListener("submit", (event) => {
 });
 disconnectButton.addEventListener("click", () => void disconnect());
 loginButton.addEventListener("click", () => void openLogin());
-settingsButton.addEventListener("click", async () => {
-  await settingsReady;
-  try {
-    await openSettings();
-  } catch {
-    showMessage(settingsError, "設定ウィンドウを開けませんでした。");
-  }
+const openSettings = initializeSettingsDialog({
+  onOpen: pauseForSettings,
+  onClose: resumeAfterSettings,
+});
+settingsButton.addEventListener("click", () => {
+  void openSettings().catch(() => showMessage(settingsError, "設定を開けませんでした。"));
 });
 refreshMics.addEventListener("click", () => void populateMicrophones(true));
 microphone.addEventListener("change", () => {
@@ -833,7 +855,8 @@ autoToggle.addEventListener("change", () => {
   else void stopAutomatic();
 });
 readout.addEventListener("change", (event) => {
-  const value = (event.target as HTMLInputElement).value;
+  if (settingsActivity || !(event.target instanceof HTMLInputElement)) return;
+  const { value } = event.target;
   if (value !== "body" && value !== "author-body" && value !== "off") return;
   speechMode = value;
   localStorage.setItem("speech-mode", value);
@@ -863,16 +886,6 @@ if (isTauri()) {
     .catch(() => {
       shortcut.textContent = `${shortcutLabel} · この画面内`;
     });
-}
-
-async function initializeSettings(): Promise<void> {
-  await refreshSettings(true);
-  restoreProvider();
-  try {
-    await listen("settings-changed", () => void refreshSettings());
-  } catch {
-    showMessage(settingsError, "設定の変更を受け取れませんでした。");
-  }
 }
 
 updateControls();

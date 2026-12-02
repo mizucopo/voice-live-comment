@@ -1,30 +1,24 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defaultSettings, type Settings, type TestResult } from "../src/app-settings.js";
+import {
+  defaultSettings,
+  type RecognitionSettings,
+  type ScoreConfig,
+  type Settings,
+} from "../src/app-settings.js";
 import { DEFAULT_SCORE_CRITERIA } from "../src/jev-score.js";
+import { initializeSettingsDialog } from "../src/settings-ui.js";
 
-const mocks = vi.hoisted(() => ({
-  invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
-  recognitionState: (_event: { payload: boolean }) => undefined as void,
-  closeRequested: (_event: { preventDefault: () => void }) => undefined as void | Promise<void>,
-}));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_event: string, handler: typeof mocks.recognitionState) => {
-    mocks.recognitionState = handler;
-  },
-}));
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({
-    onCloseRequested: async (handler: typeof mocks.closeRequested) => {
-      mocks.closeRequested = handler;
-    },
-  }),
-}));
+const invoke = vi.hoisted(() =>
+  vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
+);
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-const markup = readFileSync("settings.html", "utf8");
-let saved: Settings;
-let listeners: [string, EventListenerOrEventListenerObject][];
+const markup = readFileSync("index.html", "utf8");
+const onOpen = vi.fn<() => Promise<void> | void>();
+const onClose = vi.fn<(settings: Settings | undefined) => void>();
+let stored: Settings;
+let open: () => Promise<void>;
 
 function find<T extends HTMLElement>(id: string): T {
   const target = document.querySelector<T>(`#${id}`);
@@ -32,307 +26,406 @@ function find<T extends HTMLElement>(id: string): T {
   return target;
 }
 
-function typeValue(id: string, value: string, eventName = "input"): void {
+function enter(id: string, value: string, type = "input"): void {
   const field = find<HTMLInputElement>(id);
   field.value = value;
-  field.dispatchEvent(new Event(eventName));
+  field.dispatchEvent(new Event(type));
 }
 
-function esc(options: KeyboardEventInit = {}): void {
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", ...options }));
+function esc(id = "settings-dialog"): void {
+  const event = new Event("cancel", { cancelable: true });
+  find(id).dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
 }
 
 function click(id: string): void {
   find<HTMLButtonElement>(id).click();
 }
 
-async function startSettings(): Promise<void> {
-  await import("../src/settings-ui.js");
-  await vi.waitFor(() => expect(find<HTMLButtonElement>("save-score").disabled).toBe(false));
+function pending<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve = (_value: T) => undefined as void;
+  const promise = new Promise<T>((finish) => (resolve = finish));
+  return { promise, resolve };
+}
+
+function localCommand(command: string, args?: Record<string, unknown>): Settings | undefined {
+  if (command === "save_recognition_settings") {
+    const edit = args?.settings as RecognitionSettings;
+    const previous = stored.recognition;
+    stored.recognition = {
+      ...previous,
+      ...edit,
+      googleVerification:
+        previous.googleKey === edit.googleKey ? previous.googleVerification : null,
+      grokVerification: previous.grokKey === edit.grokKey ? previous.grokVerification : null,
+    };
+  } else if (command === "save_score_settings") {
+    const edit = args?.settings as ScoreConfig;
+    const previous = stored.score;
+    const sameConnection =
+      edit.endpoint === previous.endpoint &&
+      edit.auth === previous.auth &&
+      edit.apiKey === previous.apiKey;
+    stored.score = {
+      ...previous,
+      ...edit,
+      enabled: sameConnection && previous.enabled,
+      verification: sameConnection ? previous.verification : null,
+    };
+  } else if (command === "set_score_enabled") {
+    stored.score.enabled = Boolean(args?.enabled);
+  } else if (command === "reset_score_criteria") {
+    stored.score.criteria = DEFAULT_SCORE_CRITERIA;
+  } else if (command !== "load_settings") {
+    return undefined;
+  }
+  return structuredClone(stored);
 }
 
 beforeEach(() => {
-  vi.resetModules();
-  localStorage.clear();
-  document.body.inert = false;
-  saved = defaultSettings();
   document.body.innerHTML = new DOMParser().parseFromString(markup, "text/html").body.innerHTML;
-  const dialog = find<HTMLDialogElement>("reset-score-dialog");
-  // jsdom provides the open attribute but does not implement the native modal methods.
-  dialog.showModal = () => {
-    dialog.open = true;
-  };
-  dialog.close = () => {
-    dialog.open = false;
-  };
+  for (const id of ["settings-dialog", "reset-score-dialog"]) {
+    const dialog = find<HTMLDialogElement>(id);
+    // jsdom provides the open attribute but does not implement native modal methods.
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+  }
 
-  listeners = [];
-  const addEventListener = window.addEventListener.bind(window);
-  vi.spyOn(window, "addEventListener").mockImplementation((name, listener, options) => {
-    if (name === "keydown" || name === "storage") listeners.push([name, listener]);
-    addEventListener(name, listener, options);
-  });
-  mocks.invoke.mockImplementation(async (command) => {
-    if (command === "load_settings") return saved;
-    return undefined;
-  });
+  stored = defaultSettings();
+  invoke.mockReset().mockImplementation(async (command, args) => localCommand(command, args));
+  onOpen.mockReset();
+  onClose.mockReset();
+  open = initializeSettingsDialog({ onOpen, onClose });
 });
 
-afterEach(() => {
-  for (const listener of listeners) window.removeEventListener(...listener);
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.useRealTimers());
 
-describe("設定ウィンドウ", () => {
-  it("未確認の入力済みキーを個別に案内し、対象サービスの認証失敗だけを表示する", async () => {
-    saved.recognition.googleKey = "google-key";
-    saved.recognition.googleVerification = "connected";
-    saved.recognition.grokKey = "grok-key";
-    saved.score.apiKey = "score-key";
-    await startSettings();
+describe("設定モーダル", () => {
+  it("開いた時点で停止処理を開始し、完了してから設定を読み込む", async () => {
+    const stopped = pending<void>();
+    onOpen.mockImplementation(() => {
+      expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
+      return stopped.promise;
+    });
+    const opened = open();
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalledWith("load_settings");
+    expect(find<HTMLInputElement>("language").disabled).toBe(true);
+    stopped.resolve(undefined);
+    await opened;
+    expect(invoke).toHaveBeenCalledWith("load_settings");
+    expect(find<HTMLInputElement>("language").disabled).toBe(false);
+  });
+
+  it("連続編集をまとめて自動保存し、再度開いても編集を読み出せる", async () => {
+    await open();
+    vi.useFakeTimers();
+    enter("language", "en");
+    await vi.advanceTimersByTimeAsync(100);
+    enter("language", "en-US");
+    enter("dictionary", "誤認識→正しい表記");
+    enter("google-key", "  untested-google  ");
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("load_settings");
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "save_recognition_settings"),
+    ).toEqual([
+      [
+        "save_recognition_settings",
+        {
+          settings: expect.objectContaining({
+            language: "en-US",
+            dictionary: "誤認識→正しい表記",
+            googleKey: "",
+          }),
+          saveKeys: false,
+        },
+      ],
+      [
+        "save_recognition_settings",
+        {
+          settings: expect.objectContaining({ language: "en-US", googleKey: "untested-google" }),
+          saveKeys: true,
+        },
+      ],
+    ]);
+    expect(stored.recognition.googleVerification).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
+
+    click("close-settings");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onClose).toHaveBeenCalledWith(stored);
+    expect(find<HTMLInputElement>("google-key").value).toBe("");
+    await open();
+    expect(find<HTMLInputElement>("language").value).toBe("en-US");
+    expect(find<HTMLInputElement>("google-key").value).toBe("untested-google");
+  });
+
+  it.each(["×", "Esc"])("%s で未完了の保存を待ってから閉じる", async (action) => {
+    await open();
+    const saved = pending<Settings>();
+    invoke.mockImplementationOnce(() => saved.promise);
+    enter("dictionary", "誤認識→表記");
+    if (action === "Esc") esc();
+    else click("close-settings");
+
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("save_recognition_settings", {
+        settings: expect.objectContaining({ dictionary: "誤認識→表記" }),
+        saveKeys: false,
+      }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
+
+    stored.recognition.dictionary = "誤認識→表記";
+    saved.resolve(stored);
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
+    expect(find<HTMLDialogElement>("settings-dialog").open).toBe(false);
+  });
+
+  it("カスタム辞書を検証してから自動保存し、空の置換やコメントも扱う", async () => {
+    stored.recognition.dictionary = "保存→済み";
+    await open();
+    enter("dictionary", "誤認識");
+    click("close-settings");
+
+    await vi.waitFor(() => expect(find("recognition-settings-status").dataset.error).toBe("true"));
+    expect(find("recognition-settings-status").textContent).toContain("カスタム辞書");
+    expect(find("dictionary").getAttribute("aria-invalid")).toBe("true");
+    expect(invoke).not.toHaveBeenCalledWith("save_recognition_settings", expect.anything());
+    expect(stored.recognition.dictionary).toBe("保存→済み");
+
+    const rules = "# コメント\n\n不要→\n誤認識→表記";
+    enter("dictionary", rules);
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
+    expect(stored.recognition.dictionary).toBe(rules);
+  });
+
+  it("無効な編集を保存せず、有効な編集を保存し、エラーを表示する", async () => {
+    stored.score.apiKey = "saved-key";
+    await open();
+    enter("language", "Invalid language");
+    enter("threshold", "2");
+    enter("dictionary", "かえる→カエル");
+    enter("score-endpoint", "http://example.com");
+    enter("score-model", "new-model");
+    enter("score-criteria", "1 行だけ");
+    click("close-settings");
+
+    await vi.waitFor(() => expect(find("score-settings-status").dataset.error).toBe("true"));
+    expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
+    expect(find("language").getAttribute("aria-invalid")).toBe("true");
+    expect(find("threshold").getAttribute("aria-invalid")).toBe("true");
+    expect(find("recognition-settings-status").textContent).toContain("言語コード");
+    expect(find("score-settings-status").textContent).toContain("HTTPS");
+    expect(find("score-settings-status").textContent).toContain("採点基準");
+    expect(stored.recognition).toEqual({
+      ...defaultSettings().recognition,
+      dictionary: "かえる→カエル",
+    });
+    expect(stored.score).toEqual({
+      ...defaultSettings().score,
+      apiKey: "saved-key",
+      model: "new-model",
+    });
+
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
+    await open();
+    expect(find<HTMLInputElement>("language").value).toBe("ja-JP");
+    expect(find<HTMLInputElement>("score-key").value).toBe("saved-key");
+  });
+
+  it("保存に失敗した入力を残して通知し、再度開いたときは最後に成功した値を使う", async () => {
+    await open();
+    invoke.mockRejectedValueOnce(new Error("unavailable"));
+    enter("google-key", "failed-key");
+    click("close-settings");
+
+    await vi.waitFor(() => expect(find("recognition-keys-status").dataset.error).toBe("true"));
+    expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
+    expect(find<HTMLInputElement>("google-key").value).toBe("failed-key");
+    expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
+
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
+    await open();
+    expect(find<HTMLInputElement>("google-key").value).toBe("");
+  });
+
+  it("疎通テストは依頼したサービスだけに実行し、再確認の失敗をそのサービスに表示する", async () => {
+    stored.recognition.googleKey = "google-key";
+    stored.recognition.googleVerification = "connected";
+    stored.recognition.grokKey = "grok-key";
+    stored.score.apiKey = "score-key";
+    await open();
 
     expect(find("google-key").hasAttribute("aria-invalid")).toBe(false);
     expect(find("google-test-result").textContent).toBe("接続のみ確認（認証は未確認）");
-    expect(find("grok-key").getAttribute("aria-invalid")).toBe("true");
     expect(find("grok-key").getAttribute("aria-describedby")).toBe("grok-key-help");
     expect(find("score-key").getAttribute("aria-invalid")).toBe("true");
 
-    mocks.invoke.mockResolvedValueOnce({ result: "authentication_failed", testId: 3 });
-    mocks.invoke.mockResolvedValueOnce(saved);
+    invoke.mockResolvedValueOnce({ result: "authentication_failed", testId: 3 });
+    invoke.mockResolvedValueOnce(stored);
     click("test-grok");
-
     await vi.waitFor(() =>
       expect(find("grok-test-result").textContent).toBe("認証に失敗しました。"),
     );
-    expect(mocks.invoke).toHaveBeenCalledWith("test_api", {
+    expect(invoke).toHaveBeenCalledWith("test_api", {
       config: { service: "grok", apiKey: "grok-key" },
     });
-    expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_settings", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("save_recognition_settings", expect.anything());
     expect(find("grok-key").getAttribute("aria-invalid")).toBe("true");
-    expect(find("google-key").hasAttribute("aria-invalid")).toBe(false);
     expect(find("score-test-result").hidden).toBe(true);
 
-    typeValue("grok-key", "");
-    expect(find("grok-key").hasAttribute("aria-invalid")).toBe(false);
+    enter("grok-key", "");
     expect(find("grok-test-result").hidden).toBe(true);
     expect(find("test-grok").getAttribute("aria-disabled")).toBe("true");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
-  it("テスト中に同じボタンを連打しても一度だけ確認し、入力を戻しても古い応答を捨てる", async () => {
-    await startSettings();
-    typeValue("google-key", "first-draft");
-    type ProbeReply = { result: TestResult; testId: number };
-    let finishProbe = (_reply: ProbeReply) => undefined as void;
-    const probe = new Promise<ProbeReply>((resolve) => {
-      finishProbe = resolve;
-    });
-    mocks.invoke.mockReturnValueOnce(probe);
+  it("疎通テストの連打を防ぎ、閉じるときは応答を待たずに古いテストを破棄する", async () => {
+    stored.recognition.googleKey = "fixture-key";
+    await open();
+    const probe = pending<{ result: string; testId: number }>();
+    invoke.mockReturnValueOnce(probe.promise);
+
     click("test-google");
     click("test-google");
     await vi.waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith("test_api", {
-        config: { service: "google", apiKey: "first-draft" },
+      expect(invoke).toHaveBeenCalledWith("test_api", {
+        config: { service: "google", apiKey: "fixture-key" },
       }),
     );
     expect(find("google-test-result").textContent).toBe("確認中…");
-    typeValue("google-key", "different");
-    typeValue("google-key", "first-draft");
-    expect(find("google-test-result").hidden).toBe(true);
 
-    finishProbe({ result: "connected", testId: 1 });
+    esc();
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
+    expect(invoke.mock.calls.filter(([command]) => command === "test_api")).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "google" });
+
+    await open();
+    probe.resolve({ result: "connected", testId: 1 });
     await vi.waitFor(() => expect(find("test-google").getAttribute("aria-disabled")).toBe("false"));
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === "test_api")).toHaveLength(1);
-    expect(mocks.invoke).toHaveBeenCalledWith("discard_api_test", { service: "google" });
-    expect(mocks.invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
-    expect(find("google-key").getAttribute("aria-invalid")).toBe("true");
+    expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
+    expect(find("google-test-result").hidden).toBe(true);
   });
 
-  it("疎通結果を反映する間だけ対応する認証入力を固定する", async () => {
-    saved.score.apiKey = "fixture-key";
-    await startSettings();
-    let finishAcceptance = (_reply: Settings) => undefined as void;
-    const acceptance = new Promise<Settings>((resolve) => {
-      finishAcceptance = resolve;
-    });
-    mocks.invoke.mockResolvedValueOnce({ result: "authenticated", testId: 7 });
-    mocks.invoke.mockReturnValueOnce(acceptance);
-    click("test-score");
-
-    const endpoint = find<HTMLInputElement>("score-endpoint");
-    await vi.waitFor(() => expect(endpoint.disabled).toBe(true));
-    expect(find<HTMLSelectElement>("score-auth").disabled).toBe(true);
-    expect(find<HTMLInputElement>("score-key").disabled).toBe(true);
-    expect(find<HTMLInputElement>("grok-key").disabled).toBe(false);
-    finishAcceptance({ ...saved, score: { ...saved.score, verification: "authenticated" } });
-    await vi.waitFor(() => expect(endpoint.disabled).toBe(false));
-    expect(find("score-test-result").textContent).toBe("接続・認証OK");
+  it("テスト後に入力を変えて元に戻しても実行中の結果を受け入れない", async () => {
+    stored.recognition.googleKey = "fixture-key";
+    await open();
+    const probe = pending<{ result: string; testId: number }>();
+    invoke.mockReturnValueOnce(probe.promise);
+    click("test-google");
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("test_api", expect.anything()));
+    enter("google-key", "changed");
+    enter("google-key", "fixture-key");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "google" }),
+    );
+    probe.resolve({ result: "connected", testId: 1 });
+    await vi.waitFor(() => expect(find("test-google").getAttribute("aria-disabled")).toBe("false"));
+    expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
 
-  it("確認済みキーを元の値に戻して保存すると保存済みの合格状態を表示する", async () => {
-    saved.score.apiKey = "fixture-key";
-    saved.score.verification = "authenticated";
-    saved.score.enabled = true;
-    await startSettings();
-
-    const toggle = find<HTMLInputElement>("score-enabled");
-    typeValue("score-key", "different");
-    typeValue("score-key", saved.score.apiKey);
-    expect(toggle.disabled).toBe(true);
-    expect(find("score-key").getAttribute("aria-invalid")).toBe("true");
-
-    mocks.invoke.mockResolvedValueOnce(saved);
-    click("save-score");
-    await vi.waitFor(() => expect(toggle.disabled).toBe(false));
-    expect(toggle.checked).toBe(true);
-    expect(find("score-key").hasAttribute("aria-invalid")).toBe(false);
-  });
-
-  it("採点APIの認証なしテストは入力済みキーを送らず、保存後も絞り込みを自動で有効にしない", async () => {
-    saved.score.apiKey = "masked-key";
-    await startSettings();
-    typeValue("score-auth", "none", "change");
+  it("認証なしでも明示した疎通テストだけを行い、合格しても絞り込みを自動で有効にしない", async () => {
+    stored.score.apiKey = "saved-key";
+    await open();
+    enter("score-auth", "none", "change");
     const toggle = find<HTMLInputElement>("score-enabled");
     expect(toggle.disabled).toBe(true);
     expect(find("score-toggle-description").hidden).toBe(false);
-    expect(find("score-key").hasAttribute("aria-invalid")).toBe(false);
 
-    mocks.invoke.mockResolvedValueOnce({ result: "connected", testId: 4 });
-    mocks.invoke.mockResolvedValueOnce(saved);
-    click("test-score");
-    await vi.waitFor(() =>
-      expect(find("score-test-result").textContent).toBe("接続のみ確認（認証なし）"),
-    );
-    expect(mocks.invoke).toHaveBeenCalledWith("test_api", {
-      config: { service: "score", endpoint: saved.score.endpoint, auth: "none", apiKey: "" },
+    const acceptance = pending<Settings>();
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "test_api") return { result: "connected", testId: 7 };
+      if (command === "accept_api_test") return acceptance.promise;
+      return localCommand(command, args);
     });
-    expect(mocks.invoke).not.toHaveBeenCalledWith("save_score_settings", expect.anything());
-    expect(toggle.disabled).toBe(true);
 
-    saved = {
-      ...saved,
-      score: { ...saved.score, apiKey: "", auth: "none", verification: "connected" },
-    };
-    mocks.invoke.mockResolvedValueOnce(saved);
-    click("save-score");
+    click("test-score");
+    await vi.waitFor(() => expect(find<HTMLInputElement>("score-endpoint").disabled).toBe(true));
+    expect(find<HTMLInputElement>("grok-key").disabled).toBe(false);
+    expect(invoke).toHaveBeenCalledWith("test_api", {
+      config: { service: "score", endpoint: stored.score.endpoint, auth: "none", apiKey: "" },
+    });
+    expect(invoke).toHaveBeenCalledWith("save_score_settings", {
+      settings: expect.objectContaining({ auth: "none", apiKey: "" }),
+    });
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+
+    stored.score.verification = "connected";
+    acceptance.resolve(stored);
     await vi.waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
-    expect(find("score-toggle-description").hidden).toBe(true);
-    expect(mocks.invoke).not.toHaveBeenCalledWith("set_score_enabled", expect.anything());
+    expect(find("score-test-result").textContent).toBe("接続のみ確認（認証なし）");
+    expect(invoke).not.toHaveBeenCalledWith("set_score_enabled", expect.anything());
 
-    mocks.invoke.mockResolvedValueOnce({ ...saved, score: { ...saved.score, enabled: true } });
     toggle.click();
     await vi.waitFor(() => expect(toggle.checked).toBe(true));
-    expect(mocks.invoke).toHaveBeenCalledWith("set_score_enabled", { enabled: true });
+    expect(invoke).toHaveBeenCalledWith("set_score_enabled", { enabled: true });
+
+    esc();
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    localStorage.setItem("speech-mode", "off");
+    await open();
+    expect(toggle.disabled).toBe(true);
   });
 
-  it("採点基準の確認はいいえにフォーカスし、Escで取り消し、承認しても基準だけを保存する", async () => {
-    saved.score.criteria = "カスタム低\nカスタム高";
-    await startSettings();
-    expect(find<HTMLTextAreaElement>("score-criteria").value).toBe(saved.score.criteria);
-    typeValue("score-criteria", "編集中の文章");
-    typeValue("score-endpoint", "http://localhost:6500/custom");
-    typeValue("score-model", "edited-model");
-    const dialog = find<HTMLDialogElement>("reset-score-dialog");
+  it("採点先を変えても以前の接続先のキーを新しい接続先の保存やテストに使わない", async () => {
+    stored.score.apiKey = "saved-key";
+    await open();
+    const first = "http://localhost:8081/score";
+    const second = "http://localhost:8082/score";
+    enter("score-endpoint", first);
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    enter("score-key", "draft-key-for-first");
+    enter("score-endpoint", second);
+
+    expect(find("test-score").getAttribute("aria-disabled")).toBe("true");
+    click("test-score");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
+    expect(stored.score.endpoint).toBe(second);
+    expect(stored.score.apiKey).toBe("");
+  });
+
+  it("採点基準のリセット確認では Esc が確認だけを閉じ、承認しても基準だけを更新する", async () => {
+    stored.score.criteria = "カスタム低\nカスタム高";
+    await open();
+    const modal = find<HTMLDialogElement>("settings-dialog");
+    const confirmation = find<HTMLDialogElement>("reset-score-dialog");
+    enter("score-criteria", "編集中の文章");
+    enter("score-model", "edited-model");
 
     click("reset-score-criteria");
-    expect(dialog.open).toBe(true);
+    expect(confirmation.open).toBe(true);
     expect(document.activeElement).toBe(find("cancel-score-reset"));
-    esc();
-    expect(dialog.open).toBe(false);
+    esc("reset-score-dialog");
+    expect(confirmation.open).toBe(false);
+    expect(modal.open).toBe(true);
     expect(find<HTMLTextAreaElement>("score-criteria").value).toBe("編集中の文章");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("reset_score_criteria");
+    expect(invoke).not.toHaveBeenCalledWith("reset_score_criteria");
 
-    click("reset-score-criteria");
-    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
-    expect(dialog.open).toBe(false);
-    expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
-
-    mocks.invoke.mockResolvedValueOnce({
-      ...saved,
-      score: { ...saved.score, criteria: DEFAULT_SCORE_CRITERIA },
-    });
     click("reset-score-criteria");
     click("confirm-score-reset");
     await vi.waitFor(() =>
       expect(find<HTMLTextAreaElement>("score-criteria").value).toBe(DEFAULT_SCORE_CRITERIA),
     );
-    expect(DEFAULT_SCORE_CRITERIA.split("\n")).toHaveLength(5);
-    expect(find<HTMLInputElement>("score-endpoint").value).toBe("http://localhost:6500/custom");
-    expect(find<HTMLInputElement>("score-model").value).toBe("edited-model");
-    expect(mocks.invoke).toHaveBeenCalledWith("reset_score_criteria");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("save_score_settings", expect.anything());
-
-    esc({ isComposing: true });
-    expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
-    esc();
-    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("close_settings"));
-  });
-
-  it.each(["Esc", "native close"])(
-    "%s は詳細設定の自動保存が完了してから閉じる",
-    async (action) => {
-      await startSettings();
-      let finishKeySave = (_reply: Settings) => undefined as void;
-      let finishDictionarySave = (_reply: Settings) => undefined as void;
-      mocks.invoke.mockReturnValueOnce(
-        new Promise<Settings>((resolve) => (finishKeySave = resolve)),
-      );
-      mocks.invoke.mockReturnValueOnce(
-        new Promise<Settings>((resolve) => (finishDictionarySave = resolve)),
-      );
-      click("save-recognition-keys");
-      await vi.waitFor(() =>
-        expect(mocks.invoke).toHaveBeenCalledWith(
-          "save_recognition_settings",
-          expect.objectContaining({ saveKeys: true }),
-        ),
-      );
-
-      const dictionary = find<HTMLTextAreaElement>("dictionary");
-      dictionary.value = "古い表記→表記";
-      dictionary.focus();
-      dictionary.addEventListener("blur", () => dictionary.dispatchEvent(new Event("change")), {
-        once: true,
-      });
-      if (action === "Esc") esc();
-      else {
-        const preventDefault = vi.fn();
-        void mocks.closeRequested({ preventDefault });
-        expect(preventDefault).toHaveBeenCalledOnce();
-      }
-
-      expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
-      finishKeySave(saved);
-      await vi.waitFor(() =>
-        expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_settings", {
-          settings: expect.objectContaining({ dictionary: "古い表記→表記" }),
-          saveKeys: false,
-        }),
-      );
-      expect(mocks.invoke).not.toHaveBeenCalledWith("close_settings");
-      finishDictionarySave(saved);
-      await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("close_settings"));
-      expect(mocks.invoke).not.toHaveBeenCalledWith("save_score_settings", expect.anything());
-    },
-  );
-
-  it("認識中はサービスのキーと認識開始時に使う設定をロックし、辞書の編集は独立して保存する", async () => {
-    await startSettings();
-    typeValue("google-key", "not-yet-saved");
-    mocks.recognitionState({ payload: true });
-    for (const id of ["google-key", "grok-key", "language", "threshold", "word-boost"]) {
-      expect(find<HTMLInputElement>(id).disabled).toBe(true);
-    }
-    expect(find<HTMLTextAreaElement>("dictionary").disabled).toBe(false);
-    mocks.invoke.mockResolvedValueOnce(saved);
-    typeValue("dictionary", "誤認識→正しい表記", "change");
-    await vi.waitFor(() =>
-      expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_settings", {
-        settings: expect.objectContaining({ dictionary: "誤認識→正しい表記", googleKey: "" }),
-        saveKeys: false,
-      }),
-    );
-    expect(find<HTMLInputElement>("google-key").value).toBe("not-yet-saved");
+    expect(invoke).toHaveBeenCalledWith("reset_score_criteria");
+    expect(stored.score.model).toBe("edited-model");
+    expect(stored.score.criteria).toBe(DEFAULT_SCORE_CRITERIA);
+    expect(modal.open).toBe(true);
   });
 });

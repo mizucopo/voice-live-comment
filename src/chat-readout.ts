@@ -5,6 +5,7 @@ export type ChatMessage = {
   own: boolean;
   ownershipKnown: boolean;
   timestamp?: string;
+  firstSeenAt: number;
 };
 
 export type ChatSnapshot = {
@@ -33,11 +34,17 @@ export class ChatReadout {
   private initialized = false;
   private signedOut = false;
   private account = "";
+  private readAfter = -Infinity;
 
   constructor(private readonly seen = new Set<string>()) {}
 
   markUnverified(): void {
     this.initialized = false;
+    this.pending.clear();
+  }
+
+  skipReadoutThrough(time: number): void {
+    this.readAfter = time;
     this.pending.clear();
   }
 
@@ -72,7 +79,7 @@ export class ChatReadout {
       }
       const pending = this.pending.get(message.id);
       if (pending) pending.message = message;
-      else if (newMessagesCanBeRead && !previouslySeen) {
+      else if (newMessagesCanBeRead && !previouslySeen && message.firstSeenAt > this.readAfter) {
         this.pending.set(message.id, { message, receivedAt: now });
       }
     }

@@ -227,6 +227,7 @@ export class DesktopRecognition {
     });
     return createExternalPipeline(provider, {
       deviceId,
+      signal,
       ...(recognitionVolumeThreshold === undefined ? {} : { recognitionVolumeThreshold }),
       onPcmFrame: (frame) => onLevel(calculateRms(frame)),
       onInputEnded,
