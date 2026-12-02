@@ -393,7 +393,16 @@ async function pollChat(active: Connection): Promise<void> {
     if (connection !== active || connecting) return;
     const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
     const accountChanged = snapshot?.account !== next.account;
-    if (!next.ready || !next.identityKnown || documentChanged || accountChanged) stopSpeech();
+    const loginChanged = snapshot?.signedOut !== next.signedOut;
+    if (
+      !next.ready ||
+      (!next.identityKnown && !next.signedOut) ||
+      documentChanged ||
+      accountChanged ||
+      loginChanged
+    ) {
+      stopSpeech();
+    }
     snapshot = next;
     canPost = next.ready && next.canPost;
     targetTitle.textContent = next.title;

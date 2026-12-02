@@ -19,6 +19,7 @@ function snapshot(messages: ChatMessage[], options: Partial<ChatSnapshot> = {}):
     ready: true,
     canPost: true,
     identityKnown: true,
+    signedOut: false,
     account: "@me",
     accountPhoto: "",
     message: "",

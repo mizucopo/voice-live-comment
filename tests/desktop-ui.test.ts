@@ -37,6 +37,7 @@ const initialSnapshot: ChatSnapshot = {
   ready: true,
   canPost: true,
   identityKnown: true,
+  signedOut: false,
   epoch: "first",
   title: "テスト配信",
   account: "@me",
@@ -302,6 +303,92 @@ describe("デスクトップの混雑時採点", () => {
     expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(2);
     expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
     expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toEqual([]);
+  });
+});
+
+describe("ログイン状態に応じたライブチャットの読み上げ", () => {
+  const guestSnapshot = {
+    ...initialSnapshot,
+    signedOut: true,
+    identityKnown: false,
+    canPost: false,
+    account: "",
+  };
+
+  it("未ログインの新着を複数回のポーリングで読み、再接続時の既存コメントを除外する", async () => {
+    const existing = {
+      id: "existing",
+      author: "視聴者",
+      text: "既存コメント",
+      own: false,
+      ownershipKnown: false,
+    };
+    const first = { ...existing, id: "first", text: "最初の新着" };
+    const second = { ...existing, id: "second", text: "次の新着" };
+    snapshot = { ...guestSnapshot, messages: [existing] };
+    await connect();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("speak_comment", expect.anything());
+    snapshot = { ...snapshot, messages: [existing, first] };
+    await vi.advanceTimersByTimeAsync(750);
+    snapshot = { ...snapshot, messages: [existing, first, second] };
+    await vi.advanceTimersByTimeAsync(750);
+
+    find<HTMLButtonElement>("#disconnect").click();
+    await vi.waitFor(() => expect(find("#connection-status").textContent).toBe("未接続"));
+    snapshot = { ...snapshot, epoch: "second", messages: [second] };
+    await connect();
+    snapshot = { ...snapshot, messages: [existing, first, second] };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toEqual([
+      ["speak_comment", { text: first.text, revision: 0 }],
+      ["speak_comment", { text: second.text, revision: 0 }],
+    ]);
+  });
+
+  it("ログイン状態の切り替えで読み上げを止め、本人確認が戻るまでのコメントを後追いしない", async () => {
+    const guestMessage = {
+      id: "guest",
+      author: "視聴者",
+      text: "未ログイン中の新着",
+      own: false,
+      ownershipKnown: false,
+    };
+    const unknown = { ...guestMessage, id: "unknown", text: "本人確認中のコメント" };
+    const own = { ...unknown, id: "own", own: true, ownershipKnown: true };
+    const viewer = { ...own, id: "viewer", own: false, text: "ログイン後の新着" };
+    const invoke = mocks.invoke.getMockImplementation()!;
+    let finishSpeech!: () => void;
+    const speech = new Promise<void>((resolve) => {
+      finishSpeech = resolve;
+    });
+    mocks.invoke.mockImplementation((command, args) =>
+      command === "speak_comment" && args?.text === guestMessage.text
+        ? speech
+        : invoke(command, args),
+    );
+    snapshot = guestSnapshot;
+    await connect();
+    snapshot = { ...guestSnapshot, messages: [guestMessage] };
+    await vi.advanceTimersByTimeAsync(750);
+
+    snapshot = { ...guestSnapshot, signedOut: false, messages: [guestMessage, unknown] };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke).toHaveBeenCalledWith("cancel_speech", { revision: 1 });
+    snapshot = {
+      ...initialSnapshot,
+      account: "",
+      accountPhoto: "confirmed-avatar",
+      messages: [guestMessage, unknown],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    // The OS completes the canceled speech before starting the next comment.
+    finishSpeech();
+    snapshot = { ...snapshot, messages: [guestMessage, unknown, own, viewer] };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toEqual([
+      ["speak_comment", { text: guestMessage.text, revision: 0 }],
+      ["speak_comment", { text: viewer.text, revision: 1 }],
+    ]);
   });
 });
 
