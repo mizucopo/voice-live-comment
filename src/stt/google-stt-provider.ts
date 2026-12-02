@@ -1,3 +1,4 @@
+import { SttHttpError, sttRequestError } from "./stt-api-error.js";
 import { SttProvider } from "./stt-provider.js";
 
 type GoogleRecognitionResponse = {
@@ -5,10 +6,6 @@ type GoogleRecognitionResponse = {
     alternatives?: { transcript?: string }[];
   }[];
 };
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
 
 export class GoogleSttProvider extends SttProvider {
   constructor(
@@ -65,16 +62,13 @@ export class GoogleSttProvider extends SttProvider {
         );
 
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
           // Retry only the HTTP status, never numbers in an error message or body.
           if (response.status === 429 && attempt < maxRetries) {
-            await response.body?.cancel().catch(() => undefined);
             await new Promise((resolve) => setTimeout(resolve, Math.pow(2, attempt) * 1000));
             continue;
           }
-          const errorBody = await response.text().catch(() => "");
-          throw new Error(
-            `Google STT API error ${String(response.status)}: ${errorBody || response.statusText}`,
-          );
+          throw new SttHttpError("Google", response.status);
         }
 
         const data = (await response.json()) as GoogleRecognitionResponse;
@@ -90,7 +84,7 @@ export class GoogleSttProvider extends SttProvider {
         return;
       }
     } catch (error) {
-      if (!this.signal?.aborted) this.emitError(asError(error));
+      if (!this.signal?.aborted) this.emitError(sttRequestError("Google", error));
     }
   }
 }

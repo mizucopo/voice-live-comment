@@ -1,3 +1,5 @@
+import { SttHttpError, sttRequestError } from "./stt-api-error.js";
+
 const GROK_STT_ENDPOINT = "https://api.x.ai/v1/stt";
 const GROK_STT_MAX_RETRIES = 2;
 const SUPPORTED_FORMAT_LANGUAGES = new Set<string>([
@@ -184,39 +186,40 @@ export async function recognizeGrokSpeech(
     throw new Error("xAI APIキーが設定されていません。設定画面で入力してください。");
   }
 
-  for (let attempt = 0; ; attempt++) {
-    if (signal?.aborted) return "";
-    const response = await fetchClient(GROK_STT_ENDPOINT, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${request.apiKey}` },
-      body: createGrokSttRequestBody(request),
-      ...(signal === undefined ? {} : { signal }),
-    });
+  try {
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) return "";
+      const response = await fetchClient(GROK_STT_ENDPOINT, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${request.apiKey}` },
+        body: createGrokSttRequestBody(request),
+        ...(signal === undefined ? {} : { signal }),
+      });
 
-    if (!response.ok) {
-      if (response.status === 429 && attempt < GROK_STT_MAX_RETRIES) {
+      if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        await delay(Math.pow(2, attempt) * 1000);
-        continue;
+        if (response.status === 429 && attempt < GROK_STT_MAX_RETRIES) {
+          await delay(Math.pow(2, attempt) * 1000);
+          continue;
+        }
+        throw new SttHttpError("Grok", response.status);
       }
-      const errorBody = await response.text().catch(() => "");
-      throw new Error(
-        `Grok STT API error ${String(response.status)}: ${errorBody || response.statusText}`,
-      );
-    }
 
-    const data = (await response.json()) as GrokSttApiResponse;
-    const text = data.text ?? "";
-    if (
-      shouldSuppressForeignTranscript({
-        text,
-        requestedLanguage: request.language,
-        detectedLanguage: data.language,
-        words: data.words ?? [],
-      })
-    ) {
-      return "";
+      const data = (await response.json()) as GrokSttApiResponse;
+      const text = data.text ?? "";
+      if (
+        shouldSuppressForeignTranscript({
+          text,
+          requestedLanguage: request.language,
+          detectedLanguage: data.language,
+          words: data.words ?? [],
+        })
+      ) {
+        return "";
+      }
+      return text;
     }
-    return text;
+  } catch (error) {
+    throw sttRequestError("Grok", error);
   }
 }

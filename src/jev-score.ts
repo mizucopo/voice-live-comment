@@ -3,9 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 export const DEFAULT_SCORE_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
 export const DEFAULT_SCORE_MODEL = "jev-latest";
 export const DEFAULT_SCORE_CRITERIA = [
-  "挨拶だけ、絵文字だけ、短い相づちや同じ反応の連投",
-  "配信に関係するが、具体的な情報や感想が少ないコメント",
-  "配信に関係する具体的な質問、攻略情報、役立つ補足や具体的な感想",
+  "荒らし・宣伝・連投、配信に無関係な発言、攻撃的な内容や個人情報を含む投稿。",
+  "挨拶・絵文字・短い相づちだけ、または配信に関係していても内容をほとんど伝えない反応。",
+  "配信中の場面について、何にどう感じたかが伝わる具体的な感想や観察。",
+  "配信者が答えやすい具体的な質問、理解を助ける補足、役立つヒント。",
+  "今の場面で特に役立つ要点や見落としの指摘、配信者や視聴者の会話を前に進める具体的な質問・情報。",
 ].join("\n");
 
 export type ScoreSettings = {
@@ -23,10 +25,10 @@ export function parseScoreCriteria(input: string): string[] {
     .filter(Boolean);
 }
 
-export function scoreSettingsError(settings: ScoreSettings): string | undefined {
+export function scoreEndpointError(endpoint: string): string | undefined {
   let url: URL | undefined;
   try {
-    url = new URL(settings.endpoint);
+    url = new URL(endpoint);
   } catch {
     // Report invalid URLs through the settings form.
   }
@@ -40,6 +42,11 @@ export function scoreSettingsError(settings: ScoreSettings): string | undefined 
   ) {
     return "HTTPS の採点 API URL を入力してください。端末内の接続先には HTTP も使えます。";
   }
+}
+
+export function scoreSettingsError(settings: ScoreSettings): string | undefined {
+  const endpointError = scoreEndpointError(settings.endpoint);
+  if (endpointError) return endpointError;
   if (!settings.model || settings.model.length > 200) return "モデル名を入力してください。";
   if (
     settings.criteria.length < 2 ||
@@ -50,17 +57,6 @@ export function scoreSettingsError(settings: ScoreSettings): string | undefined 
   }
 }
 
-export async function scoreComment(
-  settings: ScoreSettings,
-  body: string,
-): Promise<number | undefined> {
-  if (settings.auth === "bearer" && !settings.apiKey) throw "authentication";
-  const score = await invoke<number>("score_chat_comment", {
-    endpointUrl: settings.endpoint,
-    model: settings.model,
-    criteria: settings.criteria,
-    apiKey: settings.auth === "bearer" ? settings.apiKey : "",
-    body,
-  });
-  return score >= (settings.criteria.length - 1) / 2 ? score : undefined;
+export async function scoreComment(body: string): Promise<number | undefined> {
+  return (await invoke<number | null>("score_chat_comment", { body })) ?? undefined;
 }

@@ -1,0 +1,134 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  DEFAULT_SCORE_CRITERIA,
+  DEFAULT_SCORE_ENDPOINT,
+  DEFAULT_SCORE_MODEL,
+} from "./jev-score.js";
+import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
+
+export type Verification = "authenticated" | "connected";
+
+export type RecognitionSettings = {
+  language: string;
+  threshold: string;
+  wordBoost: string;
+  dictionary: string;
+  googleKey: string;
+  grokKey: string;
+};
+
+export type ScoreConfig = {
+  endpoint: string;
+  model: string;
+  auth: "bearer" | "none";
+  apiKey: string;
+  criteria: string;
+};
+
+export type Settings = {
+  recognition: RecognitionSettings & {
+    googleVerification: Verification | null;
+    grokVerification: Verification | null;
+    googleTesting: boolean;
+    grokTesting: boolean;
+  };
+  score: ScoreConfig & { enabled: boolean; verification: Verification | null };
+  credentialError: boolean;
+  recognitionActive: boolean;
+};
+
+export type TestConfig =
+  | { service: "google" | "grok"; apiKey: string }
+  | { service: "score"; endpoint: string; auth: ScoreConfig["auth"]; apiKey: string };
+
+export type TestResult =
+  Verification | "connection_failed" | "authentication_failed" | "invalid_settings" | "timeout";
+
+const legacyFields = {
+  language: "language",
+  threshold: "threshold",
+  wordBoost: "word-boost",
+  dictionary: "dictionary",
+  scoreEndpoint: "score-endpoint",
+  scoreModel: "score-model",
+  scoreAuth: "score-auth",
+  scoreCriteria: "score-criteria",
+};
+
+export function defaultSettings(): Settings {
+  return {
+    recognition: {
+      language: "ja-JP",
+      threshold: String(DEFAULT_RECOGNITION_VOLUME_THRESHOLD),
+      wordBoost: "",
+      dictionary: "",
+      googleKey: "",
+      grokKey: "",
+      googleVerification: null,
+      grokVerification: null,
+      googleTesting: false,
+      grokTesting: false,
+    },
+    score: {
+      endpoint: DEFAULT_SCORE_ENDPOINT,
+      model: DEFAULT_SCORE_MODEL,
+      auth: "bearer",
+      apiKey: "",
+      criteria: DEFAULT_SCORE_CRITERIA,
+      enabled: false,
+      verification: null,
+    },
+    credentialError: false,
+    recognitionActive: false,
+  };
+}
+
+export async function loadSettings(migrate = false): Promise<Settings> {
+  if (!migrate) return invoke<Settings>("load_settings");
+  const legacy = Object.fromEntries(
+    Object.entries(legacyFields).map(([field, key]) => [field, localStorage.getItem(key)]),
+  );
+  if (legacy.scoreAuth !== "bearer" && legacy.scoreAuth !== "none") legacy.scoreAuth = null;
+  const settings = await invoke<Settings>("load_settings", { legacy });
+  for (const key of [...Object.values(legacyFields), "score-enabled"]) localStorage.removeItem(key);
+  return settings;
+}
+
+export function saveRecognitionSettings(
+  settings: RecognitionSettings,
+  saveKeys: boolean,
+): Promise<Settings> {
+  return invoke("save_recognition_settings", { settings, saveKeys });
+}
+
+export function saveScoreSettings(settings: ScoreConfig): Promise<Settings> {
+  return invoke("save_score_settings", { settings });
+}
+
+export function setScoreEnabled(enabled: boolean): Promise<Settings> {
+  return invoke("set_score_enabled", { enabled });
+}
+
+export function resetScoreCriteria(): Promise<Settings> {
+  return invoke("reset_score_criteria");
+}
+
+export function testApi(config: TestConfig): Promise<{ result: TestResult; testId: number }> {
+  return invoke("test_api", { config });
+}
+
+export function acceptApiTest(config: TestConfig, testId: number): Promise<Settings> {
+  return invoke("accept_api_test", { config, testId });
+}
+
+export function discardApiTest(service: TestConfig["service"]): Promise<void> {
+  return invoke("discard_api_test", { service });
+}
+
+export function openSettings(): Promise<void> {
+  return invoke("open_settings");
+}
+
+export function closeSettings(): Promise<void> {
+  return invoke("close_settings");
+}

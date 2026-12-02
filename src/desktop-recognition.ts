@@ -78,7 +78,7 @@ function fetchSpeech(fetchClient: typeof fetch, session: AbortSignal): typeof fe
       request.signal.addEventListener("abort", rejectOnAbort, { once: true });
     });
     const deadline = setTimeout(
-      () => request.abort(new Error("音声認識サービスの応答がタイムアウトしました。")),
+      () => request.abort(new DOMException("", "TimeoutError")),
       REQUEST_TIMEOUT_MS,
     );
     session.addEventListener("abort", stopRequest, { once: true });

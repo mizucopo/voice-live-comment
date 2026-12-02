@@ -25,6 +25,21 @@
         <div class="destination">
           <span id="target-title"></span>
           <p id="connection-status" role="status">未接続</p>
+          <p id="settings-error" class="error" role="status" hidden></p>
+        </div>
+        <div class="tooltip-host settings-link">
+          <button id="open-settings" class="icon-button" type="button" aria-label="設定">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="m10 2-.7 2.8a8 8 0 0 0-1.6.9L5 4.9 3 8.4l2 2a8 8 0 0 0 0 1.9l-2 2 2 3.5 2.7-.8a8 8 0 0 0 1.6 1l.7 2.8h4l.7-2.8a8 8 0 0 0 1.6-1l2.7.8 2-3.5-2-2a8 8 0 0 0 0-1.9l2-2-2-3.5-2.7.8a8 8 0 0 0-1.6-.9L14 2Z"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+              <circle cx="12" cy="11.4" r="3" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          </button>
+          <span class="tooltip tooltip-right" aria-hidden="true">設定</span>
         </div>
       </header>
 
@@ -47,15 +62,13 @@
             </div>
             <label for="provider">音声認識</label>
             <select id="provider" aria-describedby="provider-status">
-              <option value="google">Google Cloud STT</option>
-              <option value="grok">Grok STT</option>
+              <option value="google" disabled>Google Cloud STT（未確認）</option>
+              <option value="grok" disabled>Grok STT（未確認）</option>
               <option value="apple" disabled hidden>Apple（ローカル）</option>
               <option value="windows" disabled hidden>Windows（ローカル・実験機能）</option>
               <option value="" disabled hidden>音声認識サービスを選択</option>
             </select>
             <p id="provider-status" role="status" hidden></p>
-            <label for="api-key">API キー</label>
-            <input id="api-key" type="password" autocomplete="off" autocapitalize="off" />
             <div id="apple-settings" hidden>
               <p id="apple-status" role="status"></p>
               <p id="apple-privacy" hidden>音声は端末内で処理されます。</p>
@@ -71,19 +84,6 @@
           </div>
           <p id="shortcut" class="shortcut"></p>
           <p id="recognition-error" class="error" role="status" hidden></p>
-          <details class="advanced">
-            <summary>音声認識の詳細設定</summary>
-            <div class="voice-settings">
-              <label for="language">言語コード</label>
-              <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
-              <label for="threshold">認識音量しきい値</label>
-              <input id="threshold" type="number" min="0" max="1" step="0.01" />
-              <label for="word-boost">ワードブースト</label>
-              <textarea id="word-boost" rows="2" placeholder="Grok STT · 1 行に 1 語"></textarea>
-              <label for="dictionary">カスタム辞書</label>
-              <textarea id="dictionary" rows="2" placeholder="誤認識→正しい表記"></textarea>
-            </div>
-          </details>
 
           <label class="editor-label" for="comment">認識結果</label>
           <textarea
@@ -106,47 +106,26 @@
       </div>
 
       <footer>
-        <fieldset id="readout">
-          <legend>読み上げ</legend>
-          <div class="segments">
-            <label><input type="radio" name="speech" value="body" checked />本文のみ</label>
-            <label><input type="radio" name="speech" value="author-body" />名前＋本文</label>
-            <label><input type="radio" name="speech" value="off" />読み上げない</label>
-          </div>
-        </fieldset>
-        <div class="score-controls">
-          <label class="switch">
-            <input
-              id="score-enabled"
-              type="checkbox"
-              role="switch"
-              aria-describedby="score-disclosure"
-            />
-            <span>混雑時のみスコアで絞る</span>
-          </label>
-          <p id="score-status" role="status" hidden></p>
+        <div class="readout-controls">
+          <fieldset id="readout">
+            <legend>読み上げ</legend>
+            <div class="segments">
+              <label><input type="radio" name="speech" value="body" checked />本文のみ</label>
+              <label><input type="radio" name="speech" value="author-body" />名前＋本文</label>
+              <label><input type="radio" name="speech" value="off" />読み上げない</label>
+            </div>
+          </fieldset>
+          <span class="score-indicator">
+            <span
+              id="score-lamp"
+              data-enabled="false"
+              role="img"
+              aria-label="スコアによる絞り込みは無効"
+            ></span>
+            <span aria-hidden="true">混雑時のみスコアで絞る</span>
+          </span>
         </div>
-        <p id="score-disclosure"></p>
-        <details class="advanced score-settings">
-          <summary>採点 API の設定</summary>
-          <form id="score-form" class="voice-settings">
-            <label for="score-endpoint">接続先 URL</label>
-            <input id="score-endpoint" type="url" required />
-            <label for="score-model">モデル</label>
-            <input id="score-model" maxlength="200" required />
-            <label for="score-auth">認証</label>
-            <select id="score-auth">
-              <option value="bearer">Bearer API キー</option>
-              <option value="none">認証なし</option>
-            </select>
-            <label for="score-key">API キー</label>
-            <input id="score-key" type="password" autocomplete="off" />
-            <label for="score-criteria">採点基準（低い順）</label>
-            <textarea id="score-criteria" rows="3" required></textarea>
-            <button type="submit">保存</button>
-            <p id="score-settings-status" role="status" hidden></p>
-          </form>
-        </details>
+        <p id="score-status" role="status" hidden></p>
         <p id="speech-error" class="error" role="status" hidden></p>
       </footer>
     </main>
