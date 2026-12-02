@@ -291,6 +291,7 @@ pub fn run() {
             settings::load_settings,
             settings::save_recognition_settings,
             settings::save_score_settings,
+            settings::select_score_engine,
             settings::reset_score_criteria,
             settings::set_score_enabled,
             settings::ban_user,

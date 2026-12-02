@@ -1,14 +1,13 @@
-use crate::jev;
+use crate::jev::{self, Engine, ScoreError, ScoreRequest};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use tauri_plugin_http::reqwest::{self, Method, Response, StatusCode, header::ALLOW};
+use tauri_plugin_http::reqwest::{self, Response, StatusCode};
 use url::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_METADATA_BYTES: usize = 64 * 1024;
 const GOOGLE_DISCOVERY: &str = "https://speech.googleapis.com/$discovery/rest?version=v1";
 const GROK_KEY_INFO: &str = "https://api.x.ai/v1/api-key";
-const TYPESAFE_MODELS: &str = "https://api.typesafe.ai/v1/models";
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,14 +23,20 @@ pub enum Service {
     Google,
     Grok,
     Score,
+    Gemini,
+    Openai,
 }
 
 impl Service {
+    pub const COUNT: usize = 5;
+
     pub fn index(self) -> usize {
         match self {
             Self::Google => 0,
             Self::Grok => 1,
             Self::Score => 2,
+            Self::Gemini => 3,
+            Self::Openai => 4,
         }
     }
 }
@@ -51,7 +56,14 @@ pub enum Config {
     },
     Score {
         endpoint: String,
+        model: String,
         auth: Auth,
+        api_key: String,
+    },
+    Gemini {
+        api_key: String,
+    },
+    Openai {
         api_key: String,
     },
 }
@@ -62,6 +74,8 @@ impl Config {
             Self::Google { .. } => Service::Google,
             Self::Grok { .. } => Service::Grok,
             Self::Score { .. } => Service::Score,
+            Self::Gemini { .. } => Service::Gemini,
+            Self::Openai { .. } => Service::Openai,
         }
     }
 
@@ -73,12 +87,20 @@ impl Config {
             Self::Grok { api_key } => Self::Grok {
                 api_key: api_key.trim().into(),
             },
+            Self::Gemini { api_key } => Self::Gemini {
+                api_key: api_key.trim().into(),
+            },
+            Self::Openai { api_key } => Self::Openai {
+                api_key: api_key.trim().into(),
+            },
             Self::Score {
                 endpoint,
+                model,
                 auth,
                 api_key,
             } => Self::Score {
                 endpoint: endpoint.trim().into(),
+                model: model.trim().into(),
                 auth,
                 api_key: if auth == Auth::Bearer {
                     api_key.trim().into()
@@ -106,6 +128,7 @@ pub enum TestResult {
     AuthenticationFailed,
     InvalidSettings,
     Timeout,
+    RateLimited,
 }
 
 impl TestResult {
@@ -122,8 +145,6 @@ impl TestResult {
 enum ProbeKind {
     GoogleDiscovery,
     GrokKey,
-    TypeSafeModels,
-    ScoreHead,
 }
 
 struct Probe<'a> {
@@ -146,37 +167,13 @@ impl<'a> Probe<'a> {
                 from_url(GROK_KEY_INFO)?,
                 Some(api_key.as_str()),
             ),
-            Config::Score {
-                endpoint,
-                auth,
-                api_key,
-            } if *auth == Auth::None || !api_key.is_empty() => {
-                let url = jev::endpoint(endpoint).map_err(|_| TestResult::InvalidSettings)?;
-                if *auth == Auth::Bearer && url.as_str() == jev::DEFAULT_ENDPOINT {
-                    (
-                        ProbeKind::TypeSafeModels,
-                        from_url(TYPESAFE_MODELS)?,
-                        Some(api_key.as_str()),
-                    )
-                } else {
-                    (
-                        ProbeKind::ScoreHead,
-                        url,
-                        (*auth == Auth::Bearer).then_some(api_key.as_str()),
-                    )
-                }
-            }
             _ => return Err(TestResult::InvalidSettings),
         };
         Ok(Self { kind, url, key })
     }
 
     async fn run(self, client: &reqwest::Client) -> Result<TestResult, TestResult> {
-        let method = match self.kind {
-            ProbeKind::ScoreHead => Method::HEAD,
-            _ => Method::GET,
-        };
-        let mut request = client.request(method, self.url);
+        let mut request = client.get(self.url);
         if let Some(key) = self.key {
             request = request.bearer_auth(key);
         }
@@ -189,15 +186,6 @@ impl<'a> Probe<'a> {
             return Ok(TestResult::AuthenticationFailed);
         }
 
-        let post_only = status == StatusCode::METHOD_NOT_ALLOWED
-            && response.headers().get_all(ALLOW).iter().any(|value| {
-                value
-                    .to_str()
-                    .is_ok_and(|value| value.split(',').any(|method| method.trim() == "POST"))
-            });
-        if matches!(self.kind, ProbeKind::ScoreHead) && (status.is_success() || post_only) {
-            return Ok(TestResult::Connected);
-        }
         if !status.is_success() {
             return Ok(TestResult::ConnectionFailed);
         }
@@ -212,15 +200,6 @@ impl<'a> Probe<'a> {
                     Ok(TestResult::Authenticated)
                 }
             }
-            ProbeKind::TypeSafeModels => {
-                let info: TypeSafeModels = metadata(response).await?;
-                if info.models.iter().all(|model| !model.name.is_empty()) {
-                    Ok(TestResult::Authenticated)
-                } else {
-                    Ok(TestResult::ConnectionFailed)
-                }
-            }
-            ProbeKind::ScoreHead => Ok(TestResult::Connected),
         }
     }
 }
@@ -230,16 +209,6 @@ struct GrokKey {
     api_key_blocked: bool,
     api_key_disabled: bool,
     team_blocked: bool,
-}
-
-#[derive(Deserialize)]
-struct TypeSafeModels {
-    models: Vec<TypeSafeModel>,
-}
-
-#[derive(Deserialize)]
-struct TypeSafeModel {
-    name: String,
 }
 
 async fn metadata<T: serde::de::DeserializeOwned>(mut response: Response) -> Result<T, TestResult> {
@@ -264,21 +233,64 @@ fn request_error(error: reqwest::Error) -> TestResult {
 }
 
 pub async fn check(config: &Config) -> TestResult {
+    match config {
+        Config::Google { .. } | Config::Grok { .. } => check_recognition(config).await,
+        Config::Score {
+            endpoint,
+            model,
+            auth,
+            api_key,
+        } => {
+            let key = match auth {
+                Auth::None => "",
+                Auth::Bearer if api_key.is_empty() => return TestResult::InvalidSettings,
+                Auth::Bearer => api_key,
+            };
+            check_score(Engine::TypeSafe, Some((endpoint, model)), key).await
+        }
+        Config::Gemini { api_key } => check_score(Engine::Gemini, None, api_key).await,
+        Config::Openai { api_key } => check_score(Engine::Openai, None, api_key).await,
+    }
+}
+
+async fn check_recognition(config: &Config) -> TestResult {
     let probe = match Probe::new(config) {
         Ok(probe) => probe,
         Err(result) => return result,
     };
-    let Ok(client) = jev::client(probe.url.scheme() == "http", TIMEOUT) else {
+    let Ok(client) = jev::client(false, TIMEOUT) else {
         return TestResult::ConnectionFailed;
     };
     probe.run(&client).await.unwrap_or_else(|result| result)
+}
+
+async fn check_score(
+    engine: Engine,
+    custom_connection: Option<(&str, &str)>,
+    api_key: &str,
+) -> TestResult {
+    let result = match ScoreRequest::new(engine, custom_connection, api_key) {
+        Ok(request) => request.probe(TIMEOUT).await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(true) => TestResult::Authenticated,
+        Ok(false) => TestResult::Connected,
+        Err(ScoreError::Settings) => TestResult::InvalidSettings,
+        Err(ScoreError::AuthenticationFailed) => TestResult::AuthenticationFailed,
+        Err(ScoreError::Timeout) => TestResult::Timeout,
+        Err(ScoreError::RateLimited) => TestResult::RateLimited,
+        Err(ScoreError::InvalidResponse | ScoreError::RequestFailed) => {
+            TestResult::ConnectionFailed
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::{Ipv4Addr, TcpListener},
         thread,
     };
@@ -287,7 +299,7 @@ mod tests {
         status: &'static str,
         headers: String,
         body: &'static str,
-    ) -> (Url, thread::JoinHandle<String>) {
+    ) -> (Url, thread::JoinHandle<(String, String)>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = Url::parse(&format!(
             "http://{}/v1/systemone",
@@ -307,13 +319,20 @@ mod tests {
                 }
                 request.push_str(&line);
             }
+            let request = request.to_ascii_lowercase();
+            let length = request
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map_or(0, |length| length.trim().parse().unwrap());
+            let mut request_body = vec![0; length];
+            stream.read_exact(&mut request_body).unwrap();
             write!(
                 stream.get_mut(),
                 "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
                 body.len()
             )
             .unwrap();
-            request.to_ascii_lowercase()
+            (request, String::from_utf8(request_body).unwrap())
         });
         (url, server)
     }
@@ -334,15 +353,6 @@ mod tests {
         assert_eq!(probe.url.as_str(), GROK_KEY_INFO);
         assert_eq!(probe.key, Some("grok-secret"));
 
-        let score = Config::Score {
-            endpoint: jev::DEFAULT_ENDPOINT.into(),
-            auth: Auth::Bearer,
-            api_key: "score-secret".into(),
-        };
-        let probe = Probe::new(&score).unwrap();
-        assert_eq!(probe.url.as_str(), TYPESAFE_MODELS);
-        assert_eq!(probe.key, Some("score-secret"));
-
         let missing = Config::Google {
             api_key: String::new(),
         };
@@ -353,21 +363,11 @@ mod tests {
     }
 
     #[test]
-    fn custom_scoring_probe_sends_no_content_and_distinguishes_authentication_failure() {
+    fn scoring_probe_requires_a_valid_score_and_sends_only_fictional_content() {
+        const SCORE: &str = r#"{"answers":{"readout":{"type":"score","score":0.9}}}"#;
         let cases = [
-            (
-                Auth::None,
-                "405 Method Not Allowed",
-                "Allow: POST\r\n",
-                TestResult::Connected,
-            ),
-            (
-                Auth::None,
-                "500 Internal Server Error",
-                "",
-                TestResult::ConnectionFailed,
-            ),
-            (Auth::Bearer, "200 OK", "", TestResult::Connected),
+            (Auth::None, "200 OK", SCORE, TestResult::Connected),
+            (Auth::Bearer, "200 OK", SCORE, TestResult::Connected),
             (
                 Auth::Bearer,
                 "401 Unauthorized",
@@ -376,23 +376,41 @@ mod tests {
             ),
             (
                 Auth::Bearer,
-                "405 Method Not Allowed",
-                "Allow: GET\r\n",
+                "429 Too Many Requests",
+                SCORE,
+                TestResult::RateLimited,
+            ),
+            (
+                Auth::Bearer,
+                "200 OK",
+                r#"{"answers":{"readout":{"type":"score","score":1.9}}}"#,
                 TestResult::ConnectionFailed,
             ),
         ];
-        for (auth, status, headers, expected) in cases {
-            let (url, server) = mock_api(status, headers.into(), "");
+        for (auth, status, response, expected) in cases {
+            let (url, server) = mock_api(status, String::new(), response);
             let config = Config::Score {
                 endpoint: url.into(),
+                model: "custom-model".into(),
                 auth,
                 api_key: "fixture-key".into(),
-            }
-            .normalized();
+            };
             assert_eq!(tauri::async_runtime::block_on(check(&config)), expected);
-            let request = server.join().unwrap();
-            assert!(request.starts_with("head /v1/systemone http/1.1"));
-            assert!(!request.contains("content-type:"));
+            let (request, body) = server.join().unwrap();
+            let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(request.starts_with("post /v1/systemone http/1.1"));
+            assert_eq!(payload["model"], "custom-model");
+            assert_eq!(
+                payload["state"],
+                "足場を一段ずつ上がる場面で、先にどのスイッチを押せばよいですか？"
+            );
+            assert_eq!(
+                payload["questions"]["readout"]["criteria"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
             assert_eq!(
                 request.contains("authorization: bearer fixture-key"),
                 auth == Auth::Bearer
@@ -410,6 +428,7 @@ mod tests {
         let (url, server) = mock_api("307 Temporary Redirect", headers, "");
         let config = Config::Score {
             endpoint: url.into(),
+            model: "fixture-model".into(),
             auth: Auth::Bearer,
             api_key: "fixture-key".into(),
         };
@@ -421,6 +440,7 @@ mod tests {
             server
                 .join()
                 .unwrap()
+                .0
                 .contains("authorization: bearer fixture-key")
         );
         destination.set_nonblocking(true).unwrap();
@@ -444,16 +464,6 @@ mod tests {
                 TestResult::AuthenticationFailed,
             ),
             (ProbeKind::GrokKey, "OK", TestResult::ConnectionFailed),
-            (
-                ProbeKind::TypeSafeModels,
-                r#"{"models":[{"name":"jev-latest"}]}"#,
-                TestResult::Authenticated,
-            ),
-            (
-                ProbeKind::TypeSafeModels,
-                "OK",
-                TestResult::ConnectionFailed,
-            ),
         ];
         for (kind, response, expected) in cases {
             let (url, server) = mock_api("200 OK", String::new(), response);
@@ -467,9 +477,10 @@ mod tests {
                 tauri::async_runtime::block_on(probe.run(&client)).unwrap_or_else(|error| error),
                 expected
             );
-            let request = server.join().unwrap();
+            let (request, body) = server.join().unwrap();
             assert!(request.starts_with("get /v1/systemone http/1.1"));
             assert!(request.contains("authorization: bearer fixture-key"));
+            assert!(body.is_empty());
         }
     }
 }

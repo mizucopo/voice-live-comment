@@ -163,14 +163,21 @@
       <div class="settings-workspace">
         <p id="settings-status" class="error" role="status" hidden></p>
         <p id="credential-status" class="error" role="status" hidden></p>
-        <section aria-labelledby="recognition-settings-heading">
-          <h2 id="recognition-settings-heading">音声認識</h2>
-          <form id="recognition-keys" class="voice-settings settings-grid">
-            <label for="google-key">Google Cloud STT API キー</label>
-            <div>
+        <section aria-labelledby="api-settings-heading">
+          <h2 id="api-settings-heading">API設定</h2>
+          <h3>音声認識API</h3>
+          <form id="recognition-keys" class="settings-grid">
+            <div class="settings-field">
+              <label for="google-key">Google Cloud STT API キー</label>
               <div class="api-key-row">
                 <div class="tooltip-host key-entry">
-                  <input id="google-key" type="password" autocomplete="off" autocapitalize="off" />
+                  <input
+                    id="google-key"
+                    type="password"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    placeholder="APIキーを入力"
+                  />
                   <span id="google-key-help" class="tooltip" role="tooltip">
                     疎通テストに合格するまで、このAPIは有効になりません。
                   </span>
@@ -190,11 +197,17 @@
               </div>
               <p id="google-test-result" class="api-test-result" role="status" hidden></p>
             </div>
-            <label for="grok-key">Grok STT API キー</label>
-            <div>
+            <div class="settings-field">
+              <label for="grok-key">Grok STT API キー</label>
               <div class="api-key-row">
                 <div class="tooltip-host key-entry">
-                  <input id="grok-key" type="password" autocomplete="off" autocapitalize="off" />
+                  <input
+                    id="grok-key"
+                    type="password"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    placeholder="APIキーを入力"
+                  />
                   <span id="grok-key-help" class="tooltip" role="tooltip">
                     疎通テストに合格するまで、このAPIは有効になりません。
                   </span>
@@ -216,65 +229,6 @@
             </div>
             <p id="recognition-keys-status" class="settings-feedback" role="status" hidden></p>
           </form>
-          <h3 class="settings-subheading">音声認識の詳細設定</h3>
-          <div class="voice-settings settings-grid">
-            <label for="language">言語コード</label>
-            <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
-            <label for="threshold">認識音量しきい値</label>
-            <input id="threshold" type="number" min="0" max="1" step="0.01" />
-            <div class="label-with-help">
-              <label for="word-boost">ワードブースト</label>
-              <span class="tooltip-host">
-                <span
-                  class="help-icon"
-                  role="img"
-                  tabindex="0"
-                  aria-label="ワードブーストのヘルプ"
-                  aria-describedby="word-boost-help"
-                  >!</span
-                >
-                <span id="word-boost-help" class="tooltip" role="tooltip">
-                  登録したゲーム名や人名などを認識しやすくします。1行に1語入力してください。対応：Grok
-                  STTのみ。
-                </span>
-              </span>
-            </div>
-            <textarea id="word-boost" rows="2" placeholder="Grok STT · 1 行に 1 語"></textarea>
-            <div class="label-with-help">
-              <label for="dictionary">カスタム辞書</label>
-              <span class="tooltip-host">
-                <span
-                  class="help-icon"
-                  role="img"
-                  tabindex="0"
-                  aria-label="カスタム辞書のヘルプ"
-                  aria-describedby="dictionary-help"
-                  >!</span
-                >
-                <span id="dictionary-help" class="tooltip" role="tooltip">
-                  認識後の文字を指定した表記に置き換えます。例：誤認識→正しい表記。対応：Google
-                  Cloud STT、Grok STT、Apple（ローカル）。
-                </span>
-              </span>
-            </div>
-            <textarea id="dictionary" rows="2" placeholder="誤認識→正しい表記"></textarea>
-            <p id="recognition-settings-status" class="settings-feedback" role="status" hidden></p>
-          </div>
-        </section>
-
-        <section aria-labelledby="readout-settings-heading">
-          <h2 id="readout-settings-heading">読み上げ</h2>
-          <div class="score-controls">
-            <div class="tooltip-host" id="score-toggle-help">
-              <label class="switch">
-                <input id="score-enabled" type="checkbox" role="switch" disabled />
-                <span>混雑時のみスコアで絞る</span>
-              </label>
-              <span id="score-toggle-description" class="tooltip" role="tooltip" hidden>
-                疎通テストに合格すると有効にできます。
-              </span>
-            </div>
-          </div>
           <div class="label-with-help settings-subheading">
             <h3>採点API</h3>
             <span class="tooltip-host">
@@ -287,56 +241,224 @@
                 >!</span
               >
               <span id="score-api-help" class="tooltip" role="tooltip">
-                混雑時に新着コメントを採点し、得点の高いものを優先します。接続先URLには Jev／System
-                One
-                互換APIの採点用エンドポイントを入力してください。既定：https://api.typesafe.ai/v1/systemone。
+                混雑時に新着コメントを採点し、得点の高いものを優先します。
               </span>
             </span>
           </div>
-          <p class="score-disclosure">
-            混雑時は、保存した接続先にコメント本文と採点基準を送信します。
-          </p>
-          <form id="score-form" class="voice-settings settings-grid">
-            <label for="score-endpoint">接続先 URL</label>
-            <input id="score-endpoint" type="url" required />
-            <label for="score-model">モデル</label>
-            <input id="score-model" maxlength="200" required />
-            <label for="score-auth">認証</label>
-            <select id="score-auth">
-              <option value="bearer">Bearer API キー</option>
-              <option value="none">認証なし</option>
-            </select>
-            <label for="score-key">API キー</label>
-            <div>
-              <div class="api-key-row">
-                <div class="tooltip-host key-entry">
-                  <input id="score-key" type="password" autocomplete="off" autocapitalize="off" />
-                  <span id="score-key-help" class="tooltip" role="tooltip">
-                    疎通テストに合格するまで、このAPIは有効になりません。
-                  </span>
-                </div>
-                <div class="tooltip-host">
-                  <button
-                    id="test-score"
-                    class="icon-button"
-                    type="button"
-                    aria-label="採点APIの疎通テスト"
-                    aria-disabled="true"
-                  >
-                    <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
-                  </button>
-                  <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
-                </div>
-              </div>
-              <p id="score-test-result" class="api-test-result" role="status" hidden></p>
+          <form id="score-form" class="settings-grid">
+            <div id="score-engine-field" class="settings-field settings-select settings-full-width">
+              <label for="score-engine">採点エンジン</label>
+              <select id="score-engine">
+                <option value="typesafe">TypeSafe / OpenJev</option>
+                <option value="gemini">Gemini Decision 1</option>
+                <option value="openai">GPT-6 Luna Decisions</option>
+              </select>
             </div>
+            <div id="score-typesafe-fields" class="settings-grid settings-full-width">
+              <div class="settings-field settings-full-width">
+                <label for="score-endpoint">接続先 URL</label>
+                <input id="score-endpoint" type="url" required />
+              </div>
+              <div class="settings-field">
+                <label for="score-model">モデル</label>
+                <input id="score-model" maxlength="200" required />
+              </div>
+              <div class="settings-field settings-select">
+                <label for="score-auth">認証</label>
+                <select id="score-auth">
+                  <option value="bearer">Bearer API キー</option>
+                  <option value="none">認証なし</option>
+                </select>
+              </div>
+              <div class="settings-field settings-full-width">
+                <label for="score-key">API キー</label>
+                <div class="api-key-row">
+                  <div class="tooltip-host key-entry">
+                    <input
+                      id="score-key"
+                      type="password"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      placeholder="APIキーを入力"
+                    />
+                    <span id="score-key-help" class="tooltip" role="tooltip">
+                      疎通テストに合格するまで、このAPIは有効になりません。
+                    </span>
+                  </div>
+                  <div class="tooltip-host">
+                    <button
+                      id="test-score"
+                      class="icon-button"
+                      type="button"
+                      aria-label="TypeSafe / OpenJev の疎通テスト"
+                      aria-disabled="true"
+                    >
+                      <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                    </button>
+                    <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+                  </div>
+                </div>
+                <p id="score-test-result" class="api-test-result" role="status" hidden></p>
+              </div>
+              <p class="settings-help settings-full-width">
+                Jev／System One 互換の採点用エンドポイントを指定します。認証なしも選べます。
+              </p>
+            </div>
+            <div id="score-gemini-fields" hidden>
+              <div class="settings-field">
+                <label for="gemini-key">Gemini API キー</label>
+                <div class="api-key-row">
+                  <div class="tooltip-host key-entry">
+                    <input
+                      id="gemini-key"
+                      type="password"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      placeholder="APIキーを入力"
+                    />
+                    <span id="gemini-key-help" class="tooltip" role="tooltip">
+                      疎通テストに合格するまで、このAPIは有効になりません。
+                    </span>
+                  </div>
+                  <div class="tooltip-host">
+                    <button
+                      id="test-gemini"
+                      class="icon-button"
+                      type="button"
+                      aria-label="Gemini Decision 1 の疎通テスト"
+                      aria-disabled="true"
+                    >
+                      <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                    </button>
+                    <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+                  </div>
+                </div>
+                <p id="gemini-test-result" class="api-test-result" role="status" hidden></p>
+              </div>
+            </div>
+            <p id="score-gemini-help" class="settings-help settings-full-width" hidden>
+              モデル gemini-decision-1 と公式エンドポイントを使用します。Google Cloud STT とは別の
+              Gemini API キーを使用します。
+            </p>
+            <div id="score-openai-fields" hidden>
+              <div class="settings-field">
+                <label for="openai-key">OpenAI API キー</label>
+                <div class="api-key-row">
+                  <div class="tooltip-host key-entry">
+                    <input
+                      id="openai-key"
+                      type="password"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      placeholder="APIキーを入力"
+                    />
+                    <span id="openai-key-help" class="tooltip" role="tooltip">
+                      疎通テストに合格するまで、このAPIは有効になりません。
+                    </span>
+                  </div>
+                  <div class="tooltip-host">
+                    <button
+                      id="test-openai"
+                      class="icon-button"
+                      type="button"
+                      aria-label="GPT-6 Luna Decisions の疎通テスト"
+                      aria-disabled="true"
+                    >
+                      <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                    </button>
+                    <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+                  </div>
+                </div>
+                <p id="openai-test-result" class="api-test-result" role="status" hidden></p>
+              </div>
+            </div>
+            <p id="score-openai-help" class="settings-help settings-full-width" hidden>
+              モデル gpt-6-luna
+              と公式エンドポイントを使用します。特典APIクレジットを有効化した場合は、紐付けたAPI組織のキーを使用します。通常のAPI課金でも利用できます。特典残高がない場合は、API組織側の課金設定に従います。
+            </p>
+            <p id="score-connection-status" class="settings-feedback" role="status" hidden></p>
+          </form>
+        </section>
+
+        <section aria-labelledby="recognition-settings-heading">
+          <h2 id="recognition-settings-heading">音声認識の詳細設定</h2>
+          <div class="settings-grid">
+            <div class="settings-field">
+              <label for="language">言語コード</label>
+              <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
+              <p class="settings-help">Google Cloud STT／Grok STT</p>
+            </div>
+            <div class="settings-field">
+              <label for="threshold">認識音量しきい値</label>
+              <input id="threshold" type="number" min="0" max="1" step="0.01" />
+              <p class="settings-help">0 にすると音量による除外なし</p>
+            </div>
+            <div class="settings-field">
+              <div class="label-with-help">
+                <label for="word-boost">ワードブースト</label>
+                <span class="tooltip-host">
+                  <span
+                    class="help-icon"
+                    role="img"
+                    tabindex="0"
+                    aria-label="ワードブーストのヘルプ"
+                    aria-describedby="word-boost-help"
+                    >!</span
+                  >
+                  <span id="word-boost-help" class="tooltip" role="tooltip">
+                    登録したゲーム名や人名などを認識しやすくします。1行に1語入力してください。対応：Grok
+                    STTのみ。
+                  </span>
+                </span>
+              </div>
+              <textarea id="word-boost" rows="2" placeholder="Grok STT · 1 行に 1 語"></textarea>
+            </div>
+            <div class="settings-field">
+              <div class="label-with-help">
+                <label for="dictionary">カスタム辞書</label>
+                <span class="tooltip-host">
+                  <span
+                    class="help-icon"
+                    role="img"
+                    tabindex="0"
+                    aria-label="カスタム辞書のヘルプ"
+                    aria-describedby="dictionary-help"
+                    >!</span
+                  >
+                  <span id="dictionary-help" class="tooltip tooltip-right" role="tooltip">
+                    認識後の文字を指定した表記に置き換えます。例：誤認識→正しい表記。対応：Google
+                    Cloud STT、Grok STT、Apple（ローカル）。
+                  </span>
+                </span>
+              </div>
+              <textarea id="dictionary" rows="2" placeholder="誤認識→正しい表記"></textarea>
+            </div>
+            <p id="recognition-settings-status" class="settings-feedback" role="status" hidden></p>
+          </div>
+        </section>
+
+        <section aria-labelledby="readout-settings-heading">
+          <div class="readout-settings-header">
+            <h2 id="readout-settings-heading">読み上げ設定</h2>
+            <label class="switch">
+              <span>混雑時のみスコアで絞る</span>
+              <input id="score-enabled" type="checkbox" role="switch" disabled />
+            </label>
+          </div>
+          <p id="score-toggle-description" class="settings-help" hidden>
+            選択した採点APIの疎通テストに合格すると有効にできます。
+          </p>
+          <div class="settings-field criteria-field">
             <label for="score-criteria">採点基準（低い順）</label>
-            <div class="criteria-field">
-              <textarea id="score-criteria" rows="5" required></textarea>
+            <textarea id="score-criteria" rows="5" required></textarea>
+            <div class="criteria-actions">
+              <p class="settings-help">
+                混雑時は、選択した採点エンジンにコメント本文と採点基準のみを送信します。
+              </p>
               <button id="reset-score-criteria" type="button">採点基準を初期値に戻す</button>
             </div>
-            <p id="score-settings-status" class="settings-feedback" role="status" hidden></p>
-          </form>
+          </div>
+          <p id="score-settings-status" class="settings-feedback" role="status" hidden></p>
         </section>
         <section aria-labelledby="banned-users-heading">
           <h2 id="banned-users-heading">BANユーザー</h2>

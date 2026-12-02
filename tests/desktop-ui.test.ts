@@ -587,59 +587,63 @@ describe("デスクトップの混雑時採点", () => {
     return { id, text, author: "投稿者名", firstSeenAt: Date.now(), own, ownershipKnown: true };
   }
 
-  it("設定を反映して本文だけで採点し、一覧と名前付き読み上げを維持する", async () => {
-    await openOnDesktop("X11; Linux x86_64");
-    const lamp = find("#score-lamp");
-    expect(lamp.dataset.enabled).toBe("false");
-    expect(lamp.ariaLabel).toContain("無効");
-    find<HTMLInputElement>('#readout input[value="author-body"]').click();
-    settings.score = {
-      endpoint: "https://example.test/v1/systemone",
-      model: "test-model",
-      apiKey: "test-key",
-      auth: "bearer",
-      criteria: "低い\n優先する",
-      enabled: true,
-      verification: "authenticated",
-    };
-    await openOptions();
-    await closeOptions();
-    await vi.waitFor(() => expect(lamp.dataset.enabled).toBe("true"));
-    expect(lamp.ariaLabel).toContain("有効");
-    expect(Object.values(localStorage)).not.toContain("test-key");
+  it.each(["typesafe", "gemini", "openai"] as const)(
+    "%s で本文だけを採点し、一覧と名前付き読み上げを維持する",
+    async (engine) => {
+      await openOnDesktop("X11; Linux x86_64");
+      const lamp = find("#score-lamp");
+      expect(lamp.dataset.enabled).toBe("false");
+      expect(lamp.ariaLabel).toContain("無効");
+      find<HTMLInputElement>('#readout input[value="author-body"]').click();
+      settings.score = {
+        engine,
+        endpoint: "https://example.test/v1/systemone",
+        model: "test-model",
+        apiKey: "test-key",
+        auth: "bearer",
+        criteria: "低い\n優先する",
+        enabled: true,
+        verification: "authenticated",
+      };
+      await openOptions();
+      await closeOptions();
+      await vi.waitFor(() => expect(lamp.dataset.enabled).toBe("true"));
+      expect(lamp.ariaLabel).toContain("有効");
+      expect(Object.values(localStorage)).not.toContain("test-key");
 
-    const existing = chatMessage("existing", "既存");
-    const own = chatMessage("own", "自分の投稿", true);
-    snapshot = { ...initialSnapshot, messages: [existing] };
-    await connect();
-    const normal = chatMessage("normal", "通常の新着");
-    snapshot = { ...snapshot, messages: [existing, normal] };
-    await vi.advanceTimersByTimeAsync(750);
-    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
-      revision: 0,
-      text: "投稿者名。通常の新着",
-    });
-    expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
+      const existing = chatMessage("existing", "既存");
+      const own = chatMessage("own", "自分の投稿", true);
+      snapshot = { ...initialSnapshot, messages: [existing] };
+      await connect();
+      const normal = chatMessage("normal", "通常の新着");
+      snapshot = { ...snapshot, messages: [existing, normal] };
+      await vi.advanceTimersByTimeAsync(750);
+      expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+        revision: 0,
+        text: "投稿者名。通常の新着",
+      });
+      expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
 
-    scoreReply = 0.85;
-    const first = chatMessage("first", "説明".repeat(35));
-    const second = chatMessage("second", "攻略".repeat(35));
-    snapshot = { ...snapshot, messages: [existing, normal, own, first, second] };
-    await vi.advanceTimersByTimeAsync(750);
-    expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual(
-      [second, first].map((message) => ["score_chat_comment", { body: message.text }]),
-    );
-    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment").slice(1)).toEqual(
-      [first, second].map((message) => [
-        "speak_comment",
-        { revision: 0, text: `投稿者名。${message.text}` },
-      ]),
-    );
-    expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(5);
+      scoreReply = 0.85;
+      const first = chatMessage("first", "説明".repeat(35));
+      const second = chatMessage("second", "攻略".repeat(35));
+      snapshot = { ...snapshot, messages: [existing, normal, own, first, second] };
+      await vi.advanceTimersByTimeAsync(750);
+      expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual(
+        [second, first].map((message) => ["score_chat_comment", { engine, body: message.text }]),
+      );
+      expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment").slice(1)).toEqual(
+        [first, second].map((message) => [
+          "speak_comment",
+          { revision: 0, text: `投稿者名。${message.text}` },
+        ]),
+      );
+      expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(5);
 
-    await restartDesktop();
-    expect(find("#score-lamp").dataset.enabled).toBe("true");
-  });
+      await restartDesktop();
+      expect(find("#score-lamp").dataset.enabled).toBe("true");
+    },
+  );
 
   it("読み上げない設定では、混雑時採点がオンでも新着を送信しない", async () => {
     settings.score.auth = "none";
@@ -785,6 +789,7 @@ describe("アプリ内BAN", () => {
     await vi.advanceTimersByTimeAsync(750);
     expect(find("#chat-messages").textContent).not.toContain(fresh.text);
     expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", {
+      engine: "typesafe",
       body: fresh.text,
       authorChannelId: channel,
     });
