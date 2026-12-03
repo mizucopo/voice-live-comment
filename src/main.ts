@@ -128,7 +128,7 @@ let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
 let speechRevision = 0;
 const speechQueue = new ReadoutQueue(
   speak,
-  scoreComment,
+  (body, authorChannelId) => scoreComment(appSettings.score.engine, body, authorChannelId),
   reportScoring,
   ({ authorChannelId, messageId }) => {
     if (messageId && chat.isExcluded(messageId)) return true;
@@ -214,7 +214,8 @@ function applySettings(next: Settings): void {
     activeSpeechMode() !== "off" &&
     (wasEnabled !== enabled ||
       (enabled &&
-        (previous.endpoint !== current.endpoint ||
+        (previous.engine !== current.engine ||
+          previous.endpoint !== current.endpoint ||
           previous.auth !== current.auth ||
           previous.apiKey !== current.apiKey ||
           previous.model !== current.model ||
@@ -245,6 +246,8 @@ function reportScoring(congested: boolean, error: unknown): void {
   const mode = congested ? "混雑中 · スコアで選別" : "通常読み上げ";
   let detail = "";
   if (error === "timeout") detail = "採点がタイムアウトしたコメントをスキップしました。";
+  else if (error === "authentication_failed")
+    detail = "採点 API の認証に失敗したコメントをスキップしました。";
   else if (error === "rate_limited") detail = "採点 API の利用制限でコメントをスキップしました。";
   else if (error === "invalid_response")
     detail = "採点 API の応答が不正なコメントをスキップしました。";

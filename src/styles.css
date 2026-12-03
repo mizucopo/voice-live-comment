@@ -474,16 +474,8 @@ footer {
   padding: 0.95rem 0 1rem;
 }
 
-.score-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem 0.8rem;
-  margin-top: 0.6rem;
-}
-
 #score-status,
-.score-disclosure {
+.settings-help {
   overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 0.88rem;
@@ -599,21 +591,60 @@ footer {
 }
 
 .settings-grid {
-  grid-template-columns: minmax(10rem, 34%) minmax(0, 1fr);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: start;
+  gap: 0.65rem 1rem;
+  margin-block-start: 0.55rem;
 }
 
-.settings-grid > :is(label, .label-with-help) {
-  margin-block-start: 0.5rem;
+.settings-grid .settings-grid {
+  margin-block-start: 0;
+}
+
+.settings-full-width,
+.settings-feedback {
+  grid-column: 1 / -1;
+}
+
+.settings-field {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.settings-select {
+  position: relative;
+}
+
+.settings-select select {
+  appearance: none;
+  padding-inline-end: 2rem;
+}
+
+.settings-select::after {
+  position: absolute;
+  inset-inline-end: 0.95rem;
+  inset-block-end: 1.2rem;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-inline-end: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  content: "";
+  transform: rotate(45deg);
+  pointer-events: none;
 }
 
 .settings-grid textarea {
   min-height: 4rem;
 }
 
-.settings-subheading h3,
-h3.settings-subheading {
-  font-size: 1rem;
+.settings-workspace h3 {
+  font-size: 0.95rem;
+}
+
+#api-settings-heading + h3 {
+  margin-block-start: 0.5rem;
 }
 
 .label-with-help {
@@ -672,16 +703,24 @@ h3.settings-subheading {
 }
 
 .criteria-field {
-  display: grid;
-  gap: 0.35rem;
+  margin-block-start: 0.7rem;
 }
 
-.criteria-field button {
-  justify-self: end;
+.readout-settings-header,
+.criteria-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.8rem;
 }
 
-.settings-feedback {
-  grid-column: 1 / -1;
+.criteria-actions {
+  margin-block-start: 0.3rem;
+}
+
+#score-toggle-description {
+  margin-block-start: 0.35rem;
 }
 
 dialog {
@@ -812,5 +851,9 @@ legend {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 0.35rem;
+  }
+
+  #dictionary-help {
+    inset-inline: 0 auto;
   }
 }

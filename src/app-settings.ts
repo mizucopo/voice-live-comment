@@ -7,6 +7,7 @@ import {
 import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
 
 export type Verification = "authenticated" | "connected";
+export type ScoreEngine = "typesafe" | "gemini" | "openai";
 
 export type RecognitionSettings = {
   language: string;
@@ -18,6 +19,7 @@ export type RecognitionSettings = {
 };
 
 export type ScoreConfig = {
+  engine: ScoreEngine;
   endpoint: string;
   model: string;
   auth: "bearer" | "none";
@@ -42,11 +44,22 @@ export type Settings = BanSettings & {
 };
 
 export type TestConfig =
-  | { service: "google" | "grok"; apiKey: string }
-  | { service: "score"; endpoint: string; auth: ScoreConfig["auth"]; apiKey: string };
+  | { service: "google" | "grok" | "gemini" | "openai"; apiKey: string }
+  | {
+      service: "score";
+      endpoint: string;
+      model: string;
+      auth: ScoreConfig["auth"];
+      apiKey: string;
+    };
 
 export type TestResult =
-  Verification | "connection_failed" | "authentication_failed" | "invalid_settings" | "timeout";
+  | Verification
+  | "connection_failed"
+  | "authentication_failed"
+  | "invalid_settings"
+  | "rate_limited"
+  | "timeout";
 
 const legacyFields = {
   language: "language",
@@ -72,6 +85,7 @@ export function defaultSettings(): Settings {
       grokVerification: null,
     },
     score: {
+      engine: "typesafe",
       endpoint: DEFAULT_SCORE_ENDPOINT,
       model: DEFAULT_SCORE_MODEL,
       auth: "bearer",
@@ -107,6 +121,10 @@ export function saveRecognitionSettings(
 
 export function saveScoreSettings(settings: ScoreConfig): Promise<Settings> {
   return invoke("save_score_settings", { settings });
+}
+
+export function selectScoreEngine(engine: ScoreEngine): Promise<Settings> {
+  return invoke("select_score_engine", { engine });
 }
 
 export function setScoreEnabled(enabled: boolean): Promise<Settings> {

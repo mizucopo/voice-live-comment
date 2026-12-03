@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ScoreEngine } from "./app-settings.js";
 
 export const DEFAULT_SCORE_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
 export const DEFAULT_SCORE_MODEL = "jev-latest";
@@ -52,9 +53,10 @@ export function scoreCriteriaError(input: string): string | undefined {
 }
 
 export async function scoreComment(
+  engine: ScoreEngine,
   body: string,
   authorChannelId?: string,
 ): Promise<number | undefined> {
-  const args = authorChannelId ? { body, authorChannelId } : { body };
+  const args = authorChannelId ? { engine, body, authorChannelId } : { engine, body };
   return (await invoke<number | null>("score_chat_comment", args)) ?? undefined;
 }

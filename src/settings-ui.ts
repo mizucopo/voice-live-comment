@@ -6,6 +6,7 @@ import {
   resetScoreCriteria,
   saveRecognitionSettings,
   saveScoreSettings,
+  selectScoreEngine,
   setScoreEnabled,
   testApi,
   unbanUser,
@@ -13,6 +14,7 @@ import {
   type BanSettings,
   type RecognitionSettings,
   type ScoreConfig,
+  type ScoreEngine,
   type Settings,
   type TestConfig,
   type TestResult,
@@ -21,6 +23,8 @@ import { scoreCriteriaError, scoreEndpointError, scoreModelError } from "./jev-s
 import { isValidDictionary } from "./utils/text.js";
 
 type Service = TestConfig["service"];
+type RecognitionService = "google" | "grok";
+type ScoreService = Exclude<Service, RecognitionService>;
 type RecognitionDetail = "language" | "threshold" | "wordBoost" | "dictionary";
 type ScoreEdit = "connection" | "model" | "criteria";
 type SettingsDialogHooks = {
@@ -29,7 +33,9 @@ type SettingsDialogHooks = {
   onBansChanged?: (settings: BanSettings) => void;
 };
 
-const services = ["google", "grok", "score"] as const;
+const recognitionServices = ["google", "grok"] as const;
+const scoreServices = { typesafe: "score", gemini: "gemini", openai: "openai" } as const;
+const services = [...recognitionServices, ...Object.values(scoreServices)];
 const AUTOSAVE_DELAY_MS = 300;
 const saveError = "設定を保存できませんでした。OSの認証情報保管も確認してください。";
 
@@ -78,6 +84,8 @@ export function initializeSettingsDialog({
     google: apiField("google"),
     grok: apiField("grok"),
     score: apiField("score"),
+    gemini: apiField("gemini"),
+    openai: apiField("openai"),
   };
   const pageStatus = element("settings-status");
   const credentialStatus = element("credential-status");
@@ -90,12 +98,19 @@ export function initializeSettingsDialog({
     dictionary: element<HTMLTextAreaElement>("dictionary"),
   };
   const scoreStatus = element("score-settings-status");
+  const scoreConnectionStatus = element("score-connection-status");
+  const scoreEngine = element<HTMLSelectElement>("score-engine");
+  const scoreEngineField = element("score-engine-field");
+  const typeSafeFields = element("score-typesafe-fields");
+  const cloudScoreFields = {
+    gemini: [element("score-gemini-fields"), element("score-gemini-help")],
+    openai: [element("score-openai-fields"), element("score-openai-help")],
+  };
   const scoreEndpoint = element<HTMLInputElement>("score-endpoint");
   const scoreModel = element<HTMLInputElement>("score-model");
   const scoreAuth = element<HTMLSelectElement>("score-auth");
   const scoreCriteria = element<HTMLTextAreaElement>("score-criteria");
   const scoreEnabled = element<HTMLInputElement>("score-enabled");
-  const scoreToggleHelp = element("score-toggle-help");
   const scoreToggleDescription = element("score-toggle-description");
   const resetScoreButton = element<HTMLButtonElement>("reset-score-criteria");
   const resetDialog = element<HTMLDialogElement>("reset-score-dialog");
@@ -110,12 +125,13 @@ export function initializeSettingsDialog({
   let ready = false;
   let closing = false;
   let scoreActionBusy = false;
+  let switchingEngine = false;
   let writes = Promise.resolve();
   let autosave: ReturnType<typeof setTimeout> | undefined;
   let saveProblems = 0;
   let scoreKeyEndpoint = "";
   const editedDetails = new Set<RecognitionDetail>();
-  const editedKeys = new Set<"google" | "grok">();
+  const editedKeys = new Set<RecognitionService>();
   const editedScore = new Set<ScoreEdit>();
   const invalidFields = new Map<HTMLElement, string>();
   const testsToDiscard = new Set<Service>();
@@ -158,9 +174,25 @@ export function initializeSettingsDialog({
     );
   }
 
+  function currentScoreService(): ScoreService {
+    return scoreServices[settings.score.engine];
+  }
+
+  function savedScoreConfig(): ScoreConfig {
+    const { engine, endpoint, model, auth, apiKey, criteria } = settings.score;
+    return { engine, endpoint, model, auth, apiKey, criteria };
+  }
+
   function scoreConfig(): ScoreConfig {
+    const saved = savedScoreConfig();
+    const service = currentScoreService();
+    const criteria = scoreCriteria.value.trim();
+    if (service !== "score") {
+      return { ...saved, apiKey: api[service].key.value.trim(), criteria };
+    }
     const auth = scoreAuth.value === "none" ? "none" : "bearer";
     return {
+      engine: saved.engine,
       endpoint: scoreEndpoint.value.trim(),
       model: scoreModel.value.trim(),
       auth,
@@ -170,16 +202,17 @@ export function initializeSettingsDialog({
   }
 
   function scoreMatchesSaved(): boolean {
-    const { endpoint, auth, apiKey } = scoreConfig();
+    const { endpoint, model, auth, apiKey } = scoreConfig();
     return (
       endpoint === settings.score.endpoint &&
+      model === settings.score.model &&
       auth === settings.score.auth &&
       apiKey === settings.score.apiKey
     );
   }
 
   function savedVerification(service: Service): TestResult | undefined {
-    if (service === "score") {
+    if (service === currentScoreService()) {
       return scoreMatchesSaved() ? (settings.score.verification ?? undefined) : undefined;
     }
     if (service === "google" && api.google.key.value.trim() === settings.recognition.googleKey) {
@@ -207,7 +240,7 @@ export function initializeSettingsDialog({
     field.button.setAttribute(
       "aria-disabled",
       String(
-        (field.key.disabled && !noAuth) ||
+        (noAuth ? scoreEndpoint.disabled : field.key.disabled) ||
           !ready ||
           closing ||
           field.pending !== undefined ||
@@ -221,6 +254,7 @@ export function initializeSettingsDialog({
       authentication_failed: "認証に失敗しました。",
       invalid_settings: "接続先またはキーを確認してください。",
       timeout: "接続がタイムアウトしました。",
+      rate_limited: "API の利用制限に達しました。時間をおいて再試行してください。",
     };
     showStatus(
       field.status,
@@ -242,36 +276,46 @@ export function initializeSettingsDialog({
     for (const field of [detailFields.language, detailFields.threshold, detailFields.wordBoost]) {
       field.disabled = recognitionBlocked;
     }
-    for (const service of ["google", "grok"] as const) {
+    for (const service of recognitionServices) {
       api[service].key.disabled = recognitionBlocked || api[service].accepting;
     }
     detailFields.dictionary.disabled = blocked;
 
-    const noAuth = scoreAuth.value === "none";
-    scoreModel.disabled = scoreCriteria.disabled = blocked;
-    scoreEndpoint.disabled = scoreAuth.disabled = blocked || api.score.accepting;
-    api.score.key.disabled = scoreEndpoint.disabled || noAuth;
-    resetScoreButton.disabled = blocked || scoreActionBusy;
+    const activeScoreService = currentScoreService();
+    const scoreBlocked = blocked || switchingEngine;
+    const connectionBlocked = scoreBlocked || api[activeScoreService].accepting;
+    const typeSafe = activeScoreService === "score";
+    scoreEngine.disabled = connectionBlocked;
+    scoreEngineField.classList.toggle("settings-full-width", typeSafe);
+    typeSafeFields.hidden = !typeSafe;
+    const typeSafeBlocked = connectionBlocked || !typeSafe;
+    scoreEndpoint.disabled = typeSafeBlocked;
+    scoreModel.disabled = typeSafeBlocked;
+    scoreAuth.disabled = typeSafeBlocked;
+    api.score.key.disabled = scoreEndpoint.disabled || scoreAuth.value === "none";
+    for (const cloud of ["gemini", "openai"] as const) {
+      const inactive = activeScoreService !== cloud;
+      for (const field of cloudScoreFields[cloud]) field.hidden = inactive;
+      api[cloud].key.disabled = connectionBlocked || inactive;
+    }
+    scoreCriteria.disabled = scoreBlocked;
+    resetScoreButton.disabled = scoreBlocked || scoreActionBusy;
     closeButton.disabled = closing;
     for (const service of services) renderApiField(service);
 
     const canEnableScore = settings.score.verification !== null && scoreMatchesSaved();
     scoreEnabled.checked = canEnableScore && settings.score.enabled;
     scoreEnabled.disabled =
-      blocked ||
+      scoreBlocked ||
       scoreActionBusy ||
       !canEnableScore ||
       localStorage.getItem("speech-mode") === "off";
-    const showToggleHelp = ready && noAuth && !canEnableScore;
+    const showToggleHelp = ready && !switchingEngine && !canEnableScore;
     scoreToggleDescription.hidden = !showToggleHelp;
     if (showToggleHelp) {
-      scoreToggleHelp.tabIndex = 0;
-      scoreToggleHelp.setAttribute("role", "group");
-      scoreToggleHelp.setAttribute("aria-describedby", scoreToggleDescription.id);
+      scoreEnabled.setAttribute("aria-describedby", scoreToggleDescription.id);
     } else {
-      scoreToggleHelp.removeAttribute("tabindex");
-      scoreToggleHelp.removeAttribute("role");
-      scoreToggleHelp.removeAttribute("aria-describedby");
+      scoreEnabled.removeAttribute("aria-describedby");
     }
   }
 
@@ -355,11 +399,14 @@ export function initializeSettingsDialog({
     }
 
     if (editedScore.size) {
+      const edits = [...editedScore];
       const draft: Partial<ScoreConfig> = {};
       const next = scoreConfig();
+      const connectionEdited = editedScore.has("connection") || editedScore.has("model");
+      const criteriaEdited = editedScore.has("criteria");
       if (editedScore.has("connection")) {
-        const error = scoreEndpointError(next.endpoint);
-        recordValidation(scoreEndpoint, error);
+        const error = next.engine === "typesafe" ? scoreEndpointError(next.endpoint) : undefined;
+        if (next.engine === "typesafe") recordValidation(scoreEndpoint, error);
         if (!error) {
           draft.endpoint = next.endpoint;
           draft.auth = next.auth;
@@ -378,22 +425,27 @@ export function initializeSettingsDialog({
       }
       editedScore.clear();
       void write(async () => {
-        const { endpoint, model, auth, apiKey, criteria } = settings.score;
-        const previous = { endpoint, model, auth, apiKey, criteria };
+        const previous = savedScoreConfig();
         let failed = false;
         try {
+          if (previous.engine !== next.engine) throw new Error("Scoring engine changed");
           if (
             Object.entries(draft).some(
               ([key, value]) => previous[key as keyof ScoreConfig] !== value,
             )
           ) {
             settings = await saveScoreSettings({ ...previous, ...draft });
-            if (draft.auth === "none" && scoreAuth.value === "none") api.score.key.value = "";
+            if (next.engine === "typesafe" && draft.auth === "none" && scoreAuth.value === "none") {
+              api.score.key.value = "";
+            }
           }
         } catch {
           failed = true;
+          for (const edit of edits) editedScore.add(edit);
         }
-        reportSave(scoreStatus, [scoreEndpoint, scoreModel, scoreCriteria], failed);
+        if (connectionEdited)
+          reportSave(scoreConnectionStatus, [scoreEndpoint, scoreModel], failed);
+        if (criteriaEdited) reportSave(scoreStatus, [scoreCriteria], failed);
       });
     }
   }
@@ -408,7 +460,7 @@ export function initializeSettingsDialog({
     testsToDiscard.delete(service);
   }
 
-  function changeApiConfig(service: Service): void {
+  function invalidateTest(service: Service): void {
     const field = api[service];
     if (testsToDiscard.has(service)) {
       void write(async () => {
@@ -422,10 +474,15 @@ export function initializeSettingsDialog({
       });
     }
     field.revision++;
+  }
+
+  function changeApiConfig(service: Service, scoreEdit: ScoreEdit = "connection"): void {
+    const field = api[service];
+    invalidateTest(service);
     field.result = undefined;
     field.error = "";
-    if (service === "score") editedScore.add("connection");
-    else editedKeys.add(service);
+    if (service === "google" || service === "grok") editedKeys.add(service);
+    else editedScore.add(scoreEdit);
     scheduleAutosave();
     render();
   }
@@ -436,14 +493,14 @@ export function initializeSettingsDialog({
 
     let config: TestConfig;
     if (service === "score") {
-      const { endpoint, auth, apiKey } = scoreConfig();
-      const error = scoreEndpointError(endpoint);
+      const { endpoint, model, auth, apiKey } = scoreConfig();
+      const error = scoreEndpointError(endpoint) ?? scoreModelError(model);
       if (error) {
         field.error = error;
         renderApiField(service);
         return;
       }
-      config = { service, endpoint, auth, apiKey };
+      config = { service, endpoint, model, auth, apiKey };
     } else {
       config = { service, apiKey: field.key.value.trim() };
     }
@@ -485,9 +542,9 @@ export function initializeSettingsDialog({
     }
   }
 
-  function onInput(field: HTMLElement, handler: () => void): void {
+  function onInput(field: HTMLInputElement | HTMLTextAreaElement, handler: () => void): void {
     const changed = () => {
-      if (ready && !closing) handler();
+      if (ready && !closing && !field.disabled) handler();
     };
     field.addEventListener("input", (event) => {
       if (!(event instanceof InputEvent && event.isComposing)) changed();
@@ -522,17 +579,58 @@ export function initializeSettingsDialog({
     changeApiConfig("score");
   });
   scoreAuth.addEventListener("change", () => {
-    if (ready && !closing) changeApiConfig("score");
+    if (!scoreAuth.disabled) changeApiConfig("score");
   });
-  for (const [name, field] of [
-    ["model", scoreModel],
-    ["criteria", scoreCriteria],
-  ] as const) {
-    onInput(field, () => {
-      editedScore.add(name);
-      scheduleAutosave();
-    });
+  onInput(scoreModel, () => changeApiConfig("score", "model"));
+  onInput(scoreCriteria, () => {
+    editedScore.add("criteria");
+    scheduleAutosave();
+  });
+
+  function showScoreConnection(): void {
+    const { engine, endpoint, model, auth, apiKey } = settings.score;
+    scoreEngine.value = engine;
+    scoreEndpoint.value = scoreKeyEndpoint = endpoint;
+    scoreModel.value = model;
+    scoreAuth.value = auth;
+    const current = currentScoreService();
+    for (const service of Object.values(scoreServices)) {
+      api[service].key.value = service === current ? apiKey : "";
+    }
   }
+
+  scoreEngine.addEventListener("change", () => {
+    const engine = scoreEngine.value as ScoreEngine;
+    if (scoreEngine.disabled || engine === settings.score.engine) return;
+    invalidateTest(currentScoreService());
+    switchingEngine = true;
+    flushAutosave();
+    render();
+    void write(async () => {
+      if (
+        editedScore.size > 0 ||
+        [scoreEndpoint, scoreModel, scoreCriteria].some((field) => invalidFields.has(field))
+      ) {
+        scoreEngine.value = settings.score.engine;
+        switchingEngine = false;
+        render();
+        return;
+      }
+      let failed = false;
+      try {
+        settings = await selectScoreEngine(engine);
+        showScoreConnection();
+        recordValidation(scoreEndpoint);
+        recordValidation(scoreModel);
+      } catch {
+        scoreEngine.value = settings.score.engine;
+        failed = true;
+      } finally {
+        switchingEngine = false;
+        reportSave(scoreConnectionStatus, [scoreEndpoint, scoreModel], failed);
+      }
+    });
+  });
 
   function writeScoreAction(operation: () => Promise<void>): void {
     scoreActionBusy = true;
@@ -545,7 +643,7 @@ export function initializeSettingsDialog({
         failed = true;
       } finally {
         scoreActionBusy = false;
-        reportSave(scoreStatus, [scoreEndpoint, scoreModel, scoreCriteria], failed);
+        reportSave(scoreStatus, [scoreCriteria], failed);
       }
     });
   }
@@ -628,11 +726,7 @@ export function initializeSettingsDialog({
       }
       api.google.key.value = settings.recognition.googleKey;
       api.grok.key.value = settings.recognition.grokKey;
-      api.score.key.value = settings.score.apiKey;
-      scoreEndpoint.value = settings.score.endpoint;
-      scoreKeyEndpoint = settings.score.endpoint;
-      scoreModel.value = settings.score.model;
-      scoreAuth.value = settings.score.auth;
+      showScoreConnection();
       scoreCriteria.value = settings.score.criteria;
       ready = true;
     } catch {
@@ -648,6 +742,7 @@ export function initializeSettingsDialog({
     showStatus(recognitionStatus);
     showStatus(recognitionKeysStatus);
     showStatus(scoreStatus);
+    showStatus(scoreConnectionStatus);
     showStatus(bannedUsersStatus);
     bannedUsers.replaceChildren();
     bannedUsersEmpty.hidden = true;
