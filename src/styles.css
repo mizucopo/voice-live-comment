@@ -106,48 +106,35 @@ button.primary:hover:not(:disabled) {
 
 .connection,
 .connection-form,
-.destination {
-  display: flex;
+.connection-actions {
   gap: 0.8rem;
-  align-items: center;
 }
 
 .connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   padding: 1rem 0;
 }
 
 .connection-form {
-  flex: 1 0 32rem;
-  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 0.35rem;
 }
 
 .connection-form label {
-  flex-shrink: 0;
   font-weight: 660;
 }
 
-.connection-form input {
-  flex: 1;
-  width: 0;
+.connection-actions {
+  display: flex;
 }
 
 .destination {
-  min-height: 2.55rem;
-  max-width: 48%;
-  flex-wrap: wrap;
-  column-gap: 0.65rem;
-  row-gap: 0;
+  grid-column: 2 / -1;
   overflow-wrap: anywhere;
-  border-left: 1px solid var(--line);
-  padding-left: 0.85rem;
-}
-
-.settings-link {
-  margin-inline-start: auto;
-}
-
-#settings-error {
-  flex-basis: 100%;
 }
 
 button.icon-button {
@@ -838,23 +825,6 @@ legend {
     padding-inline: 1rem;
   }
 
-  .connection {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.3rem;
-  }
-
-  .settings-link {
-    grid-area: 1 / 2;
-  }
-
-  .destination {
-    min-height: 0;
-    max-width: 100%;
-    padding-left: 0;
-    border: 0;
-  }
-
   .chat,
   .voice {
     padding-inline: 0.75rem;
@@ -869,9 +839,5 @@ legend {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 0.35rem;
-  }
-
-  #language-help {
-    inset-inline: 0 auto;
   }
 }
