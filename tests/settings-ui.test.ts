@@ -364,10 +364,16 @@ describe("設定モーダル", () => {
   it("認証なしでも明示した疎通テストだけを行い、合格しても絞り込みを自動で有効にしない", async () => {
     stored.score.apiKey = "saved-key";
     await open();
+    const keyField = find("score-key-field");
+    expect(keyField.hidden).toBe(false);
+    expect(find("score-auth-help").closest("#score-key-field")).toBe(keyField);
+    const testButton = find("test-score");
     enter("score-auth", "none", "change");
     const toggle = find<HTMLInputElement>("score-enabled");
     expect(toggle.disabled).toBe(true);
-    expect(find("score-toggle-description").hidden).toBe(false);
+    expect(keyField.hidden).toBe(true);
+    expect(testButton.closest("[hidden]")).toBeNull();
+    expect(testButton.getAttribute("aria-disabled")).toBe("false");
 
     const acceptance = pending<Settings>();
     invoke.mockImplementation(async (command, args) => {
@@ -398,6 +404,7 @@ describe("設定モーダル", () => {
     await vi.waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
     expect(find("score-test-result").textContent).toBe("接続のみ確認（認証なし）");
+    expect(find("score-test-result").closest("[hidden]")).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("set_score_enabled", expect.anything());
 
     toggle.click();
@@ -409,6 +416,13 @@ describe("設定モーダル", () => {
     localStorage.setItem("speech-mode", "off");
     await open();
     expect(toggle.disabled).toBe(true);
+    expect(keyField.hidden).toBe(true);
+    enter("score-auth", "bearer", "change");
+    expect(keyField.hidden).toBe(false);
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    expect(testButton.getAttribute("aria-disabled")).toBe("true");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
   });
 
   it("採点先を変えても以前の接続先のキーを新しい接続先の保存やテストに使わない", async () => {
@@ -456,12 +470,16 @@ describe("設定モーダル", () => {
     expect(find("score-typesafe-fields").hidden).toBe(true);
     expect(find("score-gemini-fields").hidden).toBe(false);
     expect(find("score-openai-fields").hidden).toBe(true);
-    expect(find("score-gemini-help").textContent).toContain("Google Cloud STT とは別");
+    expect(
+      document.querySelector("#score-gemini-help, #score-gemini-fields .help-icon"),
+    ).toBeNull();
     await selectEngine("openai");
     expect(find("score-typesafe-fields").hidden).toBe(true);
     expect(find("score-gemini-fields").hidden).toBe(true);
     expect(find("score-openai-fields").hidden).toBe(false);
-    expect(find("score-openai-help").textContent).toContain("特典残高がない場合");
+    expect(
+      document.querySelector("#score-openai-help, #score-openai-fields .help-icon"),
+    ).toBeNull();
   });
 
   it("採点基準を共用し、エンジンごとにキーと確認状態を保持する", async () => {

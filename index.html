@@ -67,28 +67,35 @@
               </select>
               <button id="refresh-mics" type="button">更新</button>
             </div>
-            <label for="provider">音声認識</label>
-            <select id="provider" aria-describedby="provider-status">
-              <option value="google" disabled>Google Cloud STT</option>
-              <option value="grok" disabled>Grok STT</option>
-              <option value="apple" disabled hidden>Apple（ローカル）</option>
-              <option value="windows" disabled hidden>Windows（ローカル・実験機能）</option>
-              <option value="" disabled hidden>音声認識サービスを選択</option>
-            </select>
-            <p id="provider-status" role="status" hidden></p>
-            <div id="apple-settings" hidden>
-              <p id="apple-status" role="status"></p>
-              <p id="apple-privacy" hidden>音声は端末内で処理されます。</p>
-              <button id="apple-download" type="button" hidden>日本語モデルをダウンロード</button>
-            </div>
             <label for="input-level">入力レベル</label>
             <meter id="input-level" min="0" max="1" value="0">0</meter>
           </div>
 
           <div class="recognition">
             <p id="recognition-status" role="status">停止中</p>
-            <button id="toggle-recognition" type="button">認識を開始</button>
+            <div
+              id="recognition-start-control"
+              class="tooltip-host"
+              role="group"
+              aria-describedby="recognition-start-help"
+            >
+              <button
+                id="toggle-recognition"
+                type="button"
+                aria-describedby="recognition-start-help recognition-start-status"
+                disabled
+              >
+                認識を開始
+              </button>
+              <span
+                id="recognition-start-help"
+                class="tooltip tooltip-right"
+                role="tooltip"
+                hidden
+              ></span>
+            </div>
           </div>
+          <p id="recognition-start-status" role="status" hidden></p>
           <p id="shortcut" class="shortcut"></p>
           <p id="recognition-error" class="error" role="status" hidden></p>
 
@@ -270,9 +277,25 @@
                   <option value="none">認証なし</option>
                 </select>
               </div>
-              <div class="settings-field settings-full-width">
-                <label for="score-key">API キー</label>
-                <div class="api-key-row">
+              <div class="api-key-row settings-full-width">
+                <div id="score-key-field" class="settings-field">
+                  <div class="label-with-help">
+                    <label for="score-key">API キー</label>
+                    <span class="tooltip-host">
+                      <span
+                        class="help-icon"
+                        role="img"
+                        tabindex="0"
+                        aria-label="API キーのヘルプ"
+                        aria-describedby="score-auth-help"
+                        >!</span
+                      >
+                      <span id="score-auth-help" class="tooltip" role="tooltip">
+                        接続先で発行した API
+                        キーを入力し、疎通テストを実行してください。認証なしの場合は入力不要です。
+                      </span>
+                    </span>
+                  </div>
                   <div class="tooltip-host key-entry">
                     <input
                       id="score-key"
@@ -285,21 +308,26 @@
                       疎通テストに合格するまで、このAPIは有効になりません。
                     </span>
                   </div>
-                  <div class="tooltip-host">
-                    <button
-                      id="test-score"
-                      class="icon-button"
-                      type="button"
-                      aria-label="TypeSafe / OpenJev の疎通テスト"
-                      aria-disabled="true"
-                    >
-                      <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
-                    </button>
-                    <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
-                  </div>
                 </div>
-                <p id="score-test-result" class="api-test-result" role="status" hidden></p>
+                <div class="tooltip-host score-test-control">
+                  <button
+                    id="test-score"
+                    class="icon-button"
+                    type="button"
+                    aria-label="TypeSafe / OpenJev の疎通テスト"
+                    aria-disabled="true"
+                  >
+                    <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
+                  </button>
+                  <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+                </div>
               </div>
+              <p
+                id="score-test-result"
+                class="api-test-result settings-full-width"
+                role="status"
+                hidden
+              ></p>
               <p class="settings-help settings-full-width">
                 Jev／System One 互換の採点用エンドポイントを指定します。認証なしも選べます。
               </p>
@@ -336,10 +364,6 @@
                 <p id="gemini-test-result" class="api-test-result" role="status" hidden></p>
               </div>
             </div>
-            <p id="score-gemini-help" class="settings-help settings-full-width" hidden>
-              モデル gemini-decision-1 と公式エンドポイントを使用します。Google Cloud STT とは別の
-              Gemini API キーを使用します。
-            </p>
             <div id="score-openai-fields" hidden>
               <div class="settings-field">
                 <label for="openai-key">OpenAI API キー</label>
@@ -372,10 +396,6 @@
                 <p id="openai-test-result" class="api-test-result" role="status" hidden></p>
               </div>
             </div>
-            <p id="score-openai-help" class="settings-help settings-full-width" hidden>
-              モデル gpt-6-luna
-              と公式エンドポイントを使用します。特典APIクレジットを有効化した場合は、紐付けたAPI組織のキーを使用します。通常のAPI課金でも利用できます。特典残高がない場合は、API組織側の課金設定に従います。
-            </p>
             <p id="score-connection-status" class="settings-feedback" role="status" hidden></p>
           </form>
         </section>
@@ -383,17 +403,66 @@
         <section aria-labelledby="recognition-settings-heading">
           <h2 id="recognition-settings-heading">音声認識の詳細設定</h2>
           <div class="settings-grid">
-            <div class="settings-field">
-              <label for="language">言語コード</label>
-              <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
-              <p class="settings-help">Google Cloud STT／Grok STT</p>
+            <div class="settings-field settings-select settings-full-width">
+              <label for="provider">音声認識エンジン</label>
+              <select id="provider" aria-describedby="provider-status" disabled>
+                <option value="google" disabled>Google Cloud STT</option>
+                <option value="grok" disabled>Grok STT</option>
+                <option value="apple" disabled hidden>Apple（ローカル）</option>
+                <option value="windows" disabled hidden>Windows（ローカル・実験機能）</option>
+                <option value="" disabled hidden>音声認識サービスを選択</option>
+              </select>
+            </div>
+            <p
+              id="provider-status"
+              class="settings-help settings-full-width"
+              role="status"
+              hidden
+            ></p>
+            <div id="apple-settings" class="settings-help settings-full-width" hidden>
+              <p id="apple-status" role="status"></p>
+              <p id="apple-privacy" hidden>音声は端末内で処理されます。</p>
+              <button id="apple-download" type="button" hidden>日本語モデルをダウンロード</button>
             </div>
             <div class="settings-field">
-              <label for="threshold">認識音量しきい値</label>
+              <div class="label-with-help">
+                <label for="threshold">認識音量しきい値</label>
+                <span class="tooltip-host">
+                  <span
+                    class="help-icon"
+                    role="img"
+                    tabindex="0"
+                    aria-label="認識音量しきい値のヘルプ"
+                    aria-describedby="threshold-help"
+                    >!</span
+                  >
+                  <span id="threshold-help" class="tooltip" role="tooltip"
+                    >0 にすると音量による除外なし</span
+                  >
+                </span>
+              </div>
               <input id="threshold" type="number" min="0" max="1" step="0.01" />
-              <p class="settings-help">0 にすると音量による除外なし</p>
             </div>
             <div class="settings-field">
+              <div class="label-with-help">
+                <label for="language">言語コード</label>
+                <span class="tooltip-host">
+                  <span
+                    class="help-icon"
+                    role="img"
+                    tabindex="0"
+                    aria-label="言語コードのヘルプ"
+                    aria-describedby="language-help"
+                    >!</span
+                  >
+                  <span id="language-help" class="tooltip tooltip-right" role="tooltip"
+                    >Google Cloud STT／Grok STT 向け</span
+                  >
+                </span>
+              </div>
+              <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
+            </div>
+            <div class="settings-field settings-full-width">
               <div class="label-with-help">
                 <label for="word-boost">ワードブースト</label>
                 <span class="tooltip-host">
@@ -411,9 +480,9 @@
                   </span>
                 </span>
               </div>
-              <textarea id="word-boost" rows="2" placeholder="Grok STT · 1 行に 1 語"></textarea>
+              <textarea id="word-boost" rows="5" placeholder="Grok STT · 1 行に 1 語"></textarea>
             </div>
-            <div class="settings-field">
+            <div class="settings-field settings-full-width">
               <div class="label-with-help">
                 <label for="dictionary">カスタム辞書</label>
                 <span class="tooltip-host">
@@ -425,13 +494,12 @@
                     aria-describedby="dictionary-help"
                     >!</span
                   >
-                  <span id="dictionary-help" class="tooltip tooltip-right" role="tooltip">
-                    認識後の文字を指定した表記に置き換えます。例：誤認識→正しい表記。対応：Google
-                    Cloud STT、Grok STT、Apple（ローカル）。
+                  <span id="dictionary-help" class="tooltip" role="tooltip">
+                    認識結果を指定した表記に置き換えます。1行に1件、誤認識→正しい表記の形式で入力してください。
                   </span>
                 </span>
               </div>
-              <textarea id="dictionary" rows="2" placeholder="誤認識→正しい表記"></textarea>
+              <textarea id="dictionary" rows="5" placeholder="誤認識→正しい表記"></textarea>
             </div>
             <p id="recognition-settings-status" class="settings-feedback" role="status" hidden></p>
           </div>
@@ -440,21 +508,51 @@
         <section aria-labelledby="readout-settings-heading">
           <div class="readout-settings-header">
             <h2 id="readout-settings-heading">読み上げ設定</h2>
-            <label class="switch">
-              <span>混雑時のみスコアで絞る</span>
-              <input id="score-enabled" type="checkbox" role="switch" disabled />
-            </label>
+            <div class="label-with-help">
+              <label for="score-enabled">混雑時のみスコアで絞る</label>
+              <span class="tooltip-host">
+                <span
+                  class="help-icon"
+                  role="img"
+                  tabindex="0"
+                  aria-label="混雑時のスコア絞り込みのヘルプ"
+                  aria-describedby="score-toggle-help"
+                  >!</span
+                >
+                <span id="score-toggle-help" class="tooltip tooltip-right" role="tooltip"
+                  >選択した採点APIの疎通テストに合格すると有効にできます。</span
+                >
+              </span>
+              <span class="switch">
+                <input
+                  id="score-enabled"
+                  type="checkbox"
+                  role="switch"
+                  aria-describedby="score-toggle-help"
+                  disabled
+                />
+              </span>
+            </div>
           </div>
-          <p id="score-toggle-description" class="settings-help" hidden>
-            選択した採点APIの疎通テストに合格すると有効にできます。
-          </p>
           <div class="settings-field criteria-field">
-            <label for="score-criteria">採点基準（低い順）</label>
+            <div class="label-with-help">
+              <label for="score-criteria">採点基準（低い順）</label>
+              <span class="tooltip-host">
+                <span
+                  class="help-icon"
+                  role="img"
+                  tabindex="0"
+                  aria-label="採点基準のヘルプ"
+                  aria-describedby="score-criteria-help"
+                  >!</span
+                >
+                <span id="score-criteria-help" class="tooltip" role="tooltip"
+                  >混雑時は、選択した採点エンジンにコメント本文と採点基準のみを送信します。</span
+                >
+              </span>
+            </div>
             <textarea id="score-criteria" rows="5" required></textarea>
             <div class="criteria-actions">
-              <p class="settings-help">
-                混雑時は、選択した採点エンジンにコメント本文と採点基準のみを送信します。
-              </p>
               <button id="reset-score-criteria" type="button">採点基準を初期値に戻す</button>
             </div>
           </div>

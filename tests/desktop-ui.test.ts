@@ -157,6 +157,13 @@ async function closeOptions(): Promise<void> {
   await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(false));
 }
 
+function selectProvider(value: string): void {
+  const provider = find<HTMLSelectElement>("#settings-dialog #provider");
+  expect(provider.disabled).toBe(false);
+  provider.value = value;
+  provider.dispatchEvent(new Event("change"));
+}
+
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
@@ -188,6 +195,8 @@ describe("音声認識サービスの選択", () => {
     "shows the options for %s and blocks unverified cloud services",
     async (userAgent, expected) => {
       await openOnDesktop(userAgent);
+      expect(find("main").querySelector("#provider, #provider-status, #apple-settings")).toBeNull();
+      await openOptions();
       const provider = find<HTMLSelectElement>("#provider");
       const options = Array.from(provider.options).filter((option) => option.value !== "");
       expect(options.map((option) => option.value)).toEqual(expected);
@@ -215,6 +224,7 @@ describe("音声認識サービスの選択", () => {
     ["X11; Linux x86_64", "windows", "保存した Windows（ローカル・実験機能）"],
     ["Macintosh", "apple", "macOS 26 以降が必要です"],
     ["Macintosh", "other", "保存した音声認識サービスを利用できません"],
+    ["X11; Linux x86_64", "google", "疎通テストを確認してください"],
   ])("requires a new choice on %s when %s is unavailable", async (userAgent, saved, reason) => {
     mocks.invoke.mockImplementation(async (command) => {
       if (command === "apple_model")
@@ -255,10 +265,18 @@ describe("音声認識サービスの選択", () => {
     expect(keydown.defaultPrevented).toBe(true);
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
-    provider.value = "grok";
-    provider.dispatchEvent(new Event("change"));
+    const startHelp = find('#recognition-start-control > #recognition-start-help[role="tooltip"]');
+    expect(start.parentElement?.tabIndex).toBe(0);
+    expect(startHelp.hidden).toBe(false);
+    expect(startHelp.textContent).toBe("設定で音声認識エンジンを選択してください。");
+    expect(find("#recognition-start-status").hidden).toBe(true);
+    await openOptions();
+    selectProvider("grok");
     expect(find("#provider-status").textContent).not.toContain("保存した");
     expect(localStorage.getItem("provider")).toBe("grok");
+    await closeOptions();
+    expect(startHelp.hidden).toBe(true);
+    expect(start.parentElement?.tabIndex).toBe(-1);
     start.click();
     await vi.waitFor(() =>
       expect(mocks.startRecognition).toHaveBeenCalledWith(
@@ -281,15 +299,23 @@ describe("音声認識サービスの選択", () => {
     });
 
     settings.recognition.googleKey = "google-test-key";
-    settings.recognition.googleVerification = "connected";
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "test_api") return { result: "connected", testId: 1 };
+      if (command === "accept_api_test") {
+        settings.recognition.googleVerification = "connected";
+        return structuredClone(settings);
+      }
+      return desktopCommand(command, args);
+    });
     await openOptions();
-    await closeOptions();
+    expect(google.disabled).toBe(true);
+    find<HTMLButtonElement>("#test-google").click();
     await vi.waitFor(() => expect(google.disabled).toBe(false));
     expect(grok.disabled).toBe(true);
     expect(provider.value).toBe("");
 
-    provider.value = "google";
-    provider.dispatchEvent(new Event("change"));
+    selectProvider("google");
+    await closeOptions();
     await restartDesktop();
     expect(find<HTMLSelectElement>("#provider").value).toBe("google");
 
@@ -322,16 +348,18 @@ describe("Apple（ローカル）のモデル", () => {
     settings.recognition.grokKey = "test-key";
     settings.recognition.grokVerification = "authenticated";
     await openOnDesktop("Macintosh");
+    await openOptions();
 
     const provider = find<HTMLSelectElement>("#provider");
     expect(provider.value).toBe("");
     expect(find<HTMLOptionElement>('#provider option[value="apple"]').disabled).toBe(false);
-    provider.value = "apple";
-    provider.dispatchEvent(new Event("change"));
+    selectProvider("apple");
     const start = find<HTMLButtonElement>("#toggle-recognition");
     const download = find<HTMLButtonElement>("#apple-download");
     expect(document.querySelector("#api-key")).toBeNull();
     expect(start.disabled).toBe(true);
+    expect(find("#recognition-start-status").textContent).toContain("モデルの状態を確認");
+    expect(find("#recognition-start-help").hidden).toBe(true);
 
     await vi.waitFor(() => expect(download.disabled).toBe(false));
     download.click();
@@ -343,6 +371,7 @@ describe("Apple（ローカル）のモデル", () => {
 
     download.click();
     await vi.waitFor(() => expect(start.disabled).toBe(false));
+    await closeOptions();
     start.click();
     await vi.waitFor(() =>
       expect(mocks.startRecognition).toHaveBeenCalledWith(
@@ -350,9 +379,9 @@ describe("Apple（ローカル）のモデル", () => {
       ),
     );
 
-    await vi.waitFor(() => expect(provider.disabled).toBe(false));
-    provider.value = "grok";
-    provider.dispatchEvent(new Event("change"));
+    await openOptions();
+    selectProvider("grok");
+    await closeOptions();
     expect(localStorage.getItem("provider")).toBe("grok");
     start.click();
     await vi.waitFor(() =>
@@ -448,6 +477,8 @@ describe("メイン画面の設定", () => {
   it("配信とコメント一覧を維持し、読み上げと認識を停止して現在の設定で再開する", async () => {
     settings.recognition.grokKey = "test-key";
     settings.recognition.grokVerification = "authenticated";
+    settings.recognition.googleKey = "google-test-key";
+    settings.recognition.googleVerification = "connected";
     localStorage.setItem("provider", "grok");
     await openOnDesktop("X11; Linux x86_64");
     let speechFinished: (() => void) | undefined;
@@ -499,12 +530,13 @@ describe("メイン画面の設定", () => {
     expect(mocks.startRecognition).toHaveBeenCalledOnce();
 
     comment("閉じる直前のコメント");
+    selectProvider("google");
     settings.recognition.language = "en-US";
     settings.recognition.dictionary = "誤認識→修正";
     await closeOptions();
     await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledTimes(2));
     expect(mocks.startRecognition).toHaveBeenLastCalledWith(
-      expect.objectContaining({ provider: "grok", language: "en-US" }),
+      expect.objectContaining({ provider: "google", language: "en-US" }),
     );
     mocks.recognize("誤認識");
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("修正");
@@ -535,6 +567,10 @@ describe("メイン画面の設定", () => {
     ).toBeNull();
     settings.recognition.grokVerification = null;
     await closeOptions();
+    await vi.waitFor(() =>
+      expect(find<HTMLButtonElement>("#toggle-recognition").disabled).toBe(true),
+    );
+    expect(find("#recognition-start-help").textContent).toContain("設定で音声認識エンジンを選択");
 
     snapshot = {
       ...initialSnapshot,
