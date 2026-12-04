@@ -65,12 +65,17 @@ function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: 
 
 export class ChatView {
   private readonly rows = new Map<string, ReturnType<typeof createRow>>();
-  private scrollCorrection: { position: number; remainder: number } | undefined;
+  private pausedViewport: { position: number; remainder: number } | undefined;
 
   constructor(
     private readonly list: HTMLOListElement,
     private readonly openBanDialog: OpenBanDialog,
   ) {}
+
+  openMessageId(): string | undefined {
+    return this.list.querySelector(".chat-actions[open]")?.closest<HTMLLIElement>(".chat-row")
+      ?.dataset.messageId;
+  }
 
   private findAnchor(nextIds: ReadonlySet<string>) {
     const rows = Array.from(this.list.querySelectorAll<HTMLLIElement>(".chat-row"));
@@ -92,12 +97,11 @@ export class ChatView {
 
   render(messages: ChatMessage[]): void {
     const { list } = this;
-    // scrollTop can be fractional, while scrollHeight and clientHeight are rounded.
     const scrollTop = list.scrollTop;
-    const following = list.scrollHeight - list.clientHeight - scrollTop < 1;
-    const remainder =
-      this.scrollCorrection?.position === scrollTop ? this.scrollCorrection.remainder : 0;
-    this.scrollCorrection = undefined;
+    // A render can bring a paused viewport to the bottom by removing rows.
+    const paused = this.pausedViewport?.position === scrollTop ? this.pausedViewport : undefined;
+    const following = !paused && list.scrollHeight - list.clientHeight - scrollTop <= 1;
+    this.pausedViewport = undefined;
     const nextIds = new Set(messages.map((message) => message.id));
     const anchor = following ? undefined : this.findAnchor(nextIds);
 
@@ -125,11 +129,14 @@ export class ChatView {
       list.scrollTop = list.scrollHeight;
     } else if (anchor) {
       const desired =
-        list.scrollTop + anchor.row.getBoundingClientRect().top - anchor.top + remainder;
+        list.scrollTop +
+        anchor.row.getBoundingClientRect().top -
+        anchor.top +
+        (paused?.remainder ?? 0);
       const target = Math.max(0, Math.min(desired, list.scrollHeight - list.clientHeight));
       list.scrollTop = target;
       // WebViews may round scrollTop writes. Carry the lost fraction until the user scrolls.
-      this.scrollCorrection = { position: list.scrollTop, remainder: target - list.scrollTop };
+      this.pausedViewport = { position: list.scrollTop, remainder: target - list.scrollTop };
     } else {
       list.scrollTop = 0;
     }

@@ -521,7 +521,7 @@ async function pollChat(active: Connection): Promise<void> {
 }
 
 function renderChat(): void {
-  const rows = chat.visibleMessages(savingBanChannelId);
+  const rows = chat.visibleMessages(savingBanChannelId, chatView.openMessageId());
   chatView.render(rows);
   chatEmpty.textContent = snapshot?.ready
     ? "表示できるコメントはまだありません。"

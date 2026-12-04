@@ -805,11 +805,11 @@ describe("アプリ内BAN", () => {
     expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
   }
 
-  it("最下部で新着に追従し、過去の行とBAN操作を保ち、最下部で追従を再開する", async () => {
+  function layoutChat(rowHeight = 48) {
     const list = find("#chat-messages");
-    const rowHeight = 48.4;
     const viewportHeight = 192;
-    const maxScrollTop = () => Math.max(0, list.scrollHeight - viewportHeight);
+    const maxScrollTop = () =>
+      Math.max(0, Math.trunc(list.children.length * rowHeight - viewportHeight));
     let scrollTop = 0;
     Object.defineProperties(list, {
       clientHeight: { value: viewportHeight },
@@ -831,12 +831,18 @@ describe("アプリ内BAN", () => {
     ) {
       return this.parentElement === list ? rowRect(this) : new DOMRect();
     });
-    async function receive(next: ChatMessage): Promise<void> {
-      snapshot.messages = [...snapshot.messages, next];
-      await vi.advanceTimersByTimeAsync(750);
-      expect(list.lastElementChild?.textContent).toContain(next.text);
-    }
 
+    return { list, maxScrollTop, rowRect };
+  }
+
+  async function receive(next: ChatMessage): Promise<void> {
+    snapshot.messages = [...snapshot.messages, next];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").lastElementChild?.textContent).toContain(next.text);
+  }
+
+  it("最下部で新着に追従し、過去の行とBAN操作を保ち、最下部で追従を再開する", async () => {
+    const { list, maxScrollTop, rowRect } = layoutChat(48.4);
     find<HTMLInputElement>('#readout input[value="off"]').click();
     const earlier = Array.from({ length: 248 }, (_, index) =>
       message(`earlier-${index}`, "はる", otherChannel),
@@ -887,6 +893,64 @@ describe("アプリ内BAN", () => {
     expect(list.scrollTop).toBe(maxScrollTop());
     await receive(message("eighth", "はる", otherChannel));
     expect(list.scrollTop).toBe(maxScrollTop());
+  });
+
+  it("BANで下の行が消えて最下部になっても、自分で戻るまで追従しない", async () => {
+    const { list, maxScrollTop } = layoutChat();
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    snapshot = {
+      ...initialSnapshot,
+      messages: [
+        ...Array.from({ length: 5 }, (_, index) => message(`past-${index}`, "はる", otherChannel)),
+        message("original"),
+        message("survivor", "はる", otherChannel),
+        message("tail-1"),
+        message("tail-2"),
+        message("tail-3"),
+      ],
+    };
+    await connect();
+    list.scrollTop = 96;
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list.scrollTop).toBe(96);
+    expect(list.scrollTop).toBe(maxScrollTop());
+
+    await receive(message("new", "はる", otherChannel));
+    expect(list.scrollTop).toBe(96);
+    list.scrollTop = maxScrollTop();
+    await receive(message("after-return", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+  });
+
+  it("最古の行が表示件数の上限を超えても、開いているメニューを保持する", async () => {
+    const { list } = layoutChat();
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    snapshot = {
+      ...initialSnapshot,
+      messages: [
+        message("original"),
+        ...Array.from({ length: 249 }, (_, index) =>
+          message(`other-${index}`, "はる", otherChannel),
+        ),
+      ],
+    };
+    await connect();
+    list.scrollTop = 0;
+    const actions = find<HTMLDetailsElement>('[data-message-id="original"] details');
+    find('[data-message-id="original"] summary').click();
+    await receive(message("new", "はる", otherChannel));
+    expect(actions.isConnected).toBe(true);
+    expect(actions.open).toBe(true);
+    expect(list.scrollTop).toBe(0);
+
+    find<HTMLButtonElement>('[data-message-id="original"] button').click();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions.isConnected).toBe(false);
+    expect(list.children).toHaveLength(250);
+    expect(settings.bannedUsers).toEqual([{ channelId: channel, name: "はる" }]);
   });
 
   it("Escapeとキャンセルで変更せず、IDがない投稿者のBANを無効にする", async () => {
