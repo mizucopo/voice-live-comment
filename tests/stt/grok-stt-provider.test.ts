@@ -14,8 +14,9 @@ describe("GrokSttProvider", () => {
     vi.restoreAllMocks();
   });
 
-  it("Grok STTにPCM音声・言語・ワードブーストを送り、結果を通知する", async () => {
-    mockFetch.mockResolvedValue(Response.json({ text: "こんにちは" }));
+  it("PCM音声をフィラー除外の指定付きでGrok STTに送り、認識結果を通知する", async () => {
+    const text = "スプラトゥーン3では、あの攻撃をガードしない。";
+    mockFetch.mockResolvedValue(Response.json({ text, language: "ja" }));
 
     const onResult = vi.fn();
     provider.onResult(onResult);
@@ -36,12 +37,14 @@ describe("GrokSttProvider", () => {
     expect(body.get("language")).toBe("ja");
     expect(body.get("audio_format")).toBe("pcm");
     expect(body.get("sample_rate")).toBe("16000");
+    expect(body.getAll("filler_words")).toEqual(["false"]);
     expect(body.getAll("keyterm")).toEqual(["配信名", "コメント"]);
+    expect(Array.from(body.keys()).at(-1)).toBe("file");
     const file = body.get("file");
     if (!(file instanceof File)) throw new Error("音声ファイルが送信されていません");
     expect(file.type).toBe("audio/l16;rate=16000");
     expect(file.size).toBe(audioBlob.size);
-    expect(onResult).toHaveBeenCalledWith("こんにちは");
+    expect(onResult).toHaveBeenCalledWith(text);
   });
 
   it("APIキー未設定でsendAudio呼び出し時にエラー", async () => {
