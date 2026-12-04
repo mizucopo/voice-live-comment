@@ -73,14 +73,27 @@
 
           <div class="recognition">
             <p id="recognition-status" role="status">停止中</p>
-            <button
-              id="toggle-recognition"
-              type="button"
-              aria-describedby="recognition-start-status"
-              disabled
+            <div
+              id="recognition-start-control"
+              class="tooltip-host"
+              role="group"
+              aria-describedby="recognition-start-help"
             >
-              認識を開始
-            </button>
+              <button
+                id="toggle-recognition"
+                type="button"
+                aria-describedby="recognition-start-help recognition-start-status"
+                disabled
+              >
+                認識を開始
+              </button>
+              <span
+                id="recognition-start-help"
+                class="tooltip tooltip-right"
+                role="tooltip"
+                hidden
+              ></span>
+            </div>
           </div>
           <p id="recognition-start-status" role="status" hidden></p>
           <p id="shortcut" class="shortcut"></p>

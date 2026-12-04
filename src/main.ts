@@ -78,6 +78,8 @@ let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
 const inputLevel = element<HTMLMeterElement>("#input-level");
 const recognitionStatus = element("#recognition-status");
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
+const recognitionStartControl = element("#recognition-start-control");
+const recognitionStartHelp = element("#recognition-start-help");
 const recognitionStartStatus = element("#recognition-start-status");
 const shortcut = element("#shortcut");
 const recognitionError = element("#recognition-error");
@@ -800,7 +802,8 @@ function updateRecognitionControls(): void {
   }
   const selected = provider.value === "apple";
   const unsupported = appleModel?.type === "unsupported";
-  const needsSelection = provider.value === "";
+  const needsSelection = idle && provider.value === "";
+  const modelUnavailable = idle && selected && appleModel?.type !== "ready";
   showMessage(
     providerStatus,
     [windowsDesktop ? windowsZipReason : "", unavailableProviderMessage].filter(Boolean).join(" "),
@@ -808,15 +811,21 @@ function updateRecognitionControls(): void {
   appleOption.disabled = !appleModel || unsupported;
   appleSettings.hidden = !macDesktop || (!selected && !unsupported);
   applePrivacy.hidden = !selected || unsupported;
-  let startReason = "";
-  if (idle && needsSelection) {
-    startReason = "設定で音声認識エンジンを選択してください。";
-  } else if (idle && selected && appleModel?.type !== "ready") {
-    startReason = "設定で音声認識モデルの状態を確認してください。";
-  }
   recognitionButton.disabled =
-    acquiringRecognitionSettings || recognition.state === "stopping" || Boolean(startReason);
-  showMessage(recognitionStartStatus, startReason);
+    acquiringRecognitionSettings ||
+    recognition.state === "stopping" ||
+    needsSelection ||
+    modelUnavailable;
+  if (needsSelection) recognitionStartControl.tabIndex = 0;
+  else recognitionStartControl.removeAttribute("tabindex");
+  showMessage(
+    recognitionStartHelp,
+    needsSelection ? "設定で音声認識エンジンを選択してください。" : "",
+  );
+  showMessage(
+    recognitionStartStatus,
+    modelUnavailable ? "設定で音声認識モデルの状態を確認してください。" : "",
+  );
 
   appleDownload.hidden =
     !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");

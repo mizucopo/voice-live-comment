@@ -265,13 +265,18 @@ describe("音声認識サービスの選択", () => {
     expect(keydown.defaultPrevented).toBe(true);
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
-    expect(find("#recognition-start-status").textContent).toContain("設定で音声認識エンジンを選択");
+    const startHelp = find('#recognition-start-control > #recognition-start-help[role="tooltip"]');
+    expect(start.parentElement?.tabIndex).toBe(0);
+    expect(startHelp.hidden).toBe(false);
+    expect(startHelp.textContent).toBe("設定で音声認識エンジンを選択してください。");
+    expect(find("#recognition-start-status").hidden).toBe(true);
     await openOptions();
     selectProvider("grok");
     expect(find("#provider-status").textContent).not.toContain("保存した");
     expect(localStorage.getItem("provider")).toBe("grok");
     await closeOptions();
-    expect(find("#recognition-start-status").hidden).toBe(true);
+    expect(startHelp.hidden).toBe(true);
+    expect(start.parentElement?.tabIndex).toBe(-1);
     start.click();
     await vi.waitFor(() =>
       expect(mocks.startRecognition).toHaveBeenCalledWith(
@@ -354,6 +359,7 @@ describe("Apple（ローカル）のモデル", () => {
     expect(document.querySelector("#api-key")).toBeNull();
     expect(start.disabled).toBe(true);
     expect(find("#recognition-start-status").textContent).toContain("モデルの状態を確認");
+    expect(find("#recognition-start-help").hidden).toBe(true);
 
     await vi.waitFor(() => expect(download.disabled).toBe(false));
     download.click();
@@ -564,7 +570,7 @@ describe("メイン画面の設定", () => {
     await vi.waitFor(() =>
       expect(find<HTMLButtonElement>("#toggle-recognition").disabled).toBe(true),
     );
-    expect(find("#recognition-start-status").textContent).toContain("設定で音声認識エンジンを選択");
+    expect(find("#recognition-start-help").textContent).toContain("設定で音声認識エンジンを選択");
 
     snapshot = {
       ...initialSnapshot,

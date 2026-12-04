@@ -364,8 +364,21 @@ meter {
 }
 
 .recognition {
+  position: relative;
   margin-top: 0.9rem;
   justify-content: space-between;
+}
+
+#recognition-start-control {
+  position: static;
+}
+
+#recognition-start-control[tabindex] > button:disabled {
+  pointer-events: none;
+}
+
+#recognition-start-help {
+  max-width: min(19rem, 100%);
 }
 
 #recognition-status::before {
