@@ -168,6 +168,7 @@ function createGrokSttRequestBody({
 
   formData.append("audio_format", "pcm");
   formData.append("sample_rate", "16000");
+  formData.append("filler_words", "false");
 
   for (const phrase of boostPhrases) {
     formData.append("keyterm", phrase);
