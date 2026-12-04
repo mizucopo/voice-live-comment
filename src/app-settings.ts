@@ -27,6 +27,8 @@ export type ScoreConfig = {
   criteria: string;
 };
 
+export type ScoreUpdate = Omit<ScoreConfig, "apiKey"> & { apiKey?: string };
+
 export type BannedUser = { channelId: string; name: string };
 export type BanSettings = {
   bannedUsers: BannedUser[];
@@ -119,7 +121,7 @@ export function saveRecognitionSettings(
   return invoke("save_recognition_settings", { settings, saveKeys });
 }
 
-export function saveScoreSettings(settings: ScoreConfig): Promise<Settings> {
+export function saveScoreSettings(settings: ScoreUpdate): Promise<Settings> {
   return invoke("save_score_settings", { settings });
 }
 

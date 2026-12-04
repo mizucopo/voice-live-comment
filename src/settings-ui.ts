@@ -26,7 +26,7 @@ type Service = TestConfig["service"];
 type RecognitionService = "google" | "grok";
 type ScoreService = Exclude<Service, RecognitionService>;
 type RecognitionDetail = "language" | "threshold" | "wordBoost" | "dictionary";
-type ScoreEdit = "connection" | "model" | "criteria";
+type ScoreEdit = "connection" | "key" | "model" | "criteria";
 type SettingsDialogHooks = {
   onOpen: () => Promise<void> | void;
   onClose: (settings: Settings | undefined) => void;
@@ -135,6 +135,7 @@ export function initializeSettingsDialog({
   let autosave: ReturnType<typeof setTimeout> | undefined;
   let saveProblems = 0;
   let scoreKeyEndpoint = "";
+  let scoreKeyDraft: { endpoint: string; value: string } | undefined;
   const editedDetails = new Set<RecognitionDetail>();
   const editedKeys = new Set<RecognitionService>();
   const editedScore = new Set<ScoreEdit>();
@@ -196,13 +197,14 @@ export function initializeSettingsDialog({
       return { ...saved, apiKey: api[service].key.value.trim(), criteria };
     }
     const auth = scoreAuth.value === "none" ? "none" : "bearer";
+    const endpoint = scoreEndpoint.value.trim();
     return {
       engine: saved.engine,
-      endpoint: scoreEndpoint.value.trim(),
+      endpoint,
       model: scoreModel.value.trim(),
       auth,
-      apiKey: auth === "bearer" ? api.score.key.value.trim() : "",
-      criteria: scoreCriteria.value.trim(),
+      apiKey: endpoint === scoreKeyEndpoint ? api.score.key.value.trim() : "",
+      criteria,
     };
   }
 
@@ -402,15 +404,22 @@ export function initializeSettingsDialog({
       const edits = [...editedScore];
       const draft: Partial<ScoreConfig> = {};
       const next = scoreConfig();
-      const connectionEdited = editedScore.has("connection") || editedScore.has("model");
+      const keyRevision = api.score.revision;
+      const keyDraft = scoreKeyDraft;
+      const connectionEdited = edits.some((edit) => edit !== "criteria");
       const criteriaEdited = editedScore.has("criteria");
-      if (editedScore.has("connection")) {
+      if (editedScore.has("connection") || editedScore.has("key")) {
         const error = next.engine === "typesafe" ? scoreEndpointError(next.endpoint) : undefined;
         if (next.engine === "typesafe") recordValidation(scoreEndpoint, error);
         if (!error) {
           draft.endpoint = next.endpoint;
           draft.auth = next.auth;
-          draft.apiKey = next.apiKey;
+          if (
+            editedScore.has("key") &&
+            (next.engine !== "typesafe" || next.endpoint === scoreKeyEndpoint)
+          ) {
+            draft.apiKey = next.apiKey;
+          }
         }
       }
       if (editedScore.has("model")) {
@@ -430,18 +439,52 @@ export function initializeSettingsDialog({
         try {
           if (previous.engine !== next.engine) throw new Error("Scoring engine changed");
           if (
+            (draft.apiKey !== undefined && next.endpoint !== previous.endpoint) ||
             Object.entries(draft).some(
               ([key, value]) => previous[key as keyof ScoreConfig] !== value,
             )
           ) {
-            settings = await saveScoreSettings({ ...previous, ...draft });
-            if (next.engine === "typesafe" && draft.auth === "none" && scoreAuth.value === "none") {
-              api.score.key.value = "";
+            const { engine, endpoint, model, auth, criteria } = previous;
+            settings = await saveScoreSettings({
+              engine,
+              endpoint,
+              model,
+              auth,
+              criteria,
+              ...draft,
+            });
+            if (
+              next.engine === "typesafe" &&
+              draft.endpoint !== undefined &&
+              !editedScore.has("key") &&
+              api.score.revision === keyRevision &&
+              scoreKeyEndpoint === settings.score.endpoint &&
+              api.score.key.value.trim() !== settings.score.apiKey
+            ) {
+              api.score.key.value = settings.score.apiKey;
+              invalidateTest("score");
             }
+          }
+          if (
+            next.engine === "typesafe" &&
+            scoreKeyDraft === keyDraft &&
+            (draft.apiKey !== undefined ||
+              (settings.score.endpoint !== previous.endpoint &&
+                scoreKeyEndpoint === settings.score.endpoint))
+          ) {
+            scoreKeyDraft = undefined;
           }
         } catch {
           failed = true;
-          for (const edit of edits) editedScore.add(edit);
+          for (const edit of edits) {
+            if (
+              edit !== "key" ||
+              next.engine !== "typesafe" ||
+              next.endpoint === scoreKeyEndpoint
+            ) {
+              editedScore.add(edit);
+            }
+          }
         }
         if (connectionEdited)
           reportSave(scoreConnectionStatus, [scoreEndpoint, scoreModel], failed);
@@ -500,7 +543,7 @@ export function initializeSettingsDialog({
         renderApiField(service);
         return;
       }
-      config = { service, endpoint, model, auth, apiKey };
+      config = { service, endpoint, model, auth, apiKey: auth === "bearer" ? apiKey : "" };
     } else {
       config = { service, apiKey: field.key.value.trim() };
     }
@@ -561,8 +604,11 @@ export function initializeSettingsDialog({
   for (const service of services) {
     const field = api[service];
     onInput(field.key, () => {
-      if (service === "score") scoreKeyEndpoint = scoreEndpoint.value.trim();
-      changeApiConfig(service);
+      if (service === "score") {
+        scoreKeyEndpoint = scoreEndpoint.value.trim();
+        scoreKeyDraft = { endpoint: scoreKeyEndpoint, value: field.key.value };
+      }
+      changeApiConfig(service, "key");
     });
     field.button.addEventListener("click", () => void runTest(service));
   }
@@ -573,8 +619,14 @@ export function initializeSettingsDialog({
   onInput(scoreEndpoint, () => {
     const endpoint = scoreEndpoint.value.trim();
     if (endpoint !== scoreKeyEndpoint) {
-      api.score.key.value = endpoint === settings.score.endpoint ? settings.score.apiKey : "";
       scoreKeyEndpoint = endpoint;
+      if (scoreKeyDraft?.endpoint === endpoint) {
+        api.score.key.value = scoreKeyDraft.value;
+        editedScore.add("key");
+      } else {
+        api.score.key.value = endpoint === settings.score.endpoint ? settings.score.apiKey : "";
+        editedScore.delete("key");
+      }
     }
     changeApiConfig("score");
   });
@@ -591,6 +643,7 @@ export function initializeSettingsDialog({
     const { engine, endpoint, model, auth, apiKey } = settings.score;
     scoreEngine.value = engine;
     scoreEndpoint.value = scoreKeyEndpoint = endpoint;
+    scoreKeyDraft = undefined;
     scoreModel.value = model;
     scoreAuth.value = auth;
     const current = currentScoreService();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defaultSettings, type Settings } from "../src/app-settings.js";
+import { defaultSettings, type RecognitionSettings, type Settings } from "../src/app-settings.js";
 import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
 import type { RecognitionState } from "../src/desktop-recognition.js";
 
@@ -75,6 +75,12 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
       return snapshot;
     case "load_settings":
     case "set_recognition_active":
+      return structuredClone(settings);
+    case "save_recognition_settings":
+      settings.recognition = {
+        ...settings.recognition,
+        ...(args?.settings as RecognitionSettings),
+      };
       return structuredClone(settings);
     case "set_automatic":
       return args?.enabled ? enableRequest : undefined;
@@ -293,13 +299,16 @@ describe("音声認識サービスの選択", () => {
     settings.recognition.googleVerification = "connected";
     settings.recognition.grokKey = "grok-test-key";
     settings.recognition.grokVerification = "authenticated";
-    settings.recognition.language = "en-US";
-    settings.recognition.wordBoost = "ゲーム名\n人名";
     await openOnDesktop("Macintosh");
     await openOptions();
 
     const language = find<HTMLInputElement>("#language");
     const wordBoost = find<HTMLTextAreaElement>("#word-boost");
+    selectProvider("grok");
+    language.value = "en-US";
+    wordBoost.value = "ゲーム名\n人名";
+    language.dispatchEvent(new Event("input"));
+    wordBoost.dispatchEvent(new Event("input"));
     for (const [engine, languageVisible, boostVisible] of [
       ["grok", true, true],
       ["apple", false, false],
@@ -317,8 +326,23 @@ describe("音声認識サービスの選択", () => {
     }
     expect(language.value).toBe("en-US");
     expect(wordBoost.value).toBe("ゲーム名\n人名");
+    selectProvider("apple");
     await closeOptions();
-    expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_settings", expect.anything());
+    expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_settings", {
+      saveKeys: false,
+      settings: expect.objectContaining({ language: "en-US", wordBoost: "ゲーム名\n人名" }),
+    });
+    await openOptions();
+    expect(find("#language-field").hidden).toBe(true);
+    selectProvider("grok");
+    expect(language.value).toBe("en-US");
+    expect(wordBoost.value).toBe("ゲーム名\n人名");
+    await closeOptions();
+    await restartDesktop();
+    await openOptions();
+    expect(find("#word-boost-field").hidden).toBe(false);
+    expect(find<HTMLInputElement>("#language").value).toBe("en-US");
+    expect(find<HTMLTextAreaElement>("#word-boost").value).toBe("ゲーム名\n人名");
   });
 
   it("requires an explicit service choice after verification of a legacy selection", async () => {
