@@ -367,11 +367,15 @@ describe("設定モーダル", () => {
     const keyField = find("score-key-field");
     expect(keyField.hidden).toBe(false);
     expect(find("score-auth-help").closest("#score-key-field")).toBe(keyField);
+    expect(find("score-auth-help").textContent.trim()).toBe(
+      "接続先で発行したAPIキーを入力し、疎通テストを実行してください。",
+    );
     const testButton = find("test-score");
     enter("score-auth", "none", "change");
     const toggle = find<HTMLInputElement>("score-enabled");
     expect(toggle.disabled).toBe(true);
     expect(keyField.hidden).toBe(true);
+    expect(find("score-auth-help").closest("[hidden]")).toBe(keyField);
     expect(testButton.closest("[hidden]")).toBeNull();
     expect(testButton.getAttribute("aria-disabled")).toBe("false");
 

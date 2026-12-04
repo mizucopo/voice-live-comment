@@ -18,16 +18,18 @@
             autocomplete="off"
             required
           />
-          <button id="connect" class="primary" type="submit">接続</button>
-          <button id="disconnect" type="button" hidden>切断</button>
-          <button id="open-login" type="button">Googleログイン</button>
+          <div class="connection-actions">
+            <button id="connect" class="primary" type="submit">接続</button>
+            <button id="disconnect" type="button" hidden>切断</button>
+            <button id="open-login" type="button">Googleログイン</button>
+          </div>
+          <div class="destination">
+            <p id="target-title"></p>
+            <p id="connection-status" role="status">未接続</p>
+            <p id="settings-error" class="error" role="status" hidden></p>
+          </div>
         </form>
-        <div class="destination">
-          <span id="target-title"></span>
-          <p id="connection-status" role="status">未接続</p>
-          <p id="settings-error" class="error" role="status" hidden></p>
-        </div>
-        <div class="tooltip-host settings-link">
+        <div class="tooltip-host">
           <button
             id="open-settings"
             class="icon-button"
@@ -291,8 +293,7 @@
                         >!</span
                       >
                       <span id="score-auth-help" class="tooltip" role="tooltip">
-                        接続先で発行した API
-                        キーを入力し、疎通テストを実行してください。認証なしの場合は入力不要です。
+                        接続先で発行したAPIキーを入力し、疎通テストを実行してください。
                       </span>
                     </span>
                   </div>
@@ -328,9 +329,6 @@
                 role="status"
                 hidden
               ></p>
-              <p class="settings-help settings-full-width">
-                Jev／System One 互換の採点用エンドポイントを指定します。認証なしも選べます。
-              </p>
             </div>
             <div id="score-gemini-fields" hidden>
               <div class="settings-field">
@@ -421,7 +419,6 @@
             ></p>
             <div id="apple-settings" class="settings-help settings-full-width" hidden>
               <p id="apple-status" role="status"></p>
-              <p id="apple-privacy" hidden>音声は端末内で処理されます。</p>
               <button id="apple-download" type="button" hidden>日本語モデルをダウンロード</button>
             </div>
             <div class="settings-field">
@@ -443,26 +440,11 @@
               </div>
               <input id="threshold" type="number" min="0" max="1" step="0.01" />
             </div>
-            <div class="settings-field">
-              <div class="label-with-help">
-                <label for="language">言語コード</label>
-                <span class="tooltip-host">
-                  <span
-                    class="help-icon"
-                    role="img"
-                    tabindex="0"
-                    aria-label="言語コードのヘルプ"
-                    aria-describedby="language-help"
-                    >!</span
-                  >
-                  <span id="language-help" class="tooltip tooltip-right" role="tooltip"
-                    >Google Cloud STT／Grok STT 向け</span
-                  >
-                </span>
-              </div>
+            <div id="language-field" class="settings-field" hidden>
+              <label for="language">言語コード</label>
               <input id="language" value="ja-JP" maxlength="35" spellcheck="false" />
             </div>
-            <div class="settings-field settings-full-width">
+            <div id="word-boost-field" class="settings-field settings-full-width" hidden>
               <div class="label-with-help">
                 <label for="word-boost">ワードブースト</label>
                 <span class="tooltip-host">
@@ -475,12 +457,11 @@
                     >!</span
                   >
                   <span id="word-boost-help" class="tooltip" role="tooltip">
-                    登録したゲーム名や人名などを認識しやすくします。1行に1語入力してください。対応：Grok
-                    STTのみ。
+                    登録したゲーム名や人名などを認識しやすくします。1行に1語入力してください。
                   </span>
                 </span>
               </div>
-              <textarea id="word-boost" rows="5" placeholder="Grok STT · 1 行に 1 語"></textarea>
+              <textarea id="word-boost" rows="5" placeholder="1行に1語"></textarea>
             </div>
             <div class="settings-field settings-full-width">
               <div class="label-with-help">

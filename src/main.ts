@@ -58,13 +58,14 @@ const microphone = element<HTMLSelectElement>("#microphone");
 const refreshMics = element<HTMLButtonElement>("#refresh-mics");
 const provider = element<HTMLSelectElement>("#provider");
 const providerStatus = element("#provider-status");
+const languageField = element("#language-field");
+const wordBoostField = element("#word-boost-field");
 const googleOption = element<HTMLOptionElement>('#provider option[value="google"]');
 const grokOption = element<HTMLOptionElement>('#provider option[value="grok"]');
 const appleOption = element<HTMLOptionElement>('#provider option[value="apple"]');
 const windowsOption = element<HTMLOptionElement>('#provider option[value="windows"]');
 const appleSettings = element("#apple-settings");
 const appleStatus = element("#apple-status");
-const applePrivacy = element("#apple-privacy");
 const appleDownload = element<HTMLButtonElement>("#apple-download");
 const macDesktop = isTauri() && navigator.userAgent.includes("Macintosh");
 const windowsDesktop = isTauri() && navigator.userAgent.includes("Windows");
@@ -369,6 +370,7 @@ async function stopAutomatic(message = ""): Promise<void> {
 function resetChat(): void {
   snapshot = undefined;
   canPost = false;
+  targetTitle.textContent = "";
   chat = new ChatReadout();
   renderChat();
 }
@@ -399,7 +401,6 @@ async function openStream(): Promise<void> {
   connection = undefined;
   resetChat();
   updateControls();
-  targetTitle.textContent = "";
   showMessage(sendStatus);
   setConnectionStatus("専用 Chrome を開いています");
 
@@ -434,7 +435,6 @@ async function openLogin(): Promise<void> {
   connection = undefined;
   resetChat();
   updateControls();
-  targetTitle.textContent = "";
   showMessage(sendStatus);
   setConnectionStatus("ログイン用 Chrome を開いています");
   try {
@@ -456,7 +456,6 @@ async function disconnect(): Promise<void> {
   await stopAutomatic();
   connection = undefined;
   resetChat();
-  targetTitle.textContent = "";
   showMessage(sendStatus);
   setConnectionStatus("切断しています");
   updateControls();
@@ -504,8 +503,9 @@ async function pollChat(active: Connection): Promise<void> {
     if (result.changed) renderChat();
     speechQueue.enqueue(result.speech);
   } catch (error) {
-    if (connection !== active) return;
+    if (connection !== active || connecting) return;
     canPost = false;
+    targetTitle.textContent = "";
     chat.markUnverified();
     stopSpeech();
     void stopAutomatic();
@@ -775,9 +775,11 @@ function restoreProvider(): void {
     unavailableProviderMessage = "保存した音声認識サービスを利用できません。";
   } else if (option.parentElement !== provider) {
     unavailableProviderMessage = `この OS では、保存した ${option.text} を利用できません。`;
+  } else if (option === windowsOption) {
+    unavailableProviderMessage = windowsZipReason;
   } else if (option === appleOption || cloudKey(savedProvider)) {
     provider.value = savedProvider;
-  } else if (option !== windowsOption) {
+  } else {
     unavailableProviderMessage = unverifiedProviderReason;
   }
   updateRecognitionControls();
@@ -800,17 +802,17 @@ function updateRecognitionControls(): void {
     provider.value = "";
     unavailableProviderMessage = "保存した Apple（ローカル）を利用できません。";
   }
-  const selected = provider.value === "apple";
+  const selectedProvider = provider.value;
+  const appleSelected = selectedProvider === "apple";
   const unsupported = appleModel?.type === "unsupported";
-  const needsSelection = idle && provider.value === "";
-  const modelUnavailable = idle && selected && appleModel?.type !== "ready";
-  showMessage(
-    providerStatus,
-    [windowsDesktop ? windowsZipReason : "", unavailableProviderMessage].filter(Boolean).join(" "),
-  );
+  const needsSelection = idle && selectedProvider === "";
+  const modelUnavailable = idle && appleSelected && appleModel?.type !== "ready";
+  languageField.hidden = selectedProvider !== "google" && selectedProvider !== "grok";
+  wordBoostField.hidden = selectedProvider !== "grok";
+  showMessage(providerStatus, unavailableProviderMessage);
   appleOption.disabled = !appleModel || unsupported;
-  appleSettings.hidden = !macDesktop || (!selected && !unsupported);
-  applePrivacy.hidden = !selected || unsupported;
+  const showAppleStatus = appleSelected || (needsSelection && unsupported);
+  appleSettings.hidden = !showAppleStatus || appleModel?.type === "ready";
   recognitionButton.disabled =
     acquiringRecognitionSettings ||
     recognition.state === "stopping" ||
@@ -828,7 +830,7 @@ function updateRecognitionControls(): void {
   );
 
   appleDownload.hidden =
-    !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
+    !appleSelected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
   appleDownload.disabled = checkingAppleModel || provider.disabled;
   appleDownload.textContent =
     appleModel?.type === "failed" ? "再試行" : "日本語モデルをダウンロード";
@@ -838,7 +840,7 @@ function updateRecognitionControls(): void {
     const labels = {
       downloadRequired: "日本語モデルのダウンロードが必要です。",
       downloading: "日本語モデルをダウンロード中…",
-      ready: "日本語 · モデル準備完了",
+      ready: "",
       failed: "日本語モデルを準備できませんでした。通信環境を確認して再試行してください。",
     };
     appleStatus.textContent = appleModel ? labels[appleModel.type] : "日本語モデルを確認中…";

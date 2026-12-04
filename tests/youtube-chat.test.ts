@@ -135,10 +135,12 @@ describe("the Chrome live chat bridge", () => {
 
   it("reads ordinary chat in arrival order and identifies the current channel", async () => {
     const page = fixture();
+    expect(page.call()).toMatchObject({ ready: false, title: "配信タイトル" });
     const snapshot = page.ready();
     expect(snapshot).toMatchObject({
       ready: true,
       canPost: true,
+      title: "配信タイトル",
       account: "@my-channel",
       accountPhoto: "",
     });
@@ -306,6 +308,7 @@ describe("the Chrome live chat bridge", () => {
     expect(page.call()).toMatchObject({
       ready: false,
       canPost: false,
+      title: "",
       message: expect.stringContaining("ライブチャットを確認できません"),
     });
 
@@ -456,7 +459,7 @@ describe("the Chrome live chat bridge", () => {
     page.changeFrame("https://www.youtube.com/live_chat?v=jfKfPfyJRdk");
     expect(page.call("prepare", data).status).toBe("blocked");
     page.changeFrame("https://www.youtube.com/live_chat_replay?v=rFZHOHl-L8A");
-    expect(page.call()).toMatchObject({ ready: false, messages: [] });
+    expect(page.call()).toMatchObject({ ready: false, title: "", messages: [] });
     page.changeFrame(chatUrl);
     page.navigate("https://www.youtube.com/watch?v=jfKfPfyJRdk");
     page.navigate(watchUrl);

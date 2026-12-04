@@ -321,9 +321,6 @@
     const watchPage = [...document.querySelectorAll("ytd-watch-flexy[video-id]")].find(
       (page) => page.getAttribute("video-id") === videoId && shown(page),
     );
-    snapshot.title =
-      label(watchPage?.querySelector("ytd-watch-metadata h1")) ||
-      document.title.replace(/ - YouTube$/u, "");
     const frame = watchPage?.querySelector("ytd-live-chat-frame iframe#chatframe");
     const chatDocument = frame?.contentDocument;
     if (!shown(frame) || !chatDocument) {
@@ -363,6 +360,9 @@
 
     const items = app.querySelector("yt-live-chat-item-list-renderer #items");
     if (!items) return unavailable("ライブチャットを読み込んでいます。");
+    snapshot.title =
+      label(watchPage.querySelector("ytd-watch-metadata h1")) ||
+      document.title.replace(/ - YouTube$/u, "");
     const composer = app.querySelector("yt-live-chat-message-input-renderer");
     const input = composer?.querySelector(
       'yt-live-chat-text-input-field-renderer #input[contenteditable="true"]',

@@ -149,7 +149,7 @@ async function openOnDesktop(userAgent: string): Promise<void> {
 async function openOptions(): Promise<void> {
   find<HTMLButtonElement>("#open-settings").click();
   await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
-  await vi.waitFor(() => expect(find<HTMLInputElement>("#language").disabled).toBe(false));
+  await vi.waitFor(() => expect(find<HTMLSelectElement>("#provider").disabled).toBe(false));
 }
 
 async function closeOptions(): Promise<void> {
@@ -208,11 +208,11 @@ describe("音声認識サービスの選択", () => {
       expect(grok.text).toBe("Grok STT");
       expect(google.disabled).toBe(true);
       expect(grok.disabled).toBe(true);
-      expect(find("#provider-status").textContent).not.toContain("設定で疎通テスト");
-      expect(find("#provider-status").textContent).not.toContain("選び直してください");
+      expect(find("#provider-status").hidden).toBe(true);
+      expect(find("#language-field").hidden).toBe(true);
+      expect(find("#word-boost-field").hidden).toBe(true);
       if (userAgent.includes("Windows")) {
         expect(find<HTMLOptionElement>('#provider option[value="windows"]').disabled).toBe(true);
-        expect(find("#provider-status").textContent).toContain("パッケージ ID");
         expect(mocks.invoke).not.toHaveBeenCalledWith("apple_model", expect.anything());
       }
     },
@@ -283,6 +283,42 @@ describe("音声認識サービスの選択", () => {
         expect.objectContaining({ provider: "grok", apiKey: "test-key" }),
       ),
     );
+  });
+
+  it("エンジンに応じて詳細欄を切り替え、非表示にした入力値を復元する", async () => {
+    mocks.invoke.mockImplementation(async (command, args) =>
+      command === "apple_model" ? { type: "ready" } : desktopCommand(command, args),
+    );
+    settings.recognition.googleKey = "google-test-key";
+    settings.recognition.googleVerification = "connected";
+    settings.recognition.grokKey = "grok-test-key";
+    settings.recognition.grokVerification = "authenticated";
+    settings.recognition.language = "en-US";
+    settings.recognition.wordBoost = "ゲーム名\n人名";
+    await openOnDesktop("Macintosh");
+    await openOptions();
+
+    const language = find<HTMLInputElement>("#language");
+    const wordBoost = find<HTMLTextAreaElement>("#word-boost");
+    for (const [engine, languageVisible, boostVisible] of [
+      ["grok", true, true],
+      ["apple", false, false],
+      ["google", true, false],
+      ["grok", true, true],
+    ] as const) {
+      selectProvider(engine);
+      expect(language.closest("[hidden]") === null).toBe(languageVisible);
+      expect(wordBoost.closest("[hidden]") === null).toBe(boostVisible);
+      expect(find("#word-boost-help").closest("[hidden]") === null).toBe(boostVisible);
+      expect(find("#threshold").closest("[hidden]")).toBeNull();
+      expect(find("#dictionary").closest("[hidden]")).toBeNull();
+      expect(find("#provider-status").hidden).toBe(true);
+      expect(find("#apple-settings").hidden).toBe(true);
+    }
+    expect(language.value).toBe("en-US");
+    expect(wordBoost.value).toBe("ゲーム名\n人名");
+    await closeOptions();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_settings", expect.anything());
   });
 
   it("requires an explicit service choice after verification of a legacy selection", async () => {
@@ -360,17 +396,21 @@ describe("Apple（ローカル）のモデル", () => {
     expect(start.disabled).toBe(true);
     expect(find("#recognition-start-status").textContent).toContain("モデルの状態を確認");
     expect(find("#recognition-start-help").hidden).toBe(true);
+    expect(download.closest("[hidden]")).toBeNull();
 
     await vi.waitFor(() => expect(download.disabled).toBe(false));
     download.click();
     expect(find("#apple-status").textContent).toContain("ダウンロード中");
     await vi.waitFor(() => expect(find("#apple-status").textContent).toContain("再試行"));
     expect(provider.value).toBe("apple");
+    expect(download.closest("[hidden]")).toBeNull();
+    expect(download.textContent).toBe("再試行");
     expect(start.disabled).toBe(true);
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
     download.click();
     await vi.waitFor(() => expect(start.disabled).toBe(false));
+    expect(find("#apple-settings").hidden).toBe(true);
     await closeOptions();
     start.click();
     await vi.waitFor(() =>
@@ -391,7 +431,7 @@ describe("Apple（ローカル）のモデル", () => {
     );
   });
 
-  it("explains why Apple is disabled and retains the saved cloud provider", async () => {
+  it("retains the saved cloud provider when Apple is disabled", async () => {
     mocks.invoke.mockImplementation(async (command, args) =>
       command === "apple_model"
         ? { type: "unsupported", reason: "macOS 26 以降が必要です。" }
@@ -403,7 +443,7 @@ describe("Apple（ローカル）のモデル", () => {
     await openOnDesktop("Macintosh");
     expect(find<HTMLSelectElement>("#provider").value).toBe("grok");
     expect(find<HTMLOptionElement>('#provider option[value="apple"]').disabled).toBe(true);
-    expect(find("#apple-status").textContent).toContain("macOS 26");
+    expect(find("#apple-settings").hidden).toBe(true);
   });
 
   it("restores Apple when its model is ready", async () => {
@@ -436,12 +476,15 @@ describe("Voice Live Comment の配信接続", () => {
     expect(urlInput.readOnly).toBe(true);
     await vi.advanceTimersByTimeAsync(100);
     expect(urlInput.readOnly).toBe(false);
+    expect(find("#target-title").textContent).toBe("");
 
     const nextUrl = "https://www.youtube.com/watch?v=lmnopqrstuv";
+    snapshot = { ...initialSnapshot, title: "別のテスト配信" };
     await connect(nextUrl);
     expect(mocks.invoke).toHaveBeenCalledWith("connect_chat", { url: nextUrl });
     expect(urlInput.value).toBe(nextUrl);
     expect(urlInput.readOnly).toBe(true);
+    expect(find("#target-title").textContent).toBe("別のテスト配信");
   });
 
   it("タイトルの取得前は空欄にし、取得後は配信タイトルだけを表示する", async () => {
@@ -453,6 +496,31 @@ describe("Voice Live Comment の配信接続", () => {
     snapshot = initialSnapshot;
     await vi.advanceTimersByTimeAsync(750);
     expect(targetTitle.textContent).toBe(initialSnapshot.title);
+  });
+
+  it("チャットを確認できない状態や取得エラーでは直前のタイトルを消す", async () => {
+    await connect();
+    const targetTitle = find("#target-title");
+    expect(targetTitle.textContent).toBe(initialSnapshot.title);
+
+    snapshot = { ...initialSnapshot, ready: false };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(targetTitle.textContent).toBe(initialSnapshot.title);
+
+    snapshot = { ...initialSnapshot, ready: false, title: "", message: "チャットを確認できません" };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(targetTitle.textContent).toBe("");
+
+    snapshot = initialSnapshot;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(targetTitle.textContent).toBe(initialSnapshot.title);
+
+    mocks.invoke.mockImplementationOnce(async () => {
+      throw new Error("接続エラー");
+    });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#connection-status").textContent).toBe("接続エラー");
+    expect(targetTitle.textContent).toBe("");
   });
 });
 
