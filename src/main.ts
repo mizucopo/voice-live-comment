@@ -10,6 +10,7 @@ import {
   type Settings,
 } from "./app-settings.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
+import { ChatAvatars } from "./chat-avatars.js";
 import {
   ChatReadout,
   type ChatMessage,
@@ -49,6 +50,7 @@ const connectionStatus = element("#connection-status");
 const targetTitle = element("#target-title");
 const chatEmpty = element("#chat-empty");
 const chatMessages = element<HTMLOListElement>("#chat-messages");
+const chatAvatars = new ChatAvatars(chatMessages);
 const banDialog = element<HTMLDialogElement>("#ban-user-dialog");
 const banQuestion = element("#ban-user-question");
 const banError = element("#ban-user-error");
@@ -372,7 +374,7 @@ function resetChat(): void {
   canPost = false;
   targetTitle.textContent = "";
   chat = new ChatReadout();
-  renderChat();
+  updateChat();
 }
 
 function excludedComment({ authorChannelId, postedAt, firstSeenAt }: ChatMessage): boolean {
@@ -386,7 +388,7 @@ function excludedComment({ authorChannelId, postedAt, firstSeenAt }: ChatMessage
 function applyBans(settings: BanSettings): void {
   bannedChannelIds = new Set(settings.bannedUsers.map((user) => user.channelId));
   unbannedAt = settings.unbannedAt;
-  if (chat.discardExcluded()) renderChat();
+  if (chat.discardExcluded()) updateChat();
   speechQueue.enqueue([]);
 }
 
@@ -500,7 +502,7 @@ async function pollChat(active: Connection): Promise<void> {
       restoreAutomatic(restoreAutomaticFor, next);
     }
     const result = chat.observe(next, activeSpeechMode());
-    if (result.changed) renderChat();
+    if (result.changed || result.avatarsChanged) updateChat(result.changed);
     speechQueue.enqueue(result.speech);
   } catch (error) {
     if (connection !== active || connecting) return;
@@ -516,6 +518,19 @@ async function pollChat(active: Connection): Promise<void> {
       window.setTimeout(() => void pollChat(active), POLL_MS);
     }
   }
+}
+
+function updateChat(renderRows = true): void {
+  if (renderRows) renderChat();
+  const avatarSlots = new Map<Element, string>();
+  for (const row of chatMessages.children) {
+    const id = row.getAttribute("data-message-id");
+    const avatarUrl = id ? chat.authorAvatarUrl(id) : undefined;
+    if (!avatarUrl) continue;
+    const avatar = row.firstElementChild;
+    if (avatar) avatarSlots.set(avatar, avatarUrl);
+  }
+  chatAvatars.update(avatarSlots);
 }
 
 function renderChat(): void {
@@ -614,7 +629,7 @@ confirmBan.addEventListener("click", async () => {
   if (!banTarget || confirmBan.disabled) return;
   confirmBan.disabled = cancelBan.disabled = true;
   savingBanChannelId = banTarget.channelId;
-  renderChat();
+  updateChat();
   speechQueue.enqueue([]);
   try {
     const settings = await banUser(banTarget);
@@ -626,7 +641,7 @@ confirmBan.addEventListener("click", async () => {
   } finally {
     savingBanChannelId = undefined;
     confirmBan.disabled = cancelBan.disabled = false;
-    renderChat();
+    updateChat();
   }
 });
 

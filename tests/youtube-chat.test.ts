@@ -184,6 +184,46 @@ describe("the Chrome live chat bridge", () => {
     ]);
   });
 
+  it("exposes small display URLs from the author's photo only", () => {
+    const page = fixture();
+    const token = "abcdefghijklmnopqrstuvwxyz";
+    const addPhoto = (id: string, url: string) => {
+      const photo = document.createElement("span");
+      photo.id = "author-photo";
+      const image = document.createElement("img");
+      image.setAttribute("src", url);
+      photo.append(image);
+      page.items.querySelector(`#${id}`)?.prepend(photo);
+    };
+    addPhoto("first", `https://yt3.ggpht.com/ytc/${token}=s88-c?opaque=secret#fragment`);
+    addPhoto("own", `//lh3.googleusercontent.com/a-/${token}`);
+    page.items.insertAdjacentHTML(
+      "beforeend",
+      row("body-photo", "@viewer", `<img alt="本文" src="https://yt3.ggpht.com/${token}">`),
+    );
+    const blockedUrls = [
+      `http://yt3.ggpht.com/${token}`,
+      `https://yt3.ggpht.com.example.com/${token}`,
+      `https://private@yt3.ggpht.com/${token}`,
+      `https://yt3.ggpht.com:444/${token}`,
+      `https://yt3.googleusercontent.com/other/${token}`,
+      `https://yt3.ggpht.com/${token.repeat(20)}`,
+    ];
+    for (const [index, url] of blockedUrls.entries()) {
+      const id = `blocked-${index}`;
+      page.items.insertAdjacentHTML("beforeend", row(id, "@viewer", "本文"));
+      addPhoto(id, url);
+    }
+
+    const messages = page.ready().messages!;
+    expect(messages.slice(0, 2)).toMatchObject([
+      { authorAvatarUrl: `https://yt3.ggpht.com/ytc/${token}=s32`, own: false },
+      { authorAvatarUrl: `https://lh3.googleusercontent.com/a-/${token}=s32`, own: true },
+    ]);
+    expect(messages.slice(2)).toHaveLength(blockedUrls.length + 1);
+    expect(messages.slice(2).every((message) => message.authorAvatarUrl === undefined)).toBe(true);
+  });
+
   it("uses current renderer data for the absolute posting time", () => {
     const page = fixture();
     const first = page.items.querySelector("#first")!;
@@ -444,7 +484,12 @@ describe("the Chrome live chat bridge", () => {
       canPost: true,
       accountPhoto: "",
       messages: expect.arrayContaining([
-        expect.objectContaining({ id: "new-viewer", own: false, ownershipKnown: true }),
+        expect.objectContaining({
+          id: "new-viewer",
+          own: false,
+          ownershipKnown: true,
+          authorAvatarUrl: undefined,
+        }),
         expect.objectContaining({ id: "new-own", own: true, ownershipKnown: true }),
       ]),
     });
