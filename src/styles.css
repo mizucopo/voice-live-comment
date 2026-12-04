@@ -248,6 +248,8 @@ button.icon-button {
 }
 
 .avatar {
+  position: relative;
+  overflow: hidden;
   display: grid;
   place-items: center;
   inline-size: 2.5rem;
@@ -257,6 +259,15 @@ button.icon-button {
   color: #534581;
   font-weight: 700;
   font-size: 1.15rem;
+}
+
+.avatar img {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  background: inherit;
 }
 
 .chat-row[data-own="true"] .avatar {

@@ -1,5 +1,6 @@
 mod api_test;
 mod apple_speech;
+mod chat_avatar;
 mod chrome;
 mod jev;
 mod settings;
@@ -283,6 +284,7 @@ pub fn run() {
             open_login,
             disconnect_chat,
             chat_snapshot,
+            chat_avatar::load_chat_avatar,
             set_automatic,
             submit_comment,
             speak_comment,

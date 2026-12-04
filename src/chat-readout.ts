@@ -2,6 +2,7 @@ export type ChatMessage = {
   id: string;
   author: string;
   authorChannelId?: string;
+  authorAvatarUrl?: string;
   postedAt?: number;
   text: string;
   own: boolean;
@@ -33,10 +34,12 @@ export type ReadoutCandidate = {
 };
 
 const MAX_DISPLAYED_MESSAGES = 250;
+const MAX_AVATAR_URLS = 400;
 const OWNERSHIP_GRACE_MS = 2_500;
 
 export class ChatReadout {
-  private readonly messages = new Map<string, ChatMessage>();
+  private readonly messages = new Map<string, Omit<ChatMessage, "authorAvatarUrl">>();
+  private readonly avatarUrls = new Map<string, string>();
   private readonly pending = new Map<string, { message: ChatMessage; receivedAt: number }>();
   private epoch: string | undefined;
   private initialized = false;
@@ -58,9 +61,14 @@ export class ChatReadout {
     return this.messages.get(messageId)?.authorChannelId;
   }
 
+  authorAvatarUrl(messageId: string): string | undefined {
+    return this.avatarUrls.get(messageId);
+  }
+
   private discard(messageId: string): void {
     this.excluded.add(messageId);
     this.messages.delete(messageId);
+    this.avatarUrls.delete(messageId);
     this.pending.delete(messageId);
   }
 
@@ -88,10 +96,10 @@ export class ChatReadout {
   observe(
     snapshot: ChatSnapshot,
     mode: SpeechMode,
-  ): { changed: boolean; speech: ReadoutCandidate[] } {
+  ): { changed: boolean; avatarsChanged: boolean; speech: ReadoutCandidate[] } {
     if (!snapshot.ready) {
       this.markUnverified();
-      return { changed: false, speech: [] };
+      return { changed: false, avatarsChanged: false, speech: [] };
     }
 
     const canRead = snapshot.signedOut || snapshot.identityKnown;
@@ -106,6 +114,7 @@ export class ChatReadout {
     if (!newMessagesCanBeRead) this.pending.clear();
     const now = Date.now();
     let changed = false;
+    let avatarsChanged = false;
     for (const incoming of snapshot.messages) {
       const previous = this.messages.get(incoming.id);
       const message =
@@ -119,6 +128,11 @@ export class ChatReadout {
         changed ||= previous !== undefined;
         continue;
       }
+      const avatarUrl = message.authorAvatarUrl;
+      if (avatarUrl && this.avatarUrls.get(message.id) !== avatarUrl) {
+        this.avatarUrls.set(message.id, avatarUrl);
+        avatarsChanged = true;
+      }
       if (
         !previous ||
         previous.own !== message.own ||
@@ -127,7 +141,12 @@ export class ChatReadout {
         previous.authorChannelId !== message.authorChannelId ||
         previous.postedAt !== message.postedAt
       ) {
-        this.messages.set(message.id, message);
+        if (avatarUrl) {
+          const { authorAvatarUrl: _avatarUrl, ...withoutAvatar } = message;
+          this.messages.set(message.id, withoutAvatar);
+        } else {
+          this.messages.set(message.id, message);
+        }
         changed = true;
       }
       const pending = this.pending.get(message.id);
@@ -135,6 +154,11 @@ export class ChatReadout {
       else if (newMessagesCanBeRead && !previouslySeen && message.firstSeenAt > this.readAfter) {
         this.pending.set(message.id, { message, receivedAt: now });
       }
+    }
+    // Display metadata stays bounded independently of the message and BAN history.
+    for (const id of this.avatarUrls.keys()) {
+      if (this.avatarUrls.size <= MAX_AVATAR_URLS) break;
+      this.avatarUrls.delete(id);
     }
 
     // Avatars can arrive on a later poll. Wait briefly for ownership without changing arrival order.
@@ -158,7 +182,7 @@ export class ChatReadout {
     this.epoch = snapshot.epoch;
     this.signedOut = snapshot.signedOut;
     this.account = snapshot.account;
-    return { changed, speech };
+    return { changed, avatarsChanged, speech };
   }
 
   visibleMessages(hiddenChannel?: string, openMessageId?: string): ChatMessage[] {

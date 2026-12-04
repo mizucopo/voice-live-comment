@@ -13,6 +13,11 @@
   ]);
   const rowSelector = "yt-live-chat-text-message-renderer";
   const maxMessages = 400;
+  const displayAvatarHosts = new Set([
+    "yt3.ggpht.com",
+    "yt3.googleusercontent.com",
+    "lh3.googleusercontent.com",
+  ]);
   const loginMessage = "投稿するには「Googleログイン」を押し、ログイン後に接続し直してください。";
 
   function matchesWatchUrl(url, videoId) {
@@ -40,10 +45,12 @@
     return /^@[^\s@]+$/u.test(value) ? value : "";
   }
 
-  function avatarKey(image) {
+  function avatarUrl(image) {
     const value = image?.currentSrc || image?.getAttribute("src");
-    if (!value) return "";
-    const url = URL.parse(value, origin);
+    return value ? URL.parse(value, origin) : null;
+  }
+
+  function avatarKey(url) {
     if (
       url?.protocol !== "https:" ||
       !/^(yt\d+\.(?:ggpht|googleusercontent)\.com|lh\d+\.googleusercontent\.com)$/u.test(
@@ -56,11 +63,27 @@
     return /^\/(?:(?:ytc|a|a-)\/)?([\w-]{24,})(?:=|$)/u.exec(url.pathname)?.[1] ?? "";
   }
 
+  function displayAvatarUrl(url, photo) {
+    if (
+      !photo ||
+      url?.protocol !== "https:" ||
+      !displayAvatarHosts.has(url.hostname) ||
+      url.username ||
+      url.password ||
+      url.port
+    ) {
+      return undefined;
+    }
+    // Request a fixed small rendition and drop the row URL's parameters.
+    const canonical = `${url.origin}${url.pathname.split("=", 1)[0]}=s32`;
+    return canonical.length <= 512 ? canonical : undefined;
+  }
+
   function activeAccount(state, composer, canProbe) {
-    const composerPhoto = avatarKey(composer?.querySelector("#author-photo img"));
+    const composerPhoto = avatarKey(avatarUrl(composer?.querySelector("#author-photo img")));
     const author = readHandle(composer?.querySelector("#author-name"));
     const trigger = document.querySelector("ytd-masthead #avatar-btn");
-    const mastheadPhoto = avatarKey(trigger?.querySelector("img"));
+    const mastheadPhoto = avatarKey(avatarUrl(trigger?.querySelector("img")));
     // Confirm a photo-only identity against the signed-in account, and withhold posting
     // during transitions where the chat composer and the page show different accounts.
     const photo = composerPhoto && composerPhoto === mastheadPhoto ? composerPhoto : "";
@@ -74,7 +97,7 @@
     // The account menu exposes the unique handle when the composer shows only an avatar.
     const header = document.querySelector("ytd-active-account-header-renderer");
     const menuHandle = shown(header) ? readHandle(header.querySelector("#channel-handle")) : "";
-    const menuPhoto = avatarKey(header?.querySelector("#avatar img, #avatar-image img"));
+    const menuPhoto = avatarKey(avatarUrl(header?.querySelector("#avatar img, #avatar-image img")));
     if (menuHandle && (!menuPhoto || menuPhoto === mastheadPhoto)) {
       state.accountHandles.set(mastheadPhoto, menuHandle);
       if (state.openedForHandle === mastheadPhoto) {
@@ -167,7 +190,8 @@
     const data = rendererData?.id === id ? rendererData : undefined;
     const channelId = data?.authorExternalChannelId;
     const handle = readHandle(authorElement);
-    const photo = avatarKey(row.querySelector("#author-photo img"));
+    const avatar = avatarUrl(row.querySelector("#author-photo img"));
+    const photo = avatarKey(avatar);
     const knownHandles = Boolean(account.handle && handle);
     const knownPhotos = Boolean(account.readoutPhoto && photo);
     const own = knownHandles
@@ -181,6 +205,7 @@
         typeof channelId === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(channelId)
           ? channelId
           : undefined,
+      authorAvatarUrl: displayAvatarUrl(avatar, photo),
       text,
       timestamp: label(row.querySelector("#timestamp")),
       postedAt: readPostedAt(data?.timestampUsec),

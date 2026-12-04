@@ -66,6 +66,47 @@ describe("ライブチャットの読み上げ", () => {
     ).toEqual([]);
   });
 
+  it("画像URLが後から届いても本文は読み上げ済みで、BAN用IDも保持する", () => {
+    const chat = new ChatReadout();
+    chat.observe(snapshot([]), "body");
+    const first = message("first", { authorChannelId: "UC-channel" });
+    expect(chat.observe(snapshot([first]), "body").speech).toMatchObject([{ body: first.text }]);
+
+    const authorAvatarUrl = "https://yt3.ggpht.com/ytc/authorAvatar=s48";
+    expect(chat.observe(snapshot([message("first", { authorAvatarUrl })]), "body")).toEqual({
+      changed: false,
+      avatarsChanged: true,
+      speech: [],
+    });
+    expect(chat.visibleMessages()[0]).toMatchObject({
+      authorChannelId: first.authorChannelId,
+    });
+    expect(chat.authorAvatarUrl(first.id)).toBe(authorAvatarUrl);
+
+    expect(chat.observe(snapshot([first]), "body")).toEqual({
+      changed: false,
+      avatarsChanged: false,
+      speech: [],
+    });
+    expect(chat.authorAvatarUrl(first.id)).toBe(authorAvatarUrl);
+  });
+
+  it("配信中に画像URLが増えても古いURLを解放し、BAN用IDを保持する", () => {
+    const chat = new ChatReadout();
+    const messages = Array.from({ length: 402 }, (_, index) =>
+      message(String(index), {
+        authorChannelId: `channel-${index}`,
+        authorAvatarUrl: `https://yt3.ggpht.com/ytc/authorAvatar${index}=s32`,
+      }),
+    );
+    chat.observe(snapshot(messages.slice(0, 300)), "off");
+    chat.observe(snapshot(messages.slice(300)), "off");
+    expect(chat.authorAvatarUrl("0")).toBeUndefined();
+    expect(chat.authorAvatarUrl("1")).toBeUndefined();
+    expect(chat.authorChannelId("0")).toBe("channel-0");
+    expect(chat.authorAvatarUrl("401")).toBe(messages[401]?.authorAvatarUrl);
+  });
+
   it("再読み込み、接続の失効、アカウント切り替え後は既存コメントを読まない", () => {
     const chat = new ChatReadout();
     const first = message("1");
