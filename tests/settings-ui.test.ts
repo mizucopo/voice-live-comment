@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defaultSettings,
   type RecognitionSettings,
-  type ScoreConfig,
   type ScoreEngine,
+  type ScoreUpdate,
   type Settings,
 } from "../src/app-settings.js";
 import { DEFAULT_SCORE_CRITERIA } from "../src/jev-score.js";
@@ -69,16 +69,18 @@ function localCommand(command: string, args?: Record<string, unknown>): Settings
       grokVerification: previous.grokKey === edit.grokKey ? previous.grokVerification : null,
     };
   } else if (command === "save_score_settings") {
-    const edit = args?.settings as ScoreConfig;
+    const edit = args?.settings as ScoreUpdate;
     const previous = stored.score;
+    const apiKey = edit.apiKey ?? (edit.endpoint === previous.endpoint ? previous.apiKey : "");
     const sameConnection =
       edit.endpoint === previous.endpoint &&
       edit.model === previous.model &&
       edit.auth === previous.auth &&
-      edit.apiKey === previous.apiKey;
+      (edit.auth === "none" || apiKey === previous.apiKey);
     stored.score = {
       ...previous,
       ...edit,
+      apiKey,
       enabled: sameConnection && previous.enabled,
       verification: sameConnection ? previous.verification : null,
     };
@@ -399,9 +401,8 @@ describe("設定モーダル", () => {
       },
     });
     expect(invoke).toHaveBeenCalledWith("save_score_settings", {
-      settings: expect.objectContaining({ auth: "none", apiKey: "" }),
+      settings: expect.objectContaining({ auth: "none" }),
     });
-    expect(find<HTMLInputElement>("score-key").value).toBe("");
 
     stored.score.verification = "connected";
     acceptance.resolve(stored);
@@ -423,10 +424,49 @@ describe("設定モーダル", () => {
     expect(keyField.hidden).toBe(true);
     enter("score-auth", "bearer", "change");
     expect(keyField.hidden).toBe(false);
-    expect(find<HTMLInputElement>("score-key").value).toBe("");
-    expect(testButton.getAttribute("aria-disabled")).toBe("true");
+    expect(find<HTMLInputElement>("score-key").value).toBe("saved-key");
+    expect(find<HTMLInputElement>("score-key").type).toBe("password");
+    expect(testButton.getAttribute("aria-disabled")).toBe("false");
+    expect(toggle.disabled).toBe(true);
     click("close-settings");
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+  });
+
+  it("非表示の直前に編集したキーを保存し、エンジンの往復や再表示から復元する", async () => {
+    await open();
+    enter("score-model", "fixture-model");
+    enter("score-key", "new-fixture-key");
+    enter("score-auth", "none", "change");
+    await selectEngine("gemini");
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    enter("gemini-key", "gemini-fixture-key");
+    await selectEngine("openai");
+    enter("openai-key", "openai-fixture-key");
+    await selectEngine("typesafe");
+    expect(find<HTMLSelectElement>("score-auth").value).toBe("none");
+    expect(find<HTMLInputElement>("score-model").value).toBe("fixture-model");
+    expect(find("score-key-field").hidden).toBe(true);
+    enter("score-criteria", "低い基準\n高い基準");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    await open();
+    enter("score-auth", "bearer", "change");
+    expect(find<HTMLInputElement>("score-key").value).toBe("new-fixture-key");
+    await selectEngine("gemini");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("gemini-fixture-key");
+    await selectEngine("openai");
+    expect(find<HTMLInputElement>("openai-key").value).toBe("openai-fixture-key");
+    await selectEngine("typesafe");
+    enter("score-key", "");
+    enter("score-auth", "none", "change");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+    await open();
+    enter("score-auth", "bearer", "change");
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    expect(find("test-score").getAttribute("aria-disabled")).toBe("true");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(3));
   });
 
   it("採点先を変えても以前の接続先のキーを新しい接続先の保存やテストに使わない", async () => {
@@ -446,6 +486,82 @@ describe("設定モーダル", () => {
     expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
     expect(stored.score.endpoint).toBe(second);
     expect(stored.score.apiKey).toBe("");
+  });
+
+  it("キー保存の失敗後に採点基準を保存しても、未保存の削除を取り消さない", async () => {
+    vi.useFakeTimers();
+    stored.score.apiKey = "saved-key";
+    const firstSave = pending<void>();
+    let failNextKeySave = true;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "save_score_settings" && failNextKeySave) {
+        const edit = args?.settings as ScoreUpdate;
+        if (edit.apiKey === "") {
+          failNextKeySave = false;
+          await firstSave.promise;
+          throw new Error("credential error");
+        }
+      }
+      return localCommand(command, args);
+    });
+    await open();
+    enter("score-key", "");
+    await vi.advanceTimersByTimeAsync(300);
+    enter("score-criteria", "低い基準\n高い基準");
+    await vi.advanceTimersByTimeAsync(300);
+    firstSave.resolve();
+    await vi.waitFor(() => expect(stored.score.criteria).toBe("低い基準\n高い基準"));
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    enter("score-auth", "none", "change");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(stored.score.apiKey).toBe("");
+  });
+
+  it("接続先の入力をすぐ元に戻しても、その接続先で削除したキーを復元しない", async () => {
+    stored.score.apiKey = "saved-key";
+    const { endpoint } = stored.score;
+    await open();
+    enter("score-key", "");
+    enter("score-endpoint", "http://localhost:8081/score");
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    enter("score-endpoint", endpoint);
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    enter("score-auth", "none", "change");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    await open();
+    enter("score-auth", "bearer", "change");
+    expect(find<HTMLInputElement>("score-key").value).toBe("");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+  });
+
+  it("接続先の保存でキーが消えたとき、待機中の疎通テストに旧キーを使わない", async () => {
+    vi.useFakeTimers();
+    stored.score.apiKey = "saved-key";
+    const { endpoint } = stored.score;
+    const otherEndpoint = "http://localhost:8081/score";
+    const firstSave = pending<void>();
+    invoke.mockImplementation(async (command, args) => {
+      const edit = args?.settings as ScoreUpdate | undefined;
+      if (command === "save_score_settings" && edit?.endpoint === otherEndpoint) {
+        await firstSave.promise;
+      }
+      return localCommand(command, args);
+    });
+    await open();
+    enter("score-endpoint", otherEndpoint);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(invoke).toHaveBeenCalledWith("save_score_settings", {
+      settings: expect.objectContaining({ endpoint: otherEndpoint }),
+    });
+    enter("score-endpoint", endpoint);
+    click("test-score");
+    firstSave.resolve();
+    await vi.waitFor(() => expect(find<HTMLInputElement>("score-key").value).toBe(""));
+    expect(stored.score.endpoint).toBe(endpoint);
+    expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
   });
 
   it("API設定と読み上げ設定を分け、選択した採点エンジンの項目だけを表示する", async () => {

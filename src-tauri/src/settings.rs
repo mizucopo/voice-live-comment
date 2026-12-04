@@ -160,7 +160,7 @@ pub struct ScoreInput {
     endpoint: String,
     model: String,
     auth: Auth,
-    api_key: String,
+    api_key: Option<String>,
     criteria: String,
 }
 
@@ -245,12 +245,17 @@ impl Score {
     }
 
     fn key<'a>(&self, credentials: &'a Credentials) -> &'a str {
+        if self.engine == Engine::TypeSafe && self.auth == Auth::None {
+            return "";
+        }
+        self.stored_key(credentials)
+    }
+
+    fn stored_key<'a>(&self, credentials: &'a Credentials) -> &'a str {
         if let Some(credential) = credentials.cloud_score(self.engine) {
             return &credential.key;
         }
-        if self.auth == Auth::Bearer
-            && credentials.score_endpoint.as_deref() == Some(&fingerprint(&self.endpoint))
-        {
+        if credentials.score_endpoint.as_deref() == Some(&fingerprint(&self.endpoint)) {
             &credentials.score.key
         } else {
             ""
@@ -268,7 +273,7 @@ impl Score {
             endpoint: endpoint.into(),
             model: model.into(),
             auth,
-            api_key: self.key(credentials).into(),
+            api_key: self.stored_key(credentials).into(),
             criteria: self.criteria.clone(),
             enabled: self.enabled && verification.is_some(),
             verification,
@@ -743,17 +748,13 @@ impl SettingsData {
         } else {
             Auth::Bearer
         };
-        if auth == Auth::Bearer && self.credentials.is_none() {
+        if (auth == Auth::Bearer || input.api_key.is_some()) && self.credentials.is_none() {
             return Err(CREDENTIAL_ERROR.into());
         }
         let mut credentials = self.credential_values();
         let old_connection = score.connection(&credentials);
         let criteria = input.criteria.trim().to_owned();
-        let api_key = if auth == Auth::Bearer {
-            input.api_key.trim().to_owned()
-        } else {
-            String::new()
-        };
+        let api_key = input.api_key.map(|key| key.trim().to_owned());
         if !jev::valid_criteria(&jev::parse_criteria(&criteria)) {
             return Err(
                 "採点基準を低い順に 2〜10 行、1 行あたり 1000 文字以内で入力してください。".into(),
@@ -761,8 +762,8 @@ impl SettingsData {
         }
 
         match score.engine {
-            Engine::Gemini => credentials.gemini.key = api_key,
-            Engine::Openai => credentials.openai.key = api_key,
+            Engine::Gemini => credentials.gemini.key = api_key.unwrap_or(credentials.gemini.key),
+            Engine::Openai => credentials.openai.key = api_key.unwrap_or(credentials.openai.key),
             Engine::TypeSafe => {
                 let endpoint = input.endpoint.trim();
                 let model = input.model.trim();
@@ -775,11 +776,15 @@ impl SettingsData {
                 if !jev::valid_model(model) {
                     return Err("モデル名を入力してください。".into());
                 }
+                if let Some(key) =
+                    api_key.or_else(|| (endpoint != score.endpoint).then(String::new))
+                {
+                    credentials.score_endpoint = (!key.is_empty()).then(|| fingerprint(endpoint));
+                    credentials.score.key = key;
+                }
                 score.endpoint = endpoint.into();
                 score.model = model.into();
                 score.auth = auth;
-                credentials.score_endpoint = (!api_key.is_empty()).then(|| fingerprint(endpoint));
-                credentials.score.key = api_key;
             }
         }
         score.criteria = criteria;
@@ -1239,7 +1244,7 @@ mod tests {
             auth,
             model: "custom-model".into(),
             criteria: "custom low\ncustom high".into(),
-            api_key: api_key.into(),
+            api_key: (auth == Auth::Bearer || !api_key.is_empty()).then(|| api_key.into()),
         }
     }
 
@@ -1610,6 +1615,62 @@ mod tests {
         let prefs = fs::read_to_string(&fixture.path).unwrap();
         assert!(!prefs.contains(key));
         assert!(!prefs.contains("apiKey"));
+    }
+
+    #[test]
+    fn retains_a_hidden_typesafe_key_without_authenticating_or_reusing_verification() {
+        let mut fixture = Fixture::new();
+        let endpoint = "http://localhost:1425/v1/systemone";
+        let key = "fixture-bearer-key";
+        fixture
+            .data
+            .save_score(
+                &fixture.path,
+                &fixture.vault,
+                score(endpoint, Auth::None, key),
+            )
+            .unwrap();
+
+        let mut edit = score(endpoint, Auth::None, "");
+        edit.criteria = "changed low\nchanged high".into();
+        fixture
+            .data
+            .save_score(&fixture.path, &fixture.vault, edit)
+            .unwrap();
+        let restarted = fixture.restart();
+        assert!(restarted.score.auth == Auth::None);
+        assert_eq!(restarted.score.api_key, key);
+
+        fixture.accept(score_check(endpoint, Auth::None, ""), TestResult::Connected);
+        fixture
+            .data
+            .set_score_enabled(&fixture.path, &fixture.vault, true)
+            .unwrap();
+        let settings = Settings {
+            data: Mutex::new(fixture.data),
+        };
+        let active = settings
+            .scoring_config(Engine::TypeSafe, None)
+            .unwrap()
+            .unwrap();
+        assert!(active.api_key.is_empty());
+
+        let mut data = lock(&settings.data).unwrap();
+        let mut bearer = score(endpoint, Auth::Bearer, "");
+        bearer.api_key = None;
+        let restored = data
+            .save_score(&fixture.path, &fixture.vault, bearer)
+            .unwrap();
+        assert_eq!(restored.score.api_key, key);
+        assert_eq!(restored.score.verification, None);
+        assert!(!restored.score.enabled);
+        assert!(!fs::read_to_string(&fixture.path).unwrap().contains(key));
+
+        let mut delete = score(endpoint, Auth::None, "");
+        delete.api_key = Some(String::new());
+        data.save_score(&fixture.path, &fixture.vault, delete)
+            .unwrap();
+        assert!(fixture.vault.credentials.borrow().score.key.is_empty());
     }
 
     #[test]
