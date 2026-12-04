@@ -30,6 +30,10 @@ type ScoreEdit = "connection" | "model" | "criteria";
 type SettingsDialogHooks = {
   onOpen: () => Promise<void> | void;
   onClose: (settings: Settings | undefined) => void;
+  onRecognitionOptionsChanged?: (
+    settings: Settings["recognition"] | undefined,
+    blocked: boolean,
+  ) => void;
   onBansChanged?: (settings: BanSettings) => void;
 };
 
@@ -76,6 +80,7 @@ function languageError(value: string): string | undefined {
 export function initializeSettingsDialog({
   onOpen,
   onClose,
+  onRecognitionOptionsChanged,
   onBansChanged,
 }: SettingsDialogHooks): () => Promise<void> {
   const dialog = element<HTMLDialogElement>("settings-dialog");
@@ -102,16 +107,16 @@ export function initializeSettingsDialog({
   const scoreEngine = element<HTMLSelectElement>("score-engine");
   const scoreEngineField = element("score-engine-field");
   const typeSafeFields = element("score-typesafe-fields");
+  const typeSafeKeyField = element("score-key-field");
   const cloudScoreFields = {
-    gemini: [element("score-gemini-fields"), element("score-gemini-help")],
-    openai: [element("score-openai-fields"), element("score-openai-help")],
+    gemini: element("score-gemini-fields"),
+    openai: element("score-openai-fields"),
   };
   const scoreEndpoint = element<HTMLInputElement>("score-endpoint");
   const scoreModel = element<HTMLInputElement>("score-model");
   const scoreAuth = element<HTMLSelectElement>("score-auth");
   const scoreCriteria = element<HTMLTextAreaElement>("score-criteria");
   const scoreEnabled = element<HTMLInputElement>("score-enabled");
-  const scoreToggleDescription = element("score-toggle-description");
   const resetScoreButton = element<HTMLButtonElement>("reset-score-criteria");
   const resetDialog = element<HTMLDialogElement>("reset-score-dialog");
   const confirmReset = element<HTMLButtonElement>("confirm-score-reset");
@@ -273,6 +278,7 @@ export function initializeSettingsDialog({
     );
     const blocked = !ready || closing;
     const recognitionBlocked = blocked || settings.recognitionActive;
+    onRecognitionOptionsChanged?.(ready ? settings.recognition : undefined, recognitionBlocked);
     for (const field of [detailFields.language, detailFields.threshold, detailFields.wordBoost]) {
       field.disabled = recognitionBlocked;
     }
@@ -292,10 +298,11 @@ export function initializeSettingsDialog({
     scoreEndpoint.disabled = typeSafeBlocked;
     scoreModel.disabled = typeSafeBlocked;
     scoreAuth.disabled = typeSafeBlocked;
-    api.score.key.disabled = scoreEndpoint.disabled || scoreAuth.value === "none";
+    typeSafeKeyField.hidden = scoreAuth.value === "none";
+    api.score.key.disabled = scoreEndpoint.disabled || typeSafeKeyField.hidden;
     for (const cloud of ["gemini", "openai"] as const) {
       const inactive = activeScoreService !== cloud;
-      for (const field of cloudScoreFields[cloud]) field.hidden = inactive;
+      cloudScoreFields[cloud].hidden = inactive;
       api[cloud].key.disabled = connectionBlocked || inactive;
     }
     scoreCriteria.disabled = scoreBlocked;
@@ -310,13 +317,6 @@ export function initializeSettingsDialog({
       scoreActionBusy ||
       !canEnableScore ||
       localStorage.getItem("speech-mode") === "off";
-    const showToggleHelp = ready && !switchingEngine && !canEnableScore;
-    scoreToggleDescription.hidden = !showToggleHelp;
-    if (showToggleHelp) {
-      scoreEnabled.setAttribute("aria-describedby", scoreToggleDescription.id);
-    } else {
-      scoreEnabled.removeAttribute("aria-describedby");
-    }
   }
 
   function recordValidation(field: HTMLElement, error?: string): void {

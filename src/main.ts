@@ -70,6 +70,7 @@ const macDesktop = isTauri() && navigator.userAgent.includes("Macintosh");
 const windowsDesktop = isTauri() && navigator.userAgent.includes("Windows");
 const windowsZipReason =
   "Windows（ローカル・実験機能）には Windows のパッケージ ID が必要です。この ZIP 版では利用できません。";
+const unverifiedProviderReason = "保存した音声認識サービスの疎通テストを確認してください。";
 let appleModel: AppleModelStatus | undefined;
 let checkingAppleModel = false;
 let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -77,6 +78,7 @@ let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
 const inputLevel = element<HTMLMeterElement>("#input-level");
 const recognitionStatus = element("#recognition-status");
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
+const recognitionStartStatus = element("#recognition-start-status");
 const shortcut = element("#shortcut");
 const recognitionError = element("#recognition-error");
 const editor = element<HTMLTextAreaElement>("#comment");
@@ -120,6 +122,8 @@ else windowsOption.remove();
 provider.value = "";
 let unavailableProviderMessage = "";
 let appSettings = defaultSettings();
+let dialogRecognitionSettings: Settings["recognition"] | undefined;
+let providerEditingBlocked = true;
 let acquiringRecognitionSettings = false;
 let pendingRecognitionStart: Promise<void> | undefined;
 let recognitionSettingsLocked = false;
@@ -771,6 +775,8 @@ function restoreProvider(): void {
     unavailableProviderMessage = `この OS では、保存した ${option.text} を利用できません。`;
   } else if (option === appleOption || cloudKey(savedProvider)) {
     provider.value = savedProvider;
+  } else if (option !== windowsOption) {
+    unavailableProviderMessage = unverifiedProviderReason;
   }
   updateRecognitionControls();
 }
@@ -778,12 +784,15 @@ function restoreProvider(): void {
 function updateRecognitionControls(): void {
   const idle = recognition.state === "idle";
   microphone.disabled = !idle || acquiringRecognitionSettings;
-  provider.disabled = !idle || acquiringRecognitionSettings;
+  provider.disabled = !idle || acquiringRecognitionSettings || providerEditingBlocked;
   refreshMics.disabled = !idle || acquiringRecognitionSettings;
   for (const option of [googleOption, grokOption]) {
-    const verified = Boolean(cloudKey(option.value));
+    const verified = Boolean(cloudKey(option.value, dialogRecognitionSettings));
     option.disabled = !verified;
-    if (idle && !verified && provider.value === option.value) provider.value = "";
+    if (idle && !verified && provider.value === option.value) {
+      provider.value = "";
+      unavailableProviderMessage = unverifiedProviderReason;
+    }
   }
   if (provider.value === "apple" && appleModel?.type === "unsupported") {
     provider.value = "";
@@ -799,14 +808,19 @@ function updateRecognitionControls(): void {
   appleOption.disabled = !appleModel || unsupported;
   appleSettings.hidden = !macDesktop || (!selected && !unsupported);
   applePrivacy.hidden = !selected || unsupported;
+  let startReason = "";
+  if (idle && needsSelection) {
+    startReason = "設定で音声認識エンジンを選択してください。";
+  } else if (idle && selected && appleModel?.type !== "ready") {
+    startReason = "設定で音声認識モデルの状態を確認してください。";
+  }
   recognitionButton.disabled =
-    acquiringRecognitionSettings ||
-    recognition.state === "stopping" ||
-    (idle && (needsSelection || (selected && appleModel?.type !== "ready")));
+    acquiringRecognitionSettings || recognition.state === "stopping" || Boolean(startReason);
+  showMessage(recognitionStartStatus, startReason);
 
   appleDownload.hidden =
     !selected || (appleModel?.type !== "downloadRequired" && appleModel?.type !== "failed");
-  appleDownload.disabled = checkingAppleModel || !idle;
+  appleDownload.disabled = checkingAppleModel || provider.disabled;
   appleDownload.textContent =
     appleModel?.type === "failed" ? "再試行" : "日本語モデルをダウンロード";
   if (appleModel?.type === "unsupported") {
@@ -958,6 +972,11 @@ loginButton.addEventListener("click", () => void openLogin());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
+  onRecognitionOptionsChanged: (settings, blocked) => {
+    dialogRecognitionSettings = settings;
+    providerEditingBlocked = blocked;
+    updateRecognitionControls();
+  },
   onBansChanged: applyBans,
 });
 settingsButton.addEventListener("click", () => {
@@ -970,7 +989,7 @@ microphone.addEventListener("change", () => {
 });
 provider.addEventListener("change", () => {
   const option = provider.selectedOptions[0];
-  if (!option || option.disabled || option.hidden) return;
+  if (provider.disabled || !option || option.disabled || option.hidden) return;
   localStorage.setItem(provider.id, option.value);
   unavailableProviderMessage = "";
   showMessage(recognitionError);

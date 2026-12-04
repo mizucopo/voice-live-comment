@@ -346,12 +346,6 @@ button.icon-button {
   gap: 0.5rem;
 }
 
-#apple-settings,
-#provider-status {
-  grid-column: 1 / -1;
-  color: var(--muted);
-}
-
 #apple-download {
   margin-top: 0.4rem;
 }
@@ -474,11 +468,16 @@ footer {
   padding: 0.95rem 0 1rem;
 }
 
+#recognition-start-status,
 #score-status,
 .settings-help {
   overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 0.88rem;
+}
+
+#recognition-start-status {
+  margin-block-start: 0.35rem;
 }
 
 .readout-controls,
@@ -677,6 +676,11 @@ footer {
   gap: 0.45rem;
 }
 
+.score-test-control {
+  grid-column: 2;
+  align-self: end;
+}
+
 .key-entry,
 .key-entry input {
   width: 100%;
@@ -706,8 +710,7 @@ footer {
   margin-block-start: 0.7rem;
 }
 
-.readout-settings-header,
-.criteria-actions {
+.readout-settings-header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -716,11 +719,13 @@ footer {
 }
 
 .criteria-actions {
+  display: flex;
+  justify-content: flex-end;
   margin-block-start: 0.3rem;
 }
 
-#score-toggle-description {
-  margin-block-start: 0.35rem;
+#score-toggle-help {
+  max-width: min(19rem, 52vw);
 }
 
 dialog {
@@ -853,7 +858,7 @@ legend {
     row-gap: 0.35rem;
   }
 
-  #dictionary-help {
+  #language-help {
     inset-inline: 0 auto;
   }
 }
