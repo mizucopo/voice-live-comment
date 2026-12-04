@@ -805,6 +805,90 @@ describe("アプリ内BAN", () => {
     expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
   }
 
+  it("最下部で新着に追従し、過去の行とBAN操作を保ち、最下部で追従を再開する", async () => {
+    const list = find("#chat-messages");
+    const rowHeight = 48.4;
+    const viewportHeight = 192;
+    const maxScrollTop = () => Math.max(0, list.scrollHeight - viewportHeight);
+    let scrollTop = 0;
+    Object.defineProperties(list, {
+      clientHeight: { value: viewportHeight },
+      scrollHeight: { get: () => Math.round(list.children.length * rowHeight) },
+      scrollTop: {
+        get: () => Math.min(scrollTop, maxScrollTop()),
+        set: (value: number) => {
+          scrollTop = Math.min(Math.max(0, Math.trunc(value)), maxScrollTop());
+        },
+      },
+    });
+    // Model fractional row positions and a WebView that rounds scrollTop writes.
+    function rowRect(row: Element): DOMRect {
+      const index = Array.from(list.children).indexOf(row);
+      return new DOMRect(0, index * rowHeight - list.scrollTop, 0, rowHeight);
+    }
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.parentElement === list ? rowRect(this) : new DOMRect();
+    });
+    async function receive(next: ChatMessage): Promise<void> {
+      snapshot.messages = [...snapshot.messages, next];
+      await vi.advanceTimersByTimeAsync(750);
+      expect(list.lastElementChild?.textContent).toContain(next.text);
+    }
+
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    const earlier = Array.from({ length: 248 }, (_, index) =>
+      message(`earlier-${index}`, "はる", otherChannel),
+    );
+    snapshot = { ...initialSnapshot, messages: [...earlier, message("original")] };
+    await connect();
+    expect(list.scrollTop).toBe(maxScrollTop());
+    await receive(message("first", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+    await receive(message("second", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+
+    // Even a short scroll away from the bottom pauses following.
+    list.scrollTop -= 20;
+    const original = find('[data-message-id="original"]');
+    const originalTop = rowRect(original).top;
+    const actions = find<HTMLDetailsElement>('[data-message-id="original"] details');
+    actions.querySelector("summary")?.click();
+    const ban = find<HTMLButtonElement>('[data-message-id="original"] button');
+    ban.focus();
+    await receive(message("third", "はる", otherChannel));
+    await receive(message("fourth", "はる", otherChannel));
+    await receive(message("fifth", "はる", otherChannel));
+    expect(Math.abs(rowRect(original).top - originalTop)).toBeLessThan(1);
+    expect(actions.open).toBe(true);
+    expect(document.activeElement).toBe(ban);
+
+    list.scrollTop += Math.ceil(rowRect(original).top) + 2;
+    const banAnchorTop = rowRect(original).top;
+    const neighbor = find('[data-message-id="first"]');
+    const neighborTop = rowRect(neighbor).top;
+    ban.click();
+    await receive(message("sixth", "はる", otherChannel));
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
+    expect(find("#ban-user-question").textContent).toBe("はるをBANしますか？");
+    expect(Math.abs(rowRect(original).top - banAnchorTop)).toBeLessThan(1);
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "ban_user")).toEqual([
+      ["ban_user", { user: { channelId: channel, name: "はる" } }],
+    ]);
+    expect(original.isConnected).toBe(false);
+    expect(Math.abs(rowRect(neighbor).top - neighborTop)).toBeLessThan(1);
+    expect(list.scrollTop).toBeLessThan(maxScrollTop());
+
+    list.scrollTop = maxScrollTop();
+    await receive(message("seventh", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+    await receive(message("eighth", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+  });
+
   it("Escapeとキャンセルで変更せず、IDがない投稿者のBANを無効にする", async () => {
     const unknown = message("unknown");
     delete unknown.authorChannelId;

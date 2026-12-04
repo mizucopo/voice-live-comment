@@ -1,0 +1,137 @@
+import type { BannedUser } from "./app-settings.js";
+import type { ChatMessage } from "./chat-readout.js";
+
+type OpenBanDialog = (user: BannedUser) => void;
+
+function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: OpenBanDialog) {
+  const element = document.createElement("li");
+  element.className = "chat-row";
+  element.dataset.messageId = initial.id;
+
+  const avatar = document.createElement("span");
+  avatar.className = "avatar";
+  avatar.ariaHidden = "true";
+
+  const content = document.createElement("div");
+  const author = document.createElement("span");
+  author.className = "author";
+  const time = document.createElement("span");
+  time.className = "timestamp";
+  const body = document.createElement("p");
+  content.append(author, time, body);
+
+  const actions = document.createElement("details");
+  actions.className = "chat-actions";
+  const trigger = document.createElement("summary");
+  trigger.textContent = "⋯";
+  trigger.addEventListener("click", () => {
+    for (const other of list.querySelectorAll<HTMLDetailsElement>("details[open]")) {
+      if (other !== actions) other.open = false;
+    }
+  });
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "このユーザーをBAN";
+  let message = initial;
+  button.addEventListener("click", () => {
+    if (message.authorChannelId) {
+      openBanDialog({ channelId: message.authorChannelId, name: message.author });
+    }
+  });
+  actions.append(trigger, button);
+  element.append(avatar, content, actions);
+
+  function update(next: ChatMessage): void {
+    message = next;
+    element.dataset.own = String(next.own);
+    avatar.textContent = next.own ? "自" : (Array.from(next.author)[0] ?? "―");
+    author.textContent = next.own ? `自分 · ${next.author}` : next.author;
+    time.textContent = next.timestamp ?? "";
+    time.hidden = !next.timestamp;
+    body.textContent = next.text;
+    trigger.ariaLabel = `${next.author}のコメント操作`;
+    button.disabled = !next.authorChannelId;
+    button.title = next.authorChannelId ? "" : "チャンネルIDを取得できないためBANできません。";
+  }
+
+  update(initial);
+  return {
+    element,
+    update(next: ChatMessage) {
+      if (message !== next) update(next);
+    },
+  };
+}
+
+export class ChatView {
+  private readonly rows = new Map<string, ReturnType<typeof createRow>>();
+  private scrollCorrection: { position: number; remainder: number } | undefined;
+
+  constructor(
+    private readonly list: HTMLOListElement,
+    private readonly openBanDialog: OpenBanDialog,
+  ) {}
+
+  private findAnchor(nextIds: ReadonlySet<string>) {
+    const rows = Array.from(this.list.querySelectorAll<HTMLLIElement>(".chat-row"));
+    const viewportTop = this.list.getBoundingClientRect().top + this.list.clientTop;
+    const firstVisible = rows.findIndex((row) => row.getBoundingClientRect().bottom > viewportTop);
+    if (firstVisible === -1) return;
+
+    // Prefer the first visible row, then the nearest survivor in the old order.
+    for (let distance = 0; distance < rows.length; distance += 1) {
+      const next = rows[firstVisible + distance];
+      const previous = distance > 0 ? rows[firstVisible - distance] : undefined;
+      for (const row of [next, previous]) {
+        if (row && nextIds.has(row.dataset.messageId ?? "")) {
+          return { row, top: row.getBoundingClientRect().top };
+        }
+      }
+    }
+  }
+
+  render(messages: ChatMessage[]): void {
+    const { list } = this;
+    // scrollTop can be fractional, while scrollHeight and clientHeight are rounded.
+    const scrollTop = list.scrollTop;
+    const following = list.scrollHeight - list.clientHeight - scrollTop < 1;
+    const remainder =
+      this.scrollCorrection?.position === scrollTop ? this.scrollCorrection.remainder : 0;
+    this.scrollCorrection = undefined;
+    const nextIds = new Set(messages.map((message) => message.id));
+    const anchor = following ? undefined : this.findAnchor(nextIds);
+
+    for (const [id, row] of this.rows) {
+      if (nextIds.has(id)) continue;
+      row.element.remove();
+      this.rows.delete(id);
+    }
+
+    let previous: HTMLLIElement | undefined;
+    for (const message of messages) {
+      let row = this.rows.get(message.id);
+      if (row) {
+        row.update(message);
+      } else {
+        row = createRow(list, message, this.openBanDialog);
+        this.rows.set(message.id, row);
+      }
+      const next = previous ? previous.nextElementSibling : list.firstElementChild;
+      if (row.element !== next) list.insertBefore(row.element, next);
+      previous = row.element;
+    }
+
+    if (following) {
+      list.scrollTop = list.scrollHeight;
+    } else if (anchor) {
+      const desired =
+        list.scrollTop + anchor.row.getBoundingClientRect().top - anchor.top + remainder;
+      const target = Math.max(0, Math.min(desired, list.scrollHeight - list.clientHeight));
+      list.scrollTop = target;
+      // WebViews may round scrollTop writes. Carry the lost fraction until the user scrolls.
+      this.scrollCorrection = { position: list.scrollTop, remainder: target - list.scrollTop };
+    } else {
+      list.scrollTop = 0;
+    }
+  }
+}
