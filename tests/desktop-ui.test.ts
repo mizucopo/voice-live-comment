@@ -805,6 +805,163 @@ describe("アプリ内BAN", () => {
     expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
   }
 
+  function layoutChat(rowHeight = 48) {
+    const list = find("#chat-messages");
+    const viewportHeight = 192;
+    const maxScrollTop = () =>
+      Math.max(0, Math.trunc(list.children.length * rowHeight - viewportHeight));
+    let scrollTop = 0;
+    Object.defineProperties(list, {
+      clientHeight: { value: viewportHeight },
+      scrollHeight: { get: () => Math.round(list.children.length * rowHeight) },
+      scrollTop: {
+        get: () => Math.min(scrollTop, maxScrollTop()),
+        set: (value: number) => {
+          scrollTop = Math.min(Math.max(0, Math.trunc(value)), maxScrollTop());
+        },
+      },
+    });
+    // Model fractional row positions and a WebView that rounds scrollTop writes.
+    function rowRect(row: Element): DOMRect {
+      const index = Array.from(list.children).indexOf(row);
+      return new DOMRect(0, index * rowHeight - list.scrollTop, 0, rowHeight);
+    }
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.parentElement === list ? rowRect(this) : new DOMRect();
+    });
+
+    return { list, maxScrollTop, rowRect };
+  }
+
+  async function receive(next: ChatMessage): Promise<void> {
+    snapshot.messages = [...snapshot.messages, next];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").lastElementChild?.textContent).toContain(next.text);
+  }
+
+  it("最下部で新着に追従し、過去の行とBAN操作を保ち、最下部で追従を再開する", async () => {
+    const { list, maxScrollTop, rowRect } = layoutChat(48.4);
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    const earlier = Array.from({ length: 248 }, (_, index) =>
+      message(`earlier-${index}`, "はる", otherChannel),
+    );
+    snapshot = { ...initialSnapshot, messages: [...earlier, message("original")] };
+    await connect();
+    expect(list.scrollTop).toBe(maxScrollTop());
+    await receive(message("first", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+    await receive(message("second", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+
+    // Even a short scroll away from the bottom pauses following.
+    list.scrollTop -= 20;
+    const original = find('[data-message-id="original"]');
+    const originalTop = rowRect(original).top;
+    const actions = find<HTMLDetailsElement>('[data-message-id="original"] details');
+    actions.querySelector("summary")?.click();
+    const ban = find<HTMLButtonElement>('[data-message-id="original"] button');
+    ban.focus();
+    await receive(message("third", "はる", otherChannel));
+    await receive(message("fourth", "はる", otherChannel));
+    await receive(message("fifth", "はる", otherChannel));
+    expect(Math.abs(rowRect(original).top - originalTop)).toBeLessThan(1);
+    expect(actions.open).toBe(true);
+    expect(document.activeElement).toBe(ban);
+
+    list.scrollTop += Math.ceil(rowRect(original).top) + 2;
+    const banAnchorTop = rowRect(original).top;
+    const neighbor = find('[data-message-id="first"]');
+    const neighborTop = rowRect(neighbor).top;
+    ban.click();
+    await receive(message("sixth", "はる", otherChannel));
+    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
+    expect(find("#ban-user-question").textContent).toBe("はるをBANしますか？");
+    expect(Math.abs(rowRect(original).top - banAnchorTop)).toBeLessThan(1);
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "ban_user")).toEqual([
+      ["ban_user", { user: { channelId: channel, name: "はる" } }],
+    ]);
+    expect(original.isConnected).toBe(false);
+    expect(Math.abs(rowRect(neighbor).top - neighborTop)).toBeLessThan(1);
+    expect(list.scrollTop).toBeLessThan(maxScrollTop());
+
+    list.scrollTop = maxScrollTop();
+    await receive(message("seventh", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+    await receive(message("eighth", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+  });
+
+  it.each([
+    { label: "操作なしなら追従しない", returnedToBottom: false },
+    { label: "手動で最下部に戻ったら追従する", returnedToBottom: true },
+  ])("BANで下の行が消えた後、$label", async ({ returnedToBottom }) => {
+    const { list, maxScrollTop } = layoutChat();
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    snapshot = {
+      ...initialSnapshot,
+      messages: [
+        ...Array.from({ length: 5 }, (_, index) => message(`past-${index}`, "はる", otherChannel)),
+        message("original"),
+        message("survivor", "はる", otherChannel),
+        message("tail-1"),
+        message("tail-2"),
+        message("tail-3"),
+      ],
+    };
+    await connect();
+    list.scrollTop = 96;
+    openBan();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list.scrollTop).toBe(96);
+    expect(list.scrollTop).toBe(maxScrollTop());
+
+    if (returnedToBottom) {
+      list.scrollTop = 48;
+      list.dispatchEvent(new Event("scroll"));
+      list.scrollTop = maxScrollTop();
+      list.dispatchEvent(new Event("scroll"));
+    }
+    await receive(message("new", "はる", otherChannel));
+    expect(list.scrollTop).toBe(returnedToBottom ? maxScrollTop() : 96);
+    list.scrollTop = maxScrollTop();
+    await receive(message("after-return", "はる", otherChannel));
+    expect(list.scrollTop).toBe(maxScrollTop());
+  });
+
+  it("最古の行が表示件数の上限を超えても、開いているメニューを保持する", async () => {
+    const { list } = layoutChat();
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    snapshot = {
+      ...initialSnapshot,
+      messages: [
+        message("original"),
+        ...Array.from({ length: 249 }, (_, index) =>
+          message(`other-${index}`, "はる", otherChannel),
+        ),
+      ],
+    };
+    await connect();
+    list.scrollTop = 0;
+    const actions = find<HTMLDetailsElement>('[data-message-id="original"] details');
+    find('[data-message-id="original"] summary').click();
+    await receive(message("new", "はる", otherChannel));
+    expect(actions.isConnected).toBe(true);
+    expect(actions.open).toBe(true);
+    expect(list.scrollTop).toBe(0);
+
+    find<HTMLButtonElement>('[data-message-id="original"] button').click();
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions.isConnected).toBe(false);
+    expect(list.children).toHaveLength(250);
+    expect(settings.bannedUsers).toEqual([{ channelId: channel, name: "はる" }]);
+  });
+
   it("Escapeとキャンセルで変更せず、IDがない投稿者のBANを無効にする", async () => {
     const unknown = message("unknown");
     delete unknown.authorChannelId;
