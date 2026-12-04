@@ -17,6 +17,7 @@ import {
   type ChatSnapshot,
   type SpeechMode,
 } from "./chat-readout.js";
+import { ChatView } from "./chat-view.js";
 import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
 import { ReadoutQueue } from "./readout-queue.js";
@@ -113,6 +114,7 @@ let bannedChannelIds = new Set<string>();
 let unbannedAt: Record<string, number> = {};
 let banTarget: BannedUser | undefined;
 let savingBanChannelId: string | undefined;
+const chatView = new ChatView(chatMessages, openBanDialog);
 
 const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
@@ -534,84 +536,20 @@ function updateChat(renderRows = true): void {
 }
 
 function renderChat(): void {
-  const nearBottom =
-    chatMessages.scrollHeight - chatMessages.clientHeight - chatMessages.scrollTop < 60;
-  const rows = chat.visibleMessages(savingBanChannelId);
-  const openActions = chatMessages.querySelector<HTMLDetailsElement>("details[open]");
-  const openRow = openActions?.closest<HTMLElement>(".chat-row");
-  const focusedAction = openActions?.contains(document.activeElement)
-    ? document.activeElement?.tagName.toLowerCase()
-    : undefined;
-  let restoreFocus: HTMLElement | null | undefined;
+  const rows = chat.visibleMessages(savingBanChannelId, chatView.openMessageId());
+  chatView.render(rows);
   chatEmpty.textContent = snapshot?.ready
     ? "表示できるコメントはまだありません。"
     : "配信に接続すると、ここにコメントが表示されます。";
   chatEmpty.hidden = rows.length > 0;
-  chatMessages.replaceChildren(
-    ...rows.map((message) => {
-      const row = document.createElement("li");
-      row.className = "chat-row";
-      row.dataset.own = String(message.own);
-      row.dataset.messageId = message.id;
-      const avatar = document.createElement("span");
-      avatar.className = "avatar";
-      avatar.ariaHidden = "true";
-      avatar.textContent = message.own ? "自" : (Array.from(message.author)[0] ?? "―");
-      const content = document.createElement("div");
-      const author = document.createElement("span");
-      author.className = "author";
-      author.textContent = message.own ? `自分 · ${message.author}` : message.author;
-      content.append(author);
-      if (message.timestamp) {
-        const time = document.createElement("span");
-        time.className = "timestamp";
-        time.textContent = message.timestamp;
-        content.append(time);
-      }
-      const body = document.createElement("p");
-      body.textContent = message.text;
-      content.append(body);
-      const actions = commentActions(message);
-      if (openRow?.dataset.messageId === message.id) {
-        actions.open = true;
-        if (focusedAction) restoreFocus = actions.querySelector(focusedAction);
-      }
-      row.append(avatar, content, actions);
-      return row;
-    }),
-  );
-  restoreFocus?.focus({ preventScroll: true });
-  if (nearBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-function commentActions({ author, authorChannelId }: ChatMessage): HTMLDetailsElement {
-  const actions = document.createElement("details");
-  actions.className = "chat-actions";
-  const trigger = document.createElement("summary");
-  trigger.ariaLabel = `${author}のコメント操作`;
-  trigger.textContent = "⋯";
-  trigger.addEventListener("click", () => {
-    for (const other of chatMessages.querySelectorAll<HTMLDetailsElement>("details[open]")) {
-      if (other !== actions) other.open = false;
-    }
-  });
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "このユーザーをBAN";
-  button.disabled = !authorChannelId;
-  if (!authorChannelId) {
-    button.title = "チャンネルIDを取得できないためBANできません。";
-  } else {
-    button.addEventListener("click", () => {
-      banTarget = { channelId: authorChannelId, name: author };
-      banQuestion.textContent = `${author}をBANしますか？`;
-      showMessage(banError);
-      banDialog.showModal();
-      cancelBan.focus();
-    });
-  }
-  actions.append(trigger, button);
-  return actions;
+function openBanDialog(user: BannedUser): void {
+  banTarget = user;
+  banQuestion.textContent = `${user.name}をBANしますか？`;
+  showMessage(banError);
+  banDialog.showModal();
+  cancelBan.focus();
 }
 
 function cancelBanDialog(): void {

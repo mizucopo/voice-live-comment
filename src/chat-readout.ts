@@ -185,12 +185,21 @@ export class ChatReadout {
     return { changed, avatarsChanged, speech };
   }
 
-  visibleMessages(hiddenChannel?: string): ChatMessage[] {
+  visibleMessages(hiddenChannel?: string, openMessageId?: string): ChatMessage[] {
     const messages = Array.from(this.messages.values());
-    return (
+    const visible = (
       hiddenChannel
         ? messages.filter((message) => message.authorChannelId !== hiddenChannel)
         : messages
     ).slice(-MAX_DISPLAYED_MESSAGES);
+    const openMessage = openMessageId ? this.messages.get(openMessageId) : undefined;
+    if (
+      openMessage &&
+      (!hiddenChannel || openMessage.authorChannelId !== hiddenChannel) &&
+      !visible.includes(openMessage)
+    ) {
+      visible.unshift(openMessage);
+    }
+    return visible;
   }
 }
