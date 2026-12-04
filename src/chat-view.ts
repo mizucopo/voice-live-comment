@@ -70,7 +70,11 @@ export class ChatView {
   constructor(
     private readonly list: HTMLOListElement,
     private readonly openBanDialog: OpenBanDialog,
-  ) {}
+  ) {
+    list.addEventListener("scroll", () => {
+      if (this.pausedViewport?.position !== list.scrollTop) this.pausedViewport = undefined;
+    });
+  }
 
   openMessageId(): string | undefined {
     return this.list.querySelector(".chat-actions[open]")?.closest<HTMLLIElement>(".chat-row")

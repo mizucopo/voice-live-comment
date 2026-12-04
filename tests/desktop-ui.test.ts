@@ -895,7 +895,10 @@ describe("アプリ内BAN", () => {
     expect(list.scrollTop).toBe(maxScrollTop());
   });
 
-  it("BANで下の行が消えて最下部になっても、自分で戻るまで追従しない", async () => {
+  it.each([
+    { label: "操作なしなら追従しない", returnedToBottom: false },
+    { label: "手動で最下部に戻ったら追従する", returnedToBottom: true },
+  ])("BANで下の行が消えた後、$label", async ({ returnedToBottom }) => {
     const { list, maxScrollTop } = layoutChat();
     find<HTMLInputElement>('#readout input[value="off"]').click();
     snapshot = {
@@ -917,8 +920,14 @@ describe("アプリ内BAN", () => {
     expect(list.scrollTop).toBe(96);
     expect(list.scrollTop).toBe(maxScrollTop());
 
+    if (returnedToBottom) {
+      list.scrollTop = 48;
+      list.dispatchEvent(new Event("scroll"));
+      list.scrollTop = maxScrollTop();
+      list.dispatchEvent(new Event("scroll"));
+    }
     await receive(message("new", "はる", otherChannel));
-    expect(list.scrollTop).toBe(96);
+    expect(list.scrollTop).toBe(returnedToBottom ? maxScrollTop() : 96);
     list.scrollTop = maxScrollTop();
     await receive(message("after-return", "はる", otherChannel));
     expect(list.scrollTop).toBe(maxScrollTop());
