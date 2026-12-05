@@ -49,6 +49,8 @@ pub struct ChatMessage {
     pub author_channel_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author_avatar_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_avatar_matches_channel: Option<bool>,
     pub text: String,
     pub timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]

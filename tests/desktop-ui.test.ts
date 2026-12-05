@@ -1009,8 +1009,12 @@ describe("アプリ内BAN", () => {
       snapshot = {
         ...initialSnapshot,
         messages: [
-          { ...message("other", "はる", otherChannel), authorAvatarUrl: otherUrl },
-          { ...message("original"), authorAvatarUrl: targetUrl },
+          {
+            ...message("other", "はる", otherChannel),
+            authorAvatarUrl: otherUrl,
+            authorAvatarMatchesChannel: true,
+          },
+          { ...message("original"), authorAvatarUrl: targetUrl, authorAvatarMatchesChannel: true },
         ],
       };
       await connect();

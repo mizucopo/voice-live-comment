@@ -189,10 +189,26 @@
     // The renderer can be reused. Only take metadata from data for this message.
     const rendererData = row.polymerController?.data ?? row.data;
     const data = rendererData?.id === id ? rendererData : undefined;
-    const channelId = data?.authorExternalChannelId;
+    const rawChannelId = data?.authorExternalChannelId;
+    const channelId =
+      typeof rawChannelId === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(rawChannelId)
+        ? rawChannelId
+        : undefined;
     const handle = readHandle(authorElement);
     const avatar = avatarUrl(row.querySelector("#author-photo img"));
     const photo = avatarKey(avatar);
+    const authorAvatarUrl = displayAvatarUrl(avatar, photo);
+    const thumbnails = data?.authorPhoto?.thumbnails;
+    // During row reuse, the image can still show the previous message's photo.
+    const authorAvatarMatchesChannel =
+      channelId &&
+      authorAvatarUrl &&
+      Array.isArray(thumbnails) &&
+      thumbnails.some(
+        (thumbnail) =>
+          typeof thumbnail?.url === "string" &&
+          avatarKey(URL.parse(thumbnail.url, origin)) === photo,
+      );
     const knownHandles = Boolean(account.handle && handle);
     const knownPhotos = Boolean(account.readoutPhoto && photo);
     const own = knownHandles
@@ -202,11 +218,9 @@
     return {
       id,
       author,
-      authorChannelId:
-        typeof channelId === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(channelId)
-          ? channelId
-          : undefined,
-      authorAvatarUrl: displayAvatarUrl(avatar, photo),
+      authorChannelId: channelId,
+      authorAvatarUrl,
+      authorAvatarMatchesChannel: authorAvatarMatchesChannel || undefined,
       text,
       timestamp: label(row.querySelector("#timestamp")),
       postedAt: readPostedAt(data?.timestampUsec),

@@ -3,6 +3,7 @@ export type ChatMessage = {
   author: string;
   authorChannelId?: string;
   authorAvatarUrl?: string;
+  authorAvatarMatchesChannel?: boolean;
   postedAt?: number;
   text: string;
   own: boolean;
@@ -38,7 +39,10 @@ const MAX_AVATAR_URLS = 400;
 const OWNERSHIP_GRACE_MS = 2_500;
 
 export class ChatReadout {
-  private readonly messages = new Map<string, Omit<ChatMessage, "authorAvatarUrl">>();
+  private readonly messages = new Map<
+    string,
+    Omit<ChatMessage, "authorAvatarUrl" | "authorAvatarMatchesChannel">
+  >();
   private readonly avatars = new Map<string, { url: string; channelId: string | undefined }>();
   private readonly pending = new Map<string, { message: ChatMessage; receivedAt: number }>();
   private epoch: string | undefined;
@@ -138,19 +142,17 @@ export class ChatReadout {
       }
       const avatarUrl = message.authorAvatarUrl;
       const previousAvatar = this.avatars.get(message.id);
-      if (
-        avatarUrl &&
-        (previousAvatar?.url !== avatarUrl || previousAvatar.channelId !== message.authorChannelId)
-      ) {
-        // Retain the channel association only for the photo observed on that author's row.
-        this.avatars.set(message.id, { url: avatarUrl, channelId: message.authorChannelId });
-        avatarsChanged ||= previousAvatar?.url !== avatarUrl;
-      } else if (
-        !avatarUrl &&
-        previousAvatar?.channelId &&
-        previousAvatar.channelId !== message.authorChannelId
-      ) {
-        this.avatars.set(message.id, { url: previousAvatar.url, channelId: undefined });
+      const url = avatarUrl ?? previousAvatar?.url;
+      if (url) {
+        let channelId =
+          avatarUrl && incoming.authorAvatarMatchesChannel ? incoming.authorChannelId : undefined;
+        if (previousAvatar?.url === url && previousAvatar.channelId === message.authorChannelId) {
+          channelId ??= previousAvatar.channelId;
+        }
+        if (previousAvatar?.url !== url || previousAvatar.channelId !== channelId) {
+          this.avatars.set(message.id, { url, channelId });
+          avatarsChanged ||= previousAvatar?.url !== url;
+        }
       }
       if (
         !previous ||
@@ -161,7 +163,11 @@ export class ChatReadout {
         previous.postedAt !== message.postedAt
       ) {
         if (avatarUrl) {
-          const { authorAvatarUrl: _avatarUrl, ...withoutAvatar } = message;
+          const {
+            authorAvatarUrl: _avatarUrl,
+            authorAvatarMatchesChannel: _avatarMatchesChannel,
+            ...withoutAvatar
+          } = message;
           this.messages.set(message.id, withoutAvatar);
         } else {
           this.messages.set(message.id, message);
