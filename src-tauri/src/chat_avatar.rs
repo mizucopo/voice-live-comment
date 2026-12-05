@@ -27,7 +27,12 @@ fn avatar_url(raw: &str) -> Option<Url> {
     if url.scheme() != "https"
         || !matches!(
             url.host_str(),
-            Some("yt3.ggpht.com" | "yt3.googleusercontent.com" | "lh3.googleusercontent.com")
+            Some(
+                "yt3.ggpht.com"
+                    | "yt4.ggpht.com"
+                    | "yt3.googleusercontent.com"
+                    | "lh3.googleusercontent.com"
+            )
         )
         || !url.username().is_empty()
         || url.password().is_some()
@@ -133,6 +138,8 @@ mod tests {
         let token = "abcdefghijklmnopqrstuvwxyz";
         for (host, path) in [
             ("yt3.ggpht.com", "ytc/"),
+            ("yt4.ggpht.com", ""),
+            ("yt4.ggpht.com", "ytc/"),
             ("yt3.googleusercontent.com", ""),
             ("lh3.googleusercontent.com", "a-/"),
         ] {
@@ -141,6 +148,7 @@ mod tests {
         for url in [
             format!("http://yt3.ggpht.com/{token}=s32"),
             format!("https://yt3.ggpht.com.example.com/{token}=s32"),
+            format!("https://yt4.ggpht.com.example.com/{token}=s32"),
             format!("https://credential@yt3.ggpht.com/{token}=s32"),
             format!("https://yt3.ggpht.com:8000/{token}=s32"),
             format!("https://yt3.ggpht.com/{token}=s32?q=hidden"),

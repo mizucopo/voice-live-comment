@@ -204,6 +204,7 @@ describe("the Chrome live chat bridge", () => {
     const blockedUrls = [
       `http://yt3.ggpht.com/${token}`,
       `https://yt3.ggpht.com.example.com/${token}`,
+      `https://yt4.ggpht.com.example.com/${token}`,
       `https://private@yt3.ggpht.com/${token}`,
       `https://yt3.ggpht.com:444/${token}`,
       `https://yt3.googleusercontent.com/other/${token}`,
@@ -360,10 +361,17 @@ describe("the Chrome live chat bridge", () => {
     });
   });
 
-  it("reads new guest chat without requiring a handle or avatar and blocks posting", () => {
+  it("displays public avatars for guests, reads new chat without an avatar, and blocks posting", () => {
     const page = fixture();
     page.composer.remove();
     page.setLogin(false, false);
+    const token = "abcdefghijklmnopqrstuvwxyz";
+    page.items
+      .querySelector("#first")
+      ?.insertAdjacentHTML(
+        "afterbegin",
+        `<yt-img-shadow id="author-photo"><img src="https://yt4.ggpht.com/${token}=s64-c"></yt-img-shadow>`,
+      );
     const baseline = page.ready();
     expect(baseline).toMatchObject({
       ready: true,
@@ -372,12 +380,21 @@ describe("the Chrome live chat bridge", () => {
       canPost: false,
       message: expect.stringContaining("未ログインで閲覧中。投稿するには"),
     });
+    expect(baseline.messages?.[0]).toMatchObject({
+      authorAvatarUrl: `https://yt4.ggpht.com/${token}=s32`,
+      own: false,
+      ownershipKnown: false,
+    });
     const readout = new ChatReadout();
     expect(readout.observe(baseline as ChatSnapshot, "body").speech).toEqual([]);
 
     page.items.insertAdjacentHTML("beforeend", row("new-guest-row", "視聴者", "未ログインで新着"));
     const update = page.call();
-    expect(update.messages?.at(-1)).toMatchObject({ own: false, ownershipKnown: false });
+    expect(update.messages?.at(-1)).toMatchObject({
+      authorAvatarUrl: undefined,
+      own: false,
+      ownershipKnown: false,
+    });
     expect(readout.observe(update as ChatSnapshot, "body").speech).toMatchObject([
       { speech: "未ログインで新着" },
     ]);
@@ -488,7 +505,7 @@ describe("the Chrome live chat bridge", () => {
           id: "new-viewer",
           own: false,
           ownershipKnown: true,
-          authorAvatarUrl: undefined,
+          authorAvatarUrl: `${viewerPhoto}=s32`,
         }),
         expect.objectContaining({ id: "new-own", own: true, ownershipKnown: true }),
       ]),
