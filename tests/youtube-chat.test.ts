@@ -357,7 +357,7 @@ describe("the Chrome live chat bridge", () => {
     expect(page.call()).toMatchObject({
       ready: false,
       canPost: false,
-      message: expect.stringContaining("投稿するには「Googleログイン」"),
+      message: expect.stringContaining("投稿するには設定の「Googleログイン」"),
     });
   });
 

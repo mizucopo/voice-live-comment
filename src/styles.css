@@ -132,6 +132,28 @@ button.primary:hover:not(:disabled) {
   display: flex;
 }
 
+.connection-settings {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.account-status {
+  width: fit-content;
+  max-width: 15rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 1rem;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.account-status[data-status="signedIn"] {
+  background: #e9f2ff;
+  color: #124892;
+}
+
 .destination {
   grid-column: 2 / -1;
   overflow-wrap: anywhere;
@@ -632,6 +654,10 @@ footer {
 
 .settings-workspace h2 {
   font-size: 1.08rem;
+}
+
+.account-settings > :not(h2) {
+  margin-block-start: 0.55rem;
 }
 
 #banned-users-empty {
