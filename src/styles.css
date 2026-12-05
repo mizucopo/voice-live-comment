@@ -150,8 +150,18 @@ button.primary:hover:not(:disabled) {
 }
 
 .account-status[data-status="signedIn"] {
-  background: #e9f2ff;
-  color: #124892;
+  background: #e4f4ec;
+  color: var(--positive);
+}
+
+.account-status[data-status="channelUnavailable"] {
+  background: #fff2da;
+  color: #80530c;
+}
+
+.account-status:is([data-status="unavailable"], [data-status="loginWindowOpen"]) {
+  background: #fae9e9;
+  color: var(--error);
 }
 
 .destination {

@@ -5,32 +5,42 @@ import { describe, expect, it, vi } from "vitest";
 const source = readFileSync("src-tauri/src/youtube_account.js", "utf8");
 const accountUrl = "https://www.youtube.com/feed/you";
 
-function accountPage(url = accountUrl) {
+function accountPage(url = accountUrl, topLevel = true) {
   const window = {
     location: new URL(url),
-    get top() {
-      return this;
-    },
+    top: null as object | null,
     ytcfg: { get: vi.fn<(key: string) => boolean | undefined>() },
   };
+  if (topLevel) window.top = window;
+  let now = 0;
   document.body.innerHTML = "<ytd-masthead></ytd-masthead>";
   const masthead = document.querySelector("ytd-masthead")!;
   function show(parent: Element, html: string): HTMLElement {
     parent.insertAdjacentHTML("beforeend", html);
     const visible = parent.lastElementChild as HTMLElement;
-    Object.defineProperty(visible, "getClientRects", { value: () => ({ length: 1 }) });
+    for (const element of [visible, ...visible.querySelectorAll("*")]) {
+      Object.defineProperty(element, "getClientRects", { value: () => ({ length: 1 }) });
+    }
     return visible;
   }
+  const menu = () =>
+    show(document.body, "<ytd-multi-page-menu-renderer></ytd-multi-page-menu-renderer>");
   return {
     avatar: () => show(masthead, '<button id="avatar-btn"></button>'),
     signIn: () => show(masthead, '<a href="https://accounts.google.com/ServiceLogin">Sign in</a>'),
-    header: (handle: string) =>
+    menu,
+    show,
+    header: (handle: string, parent: Element = menu()) =>
       show(
-        document.body,
+        parent,
         `<ytd-active-account-header-renderer><span id="channel-handle">${handle}</span></ytd-active-account-header-renderer>`,
       ),
     loggedIn: (value: boolean | undefined) => window.ytcfg.get.mockReturnValue(value),
-    read: (): unknown => runInNewContext(source, { document, window, Symbol }),
+    tick: (milliseconds: number) => {
+      now += milliseconds;
+    },
+    read: (): unknown =>
+      runInNewContext(source, { document, window, URL, performance: { now: () => now } }),
   };
 }
 
@@ -48,7 +58,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     expect(page.read()).toEqual({ status: "checking" });
   });
 
-  it("同じアバターでも選択中のヘッダーを読み、古いハンドルを再利用しない", () => {
+  it("メニューが描画されなければ上限まで間隔をあけて開き直す", () => {
     const page = accountPage();
     page.loggedIn(true);
     const clicked = vi.fn();
@@ -57,12 +67,89 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     expect(page.read()).toEqual({ status: "signedIn", handle: null });
     expect(page.read()).toEqual({ status: "signedIn", handle: null });
     expect(clicked).toHaveBeenCalledTimes(1);
-    const previous = page.header("@最初");
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@最初" });
-    previous.hidden = true;
+    const menu = page.menu();
+    page.tick(1500);
     expect(page.read()).toEqual({ status: "signedIn", handle: null });
-    page.header("@次の·チャンネル");
+    expect(clicked).toHaveBeenCalledTimes(1);
+    menu.hidden = true;
+    for (let poll = 0; poll < 6; poll += 1) {
+      page.tick(1500);
+      expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    }
+    expect(clicked).toHaveBeenCalledTimes(3);
+  });
+
+  it("選択中のメニューヘッダーだけを読み、同じアバターでも古いハンドルを再利用しない", () => {
+    const page = accountPage();
+    page.loggedIn(true);
+    page.avatar();
+    const menu = page.menu();
+    page.show(
+      menu,
+      '<ytd-account-item-renderer><span id="channel-handle">@別チャンネル</span></ytd-account-item-renderer>',
+    );
+    page.header("@別の場所", document.body);
+    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    const previous = page.header("@最初", menu);
+    expect(page.read()).toEqual({ status: "signedIn", handle: "@最初" });
+    page.header("@次の·チャンネル", menu);
+    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    previous.hidden = true;
     expect(page.read()).toEqual({ status: "signedIn", handle: "@次の·チャンネル" });
+    menu.hidden = true;
+    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+  });
+
+  it("選択チャンネルのデータを読み、描画中の古いハンドルが残っていれば保留する", () => {
+    const page = accountPage();
+    page.loggedIn(true);
+    page.avatar();
+    const header = page.header("");
+    const data: { channelHandle?: { simpleText: string } } = {
+      channelHandle: { simpleText: "@最初" },
+    };
+    Object.assign(header, { polymerController: { data } });
+    expect(page.read()).toEqual({ status: "signedIn", handle: "@最初" });
+    header.querySelector("#channel-handle")!.textContent = "@最初";
+    data.channelHandle = { simpleText: "@次のチャンネル" };
+    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    delete data.channelHandle;
+    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    data.channelHandle = { simpleText: "@次のチャンネル" };
+    header.querySelector("#channel-handle")!.textContent = "@次のチャンネル";
+    expect(page.read()).toEqual({ status: "signedIn", handle: "@次のチャンネル" });
+  });
+
+  it("選択チャンネルのリンクから同一オリジンの正しいハンドルだけを読む", () => {
+    const page = accountPage(`${accountUrl}?hl=ja`);
+    page.loggedIn(true);
+    page.avatar();
+    const header = page.header("");
+    page.show(
+      header,
+      '<span id="manage-account"><a href="/@%E8%A6%96%E8%81%B4%E8%80%85">チャンネルを表示</a></span>',
+    );
+    const link = header.querySelector("a")!;
+    expect(page.read()).toEqual({ status: "signedIn", handle: "@視聴者" });
+    for (const href of [
+      "https://example.net/@example",
+      "/@%E8broken",
+      "/channel/UCexample",
+      "/@example/videos",
+      "/@viewer@example.net",
+    ]) {
+      link.setAttribute("href", href);
+      expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    }
+    link.setAttribute("href", "/channel/UCexample");
+    Object.assign(header, {
+      data: {
+        manageAccountTitle: {
+          runs: [{ navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: "/@視聴者" } } }],
+        },
+      },
+    });
+    expect(page.read()).toEqual({ status: "signedIn", handle: "@視聴者" });
   });
 
   it("メールアドレスや別ページをアカウント表示に使わない", () => {
@@ -81,5 +168,9 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       otherPage.signIn();
       expect(otherPage.read()).toEqual({ status: "checking" });
     }
+    const iframe = accountPage(accountUrl, false);
+    iframe.loggedIn(false);
+    iframe.signIn();
+    expect(iframe.read()).toEqual({ status: "checking" });
   });
 });

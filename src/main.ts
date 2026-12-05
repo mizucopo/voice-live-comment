@@ -30,12 +30,15 @@ type Connection = { session: number; target: string; targetFingerprint: string }
 type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
 type AutomaticDestination = { fingerprint: string; account: string; accountPhoto: string };
 type AccountStatus =
-  | { status: "checking" | "signedOut" | "unavailable" }
+  | { status: "checking" | "signedOut" | "unavailable" | "loginWindowOpen" }
   | { status: "signedIn"; handle: string | null };
+type AccountReading = AccountStatus | { status: "busy" };
 
 const POLL_MS = 750;
-const ACCOUNT_POLL_MS = 5000;
-const ACCOUNT_CHECK_MS = 1000;
+const ACCOUNT_POLL_MS = 30_000;
+const ACCOUNT_RETRY_MS = 1000;
+const ACCOUNT_CHECK_LIMIT = 12;
+const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
 const COMMENT_LENGTH = 200;
 const METER_DISPLAY_GAIN = 100;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
@@ -112,9 +115,9 @@ const scoreStatus = element("#score-status");
 
 let connection: Connection | undefined;
 let connecting = false;
-let accountRequestPending = false;
-let accountRevision = 0;
+let accountRequestId = 0;
 let accountTimer: ReturnType<typeof setTimeout> | undefined;
+let accountDeadline: ReturnType<typeof setTimeout> | undefined;
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
@@ -393,7 +396,7 @@ function renderAccount(account: AccountStatus): void {
   let label: string;
   switch (account.status) {
     case "signedIn":
-      label = account.handle ? `ログイン中：${account.handle}` : "ログイン中（チャンネル確認中）";
+      label = account.handle ? `ログイン中：${account.handle}` : "ログイン中（チャンネル取得不可）";
       break;
     case "signedOut":
       label = "ログアウト中";
@@ -402,38 +405,74 @@ function renderAccount(account: AccountStatus): void {
       label = "アカウント確認中";
       break;
     case "unavailable":
+    case "loginWindowOpen":
       label = "アカウントを確認できません";
       break;
   }
+  const status =
+    account.status === "signedIn" && !account.handle ? "channelUnavailable" : account.status;
   for (const indicator of [accountStatus, settingsAccountStatus]) {
     if (indicator.textContent !== label) indicator.textContent = label;
-    indicator.dataset.status = account.status;
+    indicator.dataset.status = status;
   }
 }
 
-async function refreshAccount(): Promise<void> {
-  if (accountRequestPending) return;
+function cancelAccountCheck(): void {
+  accountRequestId += 1;
   clearTimeout(accountTimer);
-  let delay = ACCOUNT_CHECK_MS;
-  if (!connecting) {
-    accountRequestPending = true;
-    const revision = accountRevision;
-    try {
-      const account = await invoke<AccountStatus | null>("youtube_account");
-      if (account && revision === accountRevision) {
-        renderAccount(account);
-        if (account.status !== "checking" && !(account.status === "signedIn" && !account.handle)) {
-          delay = ACCOUNT_POLL_MS;
-        }
-      }
-    } catch {
-      if (revision === accountRevision) renderAccount({ status: "unavailable" });
-      delay = ACCOUNT_POLL_MS;
-    } finally {
-      accountRequestPending = false;
+  clearTimeout(accountDeadline);
+}
+
+function pauseAccountCheck(): void {
+  cancelAccountCheck();
+  if (accountStatus.dataset.status === "checking") renderAccount({ status: "unavailable" });
+}
+
+function refreshAccount(trigger: "explicit" | "periodic" | "login" = "explicit"): void {
+  if (!isTauri() || connecting) return;
+  cancelAccountCheck();
+  const requestId = accountRequestId;
+  let fallback: AccountStatus = { status: "unavailable" };
+  if (trigger === "explicit") renderAccount({ status: "checking" });
+  accountDeadline = setTimeout(() => finish(fallback), ACCOUNT_CHECK_TIMEOUT_MS);
+  void probe(1);
+
+  function finish(account: AccountStatus): void {
+    if (requestId !== accountRequestId) return;
+    cancelAccountCheck();
+    renderAccount(account);
+    if (account.status === "loginWindowOpen") {
+      accountTimer = setTimeout(() => refreshAccount("login"), ACCOUNT_RETRY_MS);
+    } else if (
+      account.status === "signedOut" ||
+      (account.status === "signedIn" && account.handle)
+    ) {
+      accountTimer = setTimeout(() => refreshAccount("periodic"), ACCOUNT_POLL_MS);
     }
   }
-  accountTimer = setTimeout(() => void refreshAccount(), delay);
+
+  async function probe(attempt: number): Promise<void> {
+    try {
+      const account = await invoke<AccountReading>("youtube_account", { requestId });
+      if (requestId !== accountRequestId) return;
+
+      if (account.status === "signedIn" && !account.handle) {
+        fallback = account;
+      } else if (account.status !== "busy" && account.status !== "checking") {
+        finish(account);
+        return;
+      }
+      if (trigger === "login" && account.status !== "busy") renderAccount({ status: "checking" });
+    } catch {
+      if (requestId !== accountRequestId) return;
+      fallback = { status: "unavailable" };
+    }
+    if (attempt < ACCOUNT_CHECK_LIMIT) {
+      accountTimer = setTimeout(() => void probe(attempt + 1), ACCOUNT_RETRY_MS);
+    } else {
+      finish(fallback);
+    }
+  }
 }
 
 function updateControls(): void {
@@ -503,6 +542,7 @@ async function openStream(): Promise<void> {
   if (!requestedUrl) return;
 
   connecting = true;
+  pauseAccountCheck();
   stopSpeech();
   if (connection) await stopAutomatic();
   connection = undefined;
@@ -531,14 +571,15 @@ async function openStream(): Promise<void> {
   } finally {
     connecting = false;
     updateControls();
+    refreshAccount();
   }
 }
 
 async function openLogin(): Promise<void> {
   if (connecting) return;
   connecting = true;
-  accountRevision += 1;
-  renderAccount({ status: "checking" });
+  cancelAccountCheck();
+  renderAccount({ status: "unavailable" });
   stopSpeech();
   if (connection) await stopAutomatic();
   connection = undefined;
@@ -555,7 +596,7 @@ async function openLogin(): Promise<void> {
   } finally {
     connecting = false;
     updateControls();
-    if (isTauri()) void refreshAccount();
+    refreshAccount("login");
   }
 }
 
@@ -563,6 +604,7 @@ async function disconnect(): Promise<void> {
   const active = connection;
   if (!active || connecting) return;
   connecting = true;
+  pauseAccountCheck();
   stopSpeech();
   await stopAutomatic();
   connection = undefined;
@@ -578,6 +620,7 @@ async function disconnect(): Promise<void> {
   } finally {
     connecting = false;
     updateControls();
+    refreshAccount();
   }
 }
 
@@ -588,6 +631,12 @@ async function pollChat(active: Connection): Promise<void> {
     const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
     const accountChanged = snapshot?.account !== next.account;
     const loginChanged = snapshot?.signedOut !== next.signedOut;
+    if (
+      snapshot &&
+      (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
+    ) {
+      refreshAccount();
+    }
     if (
       !next.ready ||
       (!next.identityKnown && !next.signedOut) ||
@@ -1108,14 +1157,26 @@ window.addEventListener("keydown", (event) => {
     void toggleRecognition();
   }
 });
-window.addEventListener("pagehide", () => {
-  clearTimeout(accountTimer);
-  void recognition.close().catch(() => undefined);
-});
+const accountFocusListener = isTauri()
+  ? listen(
+      "tauri://focus",
+      () =>
+        refreshAccount(accountStatus.dataset.status === "loginWindowOpen" ? "login" : "explicit"),
+      { target: { kind: "Window", label: "main" } },
+    ).catch(() => undefined)
+  : undefined;
+window.addEventListener(
+  "pagehide",
+  () => {
+    void accountFocusListener?.then((unlisten) => unlisten?.()).catch(() => undefined);
+    cancelAccountCheck();
+    void recognition.close().catch(() => undefined);
+  },
+  { once: true },
+);
 
 if (isTauri()) {
-  window.addEventListener("focus", () => void refreshAccount());
-  void refreshAccount();
+  refreshAccount();
   void listen("toggle-recognition", () => void toggleRecognition())
     .then(() => invoke<boolean>("global_shortcut_available"))
     .then((available) => {
