@@ -6,11 +6,11 @@ mod jev;
 mod settings;
 mod speech;
 
-use chrome::{ChatSnapshot, Chrome, SendOutcome};
+use chrome::{AccountStatus, ChatSnapshot, Chrome, SendOutcome};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex, MutexGuard,
+    Arc, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
 #[cfg(target_os = "linux")]
@@ -97,6 +97,21 @@ async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<()
         let mut browser = lock(&state.browser)?;
         lock(&state.posting)?.check(session)?;
         browser.open_login(&profile)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn youtube_account(
+    app: AppHandle,
+    state: State<'_, Arc<Desktop>>,
+) -> Result<Option<AccountStatus>, String> {
+    let profile = chrome_profile(&app)?;
+    let state = Arc::clone(&state);
+    worker(move || match state.browser.try_lock() {
+        Ok(mut browser) => browser.account(&profile).map(Some),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err("専用 Chrome の状態を確認できません。".into()),
     })
     .await
 }
@@ -282,6 +297,7 @@ pub fn run() {
             connect_chat,
             posting_destination_fingerprint,
             open_login,
+            youtube_account,
             disconnect_chat,
             chat_snapshot,
             chat_avatar::load_chat_avatar,

@@ -568,16 +568,19 @@ describe("設定モーダル", () => {
     await open();
     const sections = [...document.querySelectorAll(".settings-workspace section")];
     expect(sections.map((section) => section.querySelector("h2")?.textContent)).toEqual([
+      "YouTube アカウント",
       "API設定",
       "音声認識の詳細設定",
       "読み上げ設定",
       "BANユーザー",
     ]);
+    const [youtubeAccount, apiSettings, , readoutSettings] = sections;
+    expect(find("open-login").closest("section")).toBe(youtubeAccount);
     for (const id of ["google-key", "grok-key", "score-engine"]) {
-      expect(find(id).closest("section")).toBe(sections[0]);
+      expect(find(id).closest("section")).toBe(apiSettings);
     }
     for (const id of ["score-criteria", "score-enabled", "reset-score-criteria"]) {
-      expect(find(id).closest("section")).toBe(sections[2]);
+      expect(find(id).closest("section")).toBe(readoutSettings);
     }
     expect(
       [...find<HTMLSelectElement>("score-engine").options].map((option) => option.textContent),

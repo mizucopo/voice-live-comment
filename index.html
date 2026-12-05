@@ -21,7 +21,6 @@
           <div class="connection-actions">
             <button id="connect" class="primary" type="submit">接続</button>
             <button id="disconnect" type="button" hidden>切断</button>
-            <button id="open-login" type="button">Googleログイン</button>
           </div>
           <div class="destination">
             <p id="target-title"></p>
@@ -29,26 +28,29 @@
             <p id="settings-error" class="error" role="status" hidden></p>
           </div>
         </form>
-        <div class="tooltip-host">
-          <button
-            id="open-settings"
-            class="icon-button"
-            type="button"
-            aria-label="設定"
-            aria-haspopup="dialog"
-            aria-controls="settings-dialog"
-          >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="m10 2-.7 2.8a8 8 0 0 0-1.6.9L5 4.9 3 8.4l2 2a8 8 0 0 0 0 1.9l-2 2 2 3.5 2.7-.8a8 8 0 0 0 1.6 1l.7 2.8h4l.7-2.8a8 8 0 0 0 1.6-1l2.7.8 2-3.5-2-2a8 8 0 0 0 0-1.9l2-2-2-3.5-2.7.8a8 8 0 0 0-1.6-.9L14 2Z"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linejoin="round"
-              />
-              <circle cx="12" cy="11.4" r="3" stroke="currentColor" stroke-width="1.5" />
-            </svg>
-          </button>
-          <span class="tooltip tooltip-right" aria-hidden="true">設定</span>
+        <div class="connection-settings">
+          <p id="youtube-account-status" class="account-status" role="status">アカウント確認中</p>
+          <div class="tooltip-host">
+            <button
+              id="open-settings"
+              class="icon-button"
+              type="button"
+              aria-label="設定"
+              aria-haspopup="dialog"
+              aria-controls="settings-dialog"
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="m10 2-.7 2.8a8 8 0 0 0-1.6.9L5 4.9 3 8.4l2 2a8 8 0 0 0 0 1.9l-2 2 2 3.5 2.7-.8a8 8 0 0 0 1.6 1l.7 2.8h4l.7-2.8a8 8 0 0 0 1.6-1l2.7.8 2-3.5-2-2a8 8 0 0 0 0-1.9l2-2-2-3.5-2.7.8a8 8 0 0 0-1.6-.9L14 2Z"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linejoin="round"
+                />
+                <circle cx="12" cy="11.4" r="3" stroke="currentColor" stroke-width="1.5" />
+              </svg>
+            </button>
+            <span class="tooltip tooltip-right" aria-hidden="true">設定</span>
+          </div>
         </div>
       </header>
 
@@ -194,6 +196,12 @@
       <div class="settings-workspace">
         <p id="settings-status" class="error" role="status" hidden></p>
         <p id="credential-status" class="error" role="status" hidden></p>
+        <section class="account-settings" aria-labelledby="youtube-account-heading">
+          <h2 id="youtube-account-heading">YouTube アカウント</h2>
+          <p id="settings-account-status" class="account-status" role="status">アカウント確認中</p>
+          <button id="open-login" type="button">Googleログイン</button>
+          <p id="login-feedback" class="settings-feedback" role="status" hidden></p>
+        </section>
         <section aria-labelledby="api-settings-heading">
           <h2 id="api-settings-heading">API設定</h2>
           <h3>音声認識API</h3>

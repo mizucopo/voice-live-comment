@@ -19,7 +19,8 @@
     "yt3.googleusercontent.com",
     "lh3.googleusercontent.com",
   ]);
-  const loginMessage = "投稿するには「Googleログイン」を押し、ログイン後に接続し直してください。";
+  const loginMessage =
+    "投稿するには設定の「Googleログイン」を押し、ログイン後に接続し直してください。";
 
   function matchesWatchUrl(url, videoId) {
     return (

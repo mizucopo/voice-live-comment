@@ -77,6 +77,7 @@ let confirmSend: boolean;
 let enableRequest: Promise<void> | undefined;
 let scoreReply: number;
 let settings: Settings;
+let account: { status: string; handle?: string | null } | Promise<unknown>;
 
 function fingerprint(target: string): string {
   return createHash("sha256").update(target).digest("hex");
@@ -90,6 +91,8 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
       return fingerprint(String(args?.target));
     case "chat_snapshot":
       return snapshot;
+    case "youtube_account":
+      return account;
     case "load_settings":
     case "set_recognition_active":
       return structuredClone(settings);
@@ -191,6 +194,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
   snapshot = initialSnapshot;
+  account = { status: "signedOut" };
   confirmSend = false;
   enableRequest = undefined;
   scoreReply = 2;
@@ -1310,6 +1314,62 @@ describe("アプリ内BAN", () => {
   });
 });
 
+describe("YouTube アカウントの状態表示", () => {
+  it("配信に未接続でも起動時にログイン状態を表示し、操作は設定にだけ置く", async () => {
+    account = { status: "signedIn", handle: "@sample-channel" };
+    await openOnDesktop("Macintosh");
+
+    const status = find("#youtube-account-status");
+    expect(status.textContent).toBe("ログイン中：@sample-channel");
+    expect(status.matches("button, a, [tabindex]")).toBe(false);
+    expect(document.querySelector("main #open-login")).toBeNull();
+    find<HTMLButtonElement>("#open-settings").click();
+    await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
+    expect(find("#settings-account-status").textContent).toBe(status.textContent);
+
+    const commands = mocks.invoke.mock.calls.map(([command]) => command);
+    expect(commands).toContain("youtube_account");
+    for (const command of ["open_login", "connect_chat", "submit_comment", "set_automatic"]) {
+      expect(commands).not.toContain(command);
+    }
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+  });
+
+  it("ログイン用 Chrome の終了後と確認に失敗した時に以前のハンドルを消す", async () => {
+    account = { status: "signedIn", handle: "@original" };
+    await openOnDesktop("Macintosh");
+    const status = find("#youtube-account-status");
+    expect(status.textContent).toBe("ログイン中：@original");
+
+    find<HTMLButtonElement>("#open-settings").click();
+    await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
+    let finishCheck: (value: unknown) => void = vi.fn();
+    account = new Promise((resolve) => {
+      finishCheck = resolve;
+    });
+    window.dispatchEvent(new Event("focus"));
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
+    finishCheck({ status: "signedIn", handle: "@original" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status.textContent).toBe("アカウント確認中");
+
+    account = { status: "signedIn", handle: null };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(status.textContent).toBe("ログイン中（チャンネル確認中）");
+    account = { status: "signedIn", handle: "@selected" };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(status.textContent).toBe("ログイン中：@selected");
+    account = { status: "unavailable" };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(status.textContent).toBe("アカウントを確認できません");
+    account = { status: "signedOut" };
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(status.textContent).toBe("ログアウト中");
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain("connect_chat");
+  });
+});
+
 describe("ログイン状態に応じたライブチャットの読み上げ", () => {
   const guestSnapshot = {
     ...initialSnapshot,
@@ -1640,7 +1700,8 @@ describe("Voice Live Comment の投稿操作", () => {
     await connect();
     await enableAutomatic();
 
-    const message = "投稿するには「Googleログイン」を押し、ログイン後に接続し直してください。";
+    const message =
+      "投稿するには設定の「Googleログイン」を押し、ログイン後に接続し直してください。";
     snapshot = { ...snapshot, canPost: false, identityKnown: false, account: "", message };
     await vi.advanceTimersByTimeAsync(1000);
 
@@ -1652,7 +1713,9 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
     expect(mocks.invoke).not.toHaveBeenCalledWith("open_login");
 
-    find<HTMLButtonElement>("#open-login").click();
+    find<HTMLButtonElement>("#open-settings").click();
+    await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
+    find<HTMLButtonElement>("#settings-dialog #open-login").click();
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
   });
 });

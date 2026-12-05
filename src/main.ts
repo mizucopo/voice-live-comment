@@ -29,8 +29,13 @@ import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 type Connection = { session: number; target: string; targetFingerprint: string };
 type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
 type AutomaticDestination = { fingerprint: string; account: string; accountPhoto: string };
+type AccountStatus =
+  | { status: "checking" | "signedOut" | "unavailable" }
+  | { status: "signedIn"; handle: string | null };
 
 const POLL_MS = 750;
+const ACCOUNT_POLL_MS = 5000;
+const ACCOUNT_CHECK_MS = 1000;
 const COMMENT_LENGTH = 200;
 const METER_DISPLAY_GAIN = 100;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
@@ -47,6 +52,9 @@ const urlInput = element<HTMLInputElement>("#stream-url");
 const connectButton = element<HTMLButtonElement>("#connect");
 const disconnectButton = element<HTMLButtonElement>("#disconnect");
 const loginButton = element<HTMLButtonElement>("#open-login");
+const loginFeedback = element("#login-feedback");
+const accountStatus = element("#youtube-account-status");
+const settingsAccountStatus = element("#settings-account-status");
 const settingsButton = element<HTMLButtonElement>("#open-settings");
 const settingsError = element("#settings-error");
 const connectionStatus = element("#connection-status");
@@ -104,6 +112,9 @@ const scoreStatus = element("#score-status");
 
 let connection: Connection | undefined;
 let connecting = false;
+let accountRequestPending = false;
+let accountRevision = 0;
+let accountTimer: ReturnType<typeof setTimeout> | undefined;
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
@@ -378,6 +389,53 @@ function setConnectionStatus(message: string, active = false): void {
   connectionStatus.dataset.active = String(active);
 }
 
+function renderAccount(account: AccountStatus): void {
+  let label: string;
+  switch (account.status) {
+    case "signedIn":
+      label = account.handle ? `ログイン中：${account.handle}` : "ログイン中（チャンネル確認中）";
+      break;
+    case "signedOut":
+      label = "ログアウト中";
+      break;
+    case "checking":
+      label = "アカウント確認中";
+      break;
+    case "unavailable":
+      label = "アカウントを確認できません";
+      break;
+  }
+  for (const indicator of [accountStatus, settingsAccountStatus]) {
+    if (indicator.textContent !== label) indicator.textContent = label;
+    indicator.dataset.status = account.status;
+  }
+}
+
+async function refreshAccount(): Promise<void> {
+  if (accountRequestPending) return;
+  clearTimeout(accountTimer);
+  let delay = ACCOUNT_CHECK_MS;
+  if (!connecting) {
+    accountRequestPending = true;
+    const revision = accountRevision;
+    try {
+      const account = await invoke<AccountStatus | null>("youtube_account");
+      if (account && revision === accountRevision) {
+        renderAccount(account);
+        if (account.status !== "checking" && !(account.status === "signedIn" && !account.handle)) {
+          delay = ACCOUNT_POLL_MS;
+        }
+      }
+    } catch {
+      if (revision === accountRevision) renderAccount({ status: "unavailable" });
+      delay = ACCOUNT_POLL_MS;
+    } finally {
+      accountRequestPending = false;
+    }
+  }
+  accountTimer = setTimeout(() => void refreshAccount(), delay);
+}
+
 function updateControls(): void {
   urlInput.readOnly = connecting || !!connection;
   connectButton.disabled = connecting;
@@ -479,21 +537,25 @@ async function openStream(): Promise<void> {
 async function openLogin(): Promise<void> {
   if (connecting) return;
   connecting = true;
+  accountRevision += 1;
+  renderAccount({ status: "checking" });
   stopSpeech();
   if (connection) await stopAutomatic();
   connection = undefined;
   resetChat();
   updateControls();
   showMessage(sendStatus);
-  setConnectionStatus("ログイン用 Chrome を開いています");
+  setConnectionStatus("未接続");
+  showMessage(loginFeedback, "ログイン用 Chrome を開いています");
   try {
     await invoke("open_login");
-    setConnectionStatus("ログインしたら専用 Chrome を終了し、「接続」を押してください");
+    showMessage(loginFeedback, "アカウントの操作が終わったら、専用 Chrome を終了してください。");
   } catch (error) {
-    setConnectionStatus(errorMessage(error));
+    showMessage(loginFeedback, errorMessage(error));
   } finally {
     connecting = false;
     updateControls();
+    if (isTauri()) void refreshAccount();
   }
 }
 
@@ -1047,10 +1109,13 @@ window.addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("pagehide", () => {
+  clearTimeout(accountTimer);
   void recognition.close().catch(() => undefined);
 });
 
 if (isTauri()) {
+  window.addEventListener("focus", () => void refreshAccount());
+  void refreshAccount();
   void listen("toggle-recognition", () => void toggleRecognition())
     .then(() => invoke<boolean>("global_shortcut_available"))
     .then((available) => {

@@ -15,6 +15,10 @@ use tungstenite::{Message, WebSocket};
 use url::Url;
 
 const BRIDGE: &str = include_str!("youtube_chat.js");
+const ACCOUNT_PROBE: &str = include_str!("youtube_account.js");
+const ACCOUNT_URL: &str = "https://www.youtube.com/feed/you";
+const ACCOUNT_REFRESH: Duration = Duration::from_secs(30);
+const ACCOUNT_LOAD_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const CDP_TIMEOUT: Duration = Duration::from_secs(2);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
@@ -22,7 +26,17 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub struct Chrome {
     session: Option<Session>,
+    account_browser: Option<HeadlessChrome>,
     login: Option<LoginWindow>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum AccountStatus {
+    Checking,
+    SignedOut,
+    SignedIn { handle: Option<String> },
+    Unavailable,
 }
 
 #[derive(Deserialize, Serialize, Default)]
@@ -155,6 +169,25 @@ impl Chrome {
 
     pub fn disconnect(&mut self) {
         drop(self.session.take());
+        drop(self.account_browser.take());
+    }
+
+    pub fn account(&mut self, profile: &Path) -> Result<AccountStatus, String> {
+        if self.login_running()? {
+            return Ok(AccountStatus::Checking);
+        }
+        if let Some(session) = &mut self.session {
+            return session.browser.account();
+        }
+        let mut browser = match self.account_browser.take() {
+            Some(browser) => browser,
+            None => HeadlessChrome::start(profile)?,
+        };
+        let result = browser.account();
+        if result.is_ok() {
+            self.account_browser = Some(browser);
+        }
+        result
     }
 
     fn login_running(&mut self) -> Result<bool, String> {
@@ -305,18 +338,15 @@ struct LoginWindow {
     _profile_lock: File,
 }
 
-struct Session {
+struct HeadlessChrome {
     process: Child,
     cdp: Option<Cdp>,
-    attached: String,
-    video_id: String,
-    last_posting_epoch: String,
-    next_draft: u64,
+    account: Option<AccountPage>,
     _profile_lock: File,
 }
 
-impl Session {
-    fn start(profile: &Path, video_id: String) -> Result<Self, String> {
+impl HeadlessChrome {
+    fn start(profile: &Path) -> Result<Self, String> {
         let profile_lock = lock_profile(profile)?;
         let port_file = profile.join("DevToolsActivePort");
         let previous = fs::read_to_string(&port_file).ok();
@@ -330,19 +360,16 @@ impl Session {
                 "--no-startup-window",
             ],
         )?;
-        let mut session = Self {
+        let mut browser = Self {
             process,
             cdp: None,
-            attached: String::new(),
-            video_id,
-            last_posting_epoch: String::new(),
-            next_draft: 0,
+            account: None,
             _profile_lock: profile_lock,
         };
 
         let deadline = Instant::now() + START_TIMEOUT;
         let endpoint = loop {
-            if session.process.try_wait().map_err(chrome_error)?.is_some() {
+            if browser.process.try_wait().map_err(chrome_error)?.is_some() {
                 return Err("専用 Chrome を起動できません。既に開いている専用ウィンドウがあれば終了してください。".into());
             }
             if let Ok(data) = fs::read_to_string(&port_file)
@@ -357,37 +384,161 @@ impl Session {
             thread::sleep(Duration::from_millis(50));
         };
 
-        let mut cdp = Cdp::connect(endpoint).map_err(chrome_error)?;
-        let version: BrowserVersion = cdp
-            .call("Browser.getVersion", json!({}), None)
-            .map_err(chrome_error)?;
-        // Only attach to the tab returned from our own CreateTarget request.
-        let target: CreatedTarget = cdp
-            .call("Target.createTarget", json!({ "url": "about:blank" }), None)
-            .map_err(chrome_error)?;
-        let attached: Attached = cdp
-            .call(
-                "Target.attachToTarget",
-                json!({ "targetId": target.target_id, "flatten": true }),
+        browser.cdp = Some(Cdp::connect(endpoint).map_err(chrome_error)?);
+        Ok(browser)
+    }
+
+    fn cdp(&mut self) -> Result<&mut Cdp, String> {
+        self.cdp
+            .as_mut()
+            .ok_or("Chrome の接続がありません。".into())
+    }
+
+    fn account(&mut self) -> Result<AccountStatus, String> {
+        let mut account = match self.account.take() {
+            Some(page) => page,
+            None => AccountPage {
+                page: attach_page(self.cdp()?, true)?,
+                navigation: None,
+            },
+        };
+        let cdp = self.cdp()?;
+        let result = account.read(cdp);
+        if result.is_ok() {
+            self.account = Some(account);
+        } else {
+            let _ = cdp.dispatch(
+                "Target.closeTarget",
+                json!({ "targetId": account.page.id }),
                 None,
-            )
-            .map_err(chrome_error)?;
+            );
+        }
+        result
+    }
+}
+
+struct Page {
+    id: String,
+    attached: String,
+}
+
+fn attach_page(cdp: &mut Cdp, background: bool) -> Result<Page, String> {
+    let version: BrowserVersion = cdp.call("Browser.getVersion", json!({}), None)?;
+    // Only attach to the tab returned from our own CreateTarget request.
+    let target: CreatedTarget = cdp.call(
+        "Target.createTarget",
+        json!({ "url": "about:blank", "background": background }),
+        None,
+    )?;
+    let result: Result<String, String> = (|| {
+        let attached: Attached = cdp.call(
+            "Target.attachToTarget",
+            json!({ "targetId": target.target_id, "flatten": true }),
+            None,
+        )?;
         // YouTube Live Chat rejects the HeadlessChrome product name even on current Chrome.
         cdp.call::<Value>(
             "Emulation.setUserAgentOverride",
             json!({ "userAgent": version.user_agent.replace("HeadlessChrome/", "Chrome/") }),
             Some(&attached.session_id),
-        )
-        .map_err(chrome_error)?;
-        session.attached = attached.session_id;
-        session.cdp = Some(cdp);
-        Ok(session)
+        )?;
+        Ok(attached.session_id)
+    })();
+    if result.is_err() {
+        let _ = cdp.dispatch(
+            "Target.closeTarget",
+            json!({ "targetId": target.target_id }),
+            None,
+        );
+    }
+    Ok(Page {
+        id: target.target_id,
+        attached: result?,
+    })
+}
+
+struct AccountPage {
+    page: Page,
+    navigation: Option<AccountNavigation>,
+}
+
+struct AccountNavigation {
+    started: Instant,
+    previous_loader: Option<String>,
+}
+
+impl AccountPage {
+    fn read(&mut self, cdp: &mut Cdp) -> Result<AccountStatus, String> {
+        let attached = Some(self.page.attached.as_str());
+        let loader = |cdp: &mut Cdp| {
+            let tree: Value = cdp.call("Page.getFrameTree", json!({}), attached)?;
+            tree["frameTree"]["frame"]["loaderId"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "YouTube のページを確認できません。".to_owned())
+        };
+        let navigation = match &mut self.navigation {
+            Some(navigation) if navigation.started.elapsed() < ACCOUNT_REFRESH => navigation,
+            _ => {
+                let previous_loader = loader(cdp)?;
+                // Do not hold up the watch tab waiting for an account page to load.
+                cdp.dispatch("Page.navigate", json!({ "url": ACCOUNT_URL }), attached)?;
+                self.navigation = Some(AccountNavigation {
+                    started: Instant::now(),
+                    previous_loader: Some(previous_loader),
+                });
+                return Ok(AccountStatus::Checking);
+            }
+        };
+        let timeout = navigation.started.elapsed() >= ACCOUNT_LOAD_TIMEOUT;
+        if let Some(previous_loader) = &navigation.previous_loader {
+            if loader(cdp)? == *previous_loader {
+                return Ok(if timeout {
+                    AccountStatus::Unavailable
+                } else {
+                    AccountStatus::Checking
+                });
+            }
+            navigation.previous_loader = None;
+        }
+        let result: Value = cdp.call(
+            "Runtime.evaluate",
+            json!({ "expression": ACCOUNT_PROBE, "returnByValue": true, "timeout": 1500 }),
+            attached,
+        )?;
+        let status = serde_json::from_value(result["result"]["value"].clone())
+            .map_err(|error| error.to_string())?;
+        if timeout && matches!(status, AccountStatus::Checking) {
+            return Ok(AccountStatus::Unavailable);
+        }
+        Ok(status)
+    }
+}
+
+struct Session {
+    browser: HeadlessChrome,
+    attached: String,
+    video_id: String,
+    last_posting_epoch: String,
+    next_draft: u64,
+}
+
+impl Session {
+    fn start(profile: &Path, video_id: String) -> Result<Self, String> {
+        let mut browser = HeadlessChrome::start(profile)?;
+        let page = attach_page(browser.cdp()?, false).map_err(chrome_error)?;
+        Ok(Self {
+            browser,
+            attached: page.attached,
+            video_id,
+            last_posting_epoch: String::new(),
+            next_draft: 0,
+        })
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: &str, parameters: Value) -> Result<T, String> {
-        self.cdp
-            .as_mut()
-            .ok_or("Chrome の接続がありません。")?
+        self.browser
+            .cdp()?
             .call(method, parameters, Some(&self.attached))
     }
 
@@ -501,7 +652,7 @@ impl Session {
     }
 }
 
-impl Drop for Session {
+impl Drop for HeadlessChrome {
     fn drop(&mut self) {
         if let Some(cdp) = &mut self.cdp {
             let _ = cdp.dispatch("Browser.close", json!({}), None);
