@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>音声を YouTube Live のコメントに変換するため、選択したマイクを使用します。</string>
+  <string>音量の確認と、開始操作後の音声認識に、選択したマイクを使用します。</string>
 </dict>
 </plist>

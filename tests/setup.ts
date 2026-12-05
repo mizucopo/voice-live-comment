@@ -98,8 +98,9 @@ export class MockAudioContext {
       disconnect: vi.fn(),
     };
   }
-  close(): void {
+  close(): Promise<void> {
     this.state = "closed";
+    return Promise.resolve();
   }
 }
 
@@ -122,7 +123,7 @@ export const mockStream = {
 export const mockGetUserMedia = vi.fn().mockResolvedValue(mockStream);
 Object.defineProperty(globalThis.navigator, "mediaDevices", {
   configurable: true,
-  value: { getUserMedia: mockGetUserMedia },
+  value: { getUserMedia: mockGetUserMedia, enumerateDevices: async () => [] },
 });
 
 // テスト間でモックをリセット

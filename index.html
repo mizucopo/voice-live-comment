@@ -69,8 +69,30 @@
               </select>
               <button id="refresh-mics" type="button">更新</button>
             </div>
-            <label for="input-level">入力レベル</label>
-            <meter id="input-level" min="0" max="1" value="0">0</meter>
+            <div class="input-meter">
+              <label for="microphone-level">マイク入力</label>
+              <meter
+                id="microphone-level"
+                min="0"
+                max="1"
+                value="0"
+                aria-describedby="microphone-status"
+              ></meter>
+            </div>
+            <div class="input-meter">
+              <label for="recognition-level">認識に使う音量</label>
+              <div class="recognition-meter">
+                <meter
+                  id="recognition-level"
+                  min="0"
+                  max="1"
+                  value="0"
+                  aria-describedby="recognition-threshold microphone-status"
+                ></meter>
+                <span id="recognition-threshold" hidden>しきい値</span>
+              </div>
+            </div>
+            <p id="microphone-status" role="status" hidden></p>
           </div>
 
           <div class="recognition">

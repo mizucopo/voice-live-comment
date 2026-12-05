@@ -4,14 +4,23 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AudioCapture, type RecordingFormat } from "../src/audio-capture.js";
 import { mockGetUserMedia } from "./setup.js";
 
+// この単体テストでは、録音の形式とバッファ境界を一定のPCMで確認する。
+vi.mock("../src/recognition-audio-filter.js", () => ({
+  RecognitionAudioFilter: class {
+    process(): void {}
+  },
+}));
+
 type TestMediaRecorder = MediaRecorder & {
   simulateChunk: (data: BlobPart, options?: { timecode?: number }) => void;
 };
 type TestAudioContext = Omit<AudioContext, "sampleRate"> & { sampleRate: number };
 type TestAudioCapture = Omit<AudioCapture, "audioContext" | "mediaRecorder"> & {
-  readonly audioContext: TestAudioContext;
   readonly mediaRecorder: TestMediaRecorder;
-  readonly scriptProcessor: ScriptProcessorNode;
+  readonly ownedInput: {
+    readonly audioContext: TestAudioContext;
+    readonly scriptProcessor: ScriptProcessorNode;
+  };
 };
 
 function createAudioCapture(recordingFormat: RecordingFormat = "webm"): TestAudioCapture {
@@ -53,7 +62,7 @@ describe("AudioCapture", () => {
   }
 
   function processPcmFrame(samples: Iterable<number>): void {
-    capture.scriptProcessor.onaudioprocess?.({
+    capture.ownedInput.scriptProcessor.onaudioprocess?.({
       inputBuffer: {
         getChannelData: () => Float32Array.from(samples),
       },
@@ -69,7 +78,13 @@ describe("AudioCapture", () => {
 
   it("start() でgetUserMediaとMediaRecorderが起動する", async () => {
     await capture.start();
-    expect(mockGetUserMedia).toHaveBeenCalledWith({ audio: true });
+    expect(mockGetUserMedia).toHaveBeenCalledWith({
+      audio: {
+        echoCancellation: { exact: false },
+        noiseSuppression: { exact: false },
+        autoGainControl: { exact: false },
+      },
+    });
     expect(capture.mediaRecorder).toBeDefined();
     expect(capture.mediaRecorder.state).toBe("recording");
   });
@@ -115,7 +130,7 @@ describe("AudioCapture", () => {
   it("PCM録音形式では16k PCM Blobを取得できる", async () => {
     capture = createAudioCapture("pcm16");
     await capture.start();
-    capture.audioContext.sampleRate = 16000;
+    capture.ownedInput.audioContext.sampleRate = 16000;
 
     capture.startRecording();
     processPcmFrame([1, -1, 0.5]);
@@ -136,7 +151,7 @@ describe("AudioCapture", () => {
       const frames: Float32Array[] = [];
       capture.onPcmData((frame) => frames.push(frame));
       await capture.start();
-      capture.audioContext.sampleRate = inputRate;
+      capture.ownedInput.audioContext.sampleRate = inputRate;
       capture.startRecording();
 
       const input = Float32Array.from(
@@ -156,7 +171,7 @@ describe("AudioCapture", () => {
   it("PCM録音形式は即座に話し始めても発話冒頭の前に無音を含める", async () => {
     capture = createAudioCapture("pcm16");
     await capture.start();
-    capture.audioContext.sampleRate = 16000;
+    capture.ownedInput.audioContext.sampleRate = 16000;
 
     capture.startRecording();
     processPcmFrame([0.7, 0.7, 0.7]);
@@ -172,7 +187,7 @@ describe("AudioCapture", () => {
     await withFakeTimers(async () => {
       capture = createAudioCapture("pcm16");
       await startCaptureAt(0);
-      capture.audioContext.sampleRate = 16000;
+      capture.ownedInput.audioContext.sampleRate = 16000;
 
       const longRunningMs = 60 * 60 * 1000;
       vi.setSystemTime(longRunningMs);
@@ -387,9 +402,10 @@ describe("AudioCapture", () => {
 
   it("stop() でリソースが解放される", async () => {
     await capture.start();
+    const context = capture.ownedInput.audioContext;
     await capture.stop();
     expect(capture.mediaRecorder.state).toBe("inactive");
-    expect(capture.audioContext.state).toBe("closed");
+    expect(context.state).toBe("closed");
   });
 
   it("停止して再開した録音に前回の音声変換状態を混ぜない", async () => {

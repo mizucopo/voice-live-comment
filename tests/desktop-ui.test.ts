@@ -4,14 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings, type RecognitionSettings, type Settings } from "../src/app-settings.js";
 import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
 import type { RecognitionState } from "../src/desktop-recognition.js";
+import type { MicrophoneLevels, MicrophoneState } from "../src/microphone-monitor.js";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   isTauri: false,
   startRecognition: vi.fn<() => Promise<void>>(),
   stopRecognition: vi.fn<() => Promise<void>>(),
+  refreshMicrophones: vi.fn<
+    (preferredDeviceId: string) => Promise<{
+      microphones: { id: string; label: string }[];
+      deviceId: string;
+    }>
+  >(),
+  selectMicrophone: vi.fn<(deviceId: string) => Promise<void>>(),
+  closeRecognition: vi.fn<() => Promise<void>>(),
   toggleRecognition: undefined as (() => void) | undefined,
   microphones: [] as { id: string; label: string }[],
+  microphoneLevels: (_levels: MicrophoneLevels) => undefined as void,
+  microphoneState: (_state: MicrophoneState) => undefined as void,
   recognize: (_text: string) => undefined as void,
   recognitionState: (_state: RecognitionState) => undefined as void,
 }));
@@ -27,19 +38,25 @@ vi.mock("../src/desktop-recognition.js", () => ({
     state: RecognitionState = "idle";
     readonly start = mocks.startRecognition;
     readonly stop = mocks.stopRecognition;
+    readonly refreshMicrophones = mocks.refreshMicrophones;
+    readonly selectMicrophone = mocks.selectMicrophone;
+    readonly close = mocks.closeRecognition;
 
     constructor(callbacks: {
       onResult: (text: string) => void;
       onStateChange: (state: RecognitionState) => void;
+      onLevel: (levels: MicrophoneLevels) => void;
+      onMicrophoneState: (state: MicrophoneState) => void;
     }) {
       mocks.recognize = callbacks.onResult;
+      mocks.microphoneLevels = callbacks.onLevel;
+      mocks.microphoneState = callbacks.onMicrophoneState;
       mocks.recognitionState = (state) => {
         this.state = state;
         callbacks.onStateChange(state);
       };
     }
   },
-  listMicrophones: async () => mocks.microphones,
 }));
 
 const streamUrl = "https://www.youtube.com/watch?v=abcdefghijk";
@@ -180,6 +197,17 @@ beforeEach(async () => {
   settings = defaultSettings();
   mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
   mocks.stopRecognition.mockImplementation(async () => mocks.recognitionState("idle"));
+  mocks.refreshMicrophones.mockImplementation(async (preferredDeviceId) => {
+    mocks.microphoneState("active");
+    return {
+      microphones: mocks.microphones,
+      deviceId: mocks.microphones.some(({ id }) => id === preferredDeviceId)
+        ? preferredDeviceId
+        : "",
+    };
+  });
+  mocks.selectMicrophone.mockResolvedValue(undefined);
+  mocks.closeRecognition.mockResolvedValue(undefined);
   await openDesktop();
 });
 
@@ -556,6 +584,7 @@ describe("メイン画面の設定", () => {
     await vi.waitFor(() => expect(microphone.options).toHaveLength(2));
     microphone.value = "usb";
     microphone.dispatchEvent(new Event("change"));
+    expect(mocks.selectMicrophone).toHaveBeenCalledWith("usb");
     find<HTMLInputElement>('#readout input[value="author-body"]').click();
 
     await restartDesktop();
@@ -564,6 +593,75 @@ describe("メイン画面の設定", () => {
     expect(find<HTMLInputElement>("#stream-url").value).toBe("");
     expect(mocks.invoke).not.toHaveBeenCalledWith("connect_chat", expect.anything());
     expect(mocks.startRecognition).not.toHaveBeenCalled();
+  });
+
+  it("認識停止中も両方の音量を共通の尺度で表示し、しきい値未満の実測値が見える", async () => {
+    const microphoneLevel = find<HTMLMeterElement>("#microphone-level");
+    const recognitionLevel = find<HTMLMeterElement>("#recognition-level");
+    const threshold = find("#recognition-threshold");
+    const status = find("#microphone-status");
+    expect(status.textContent).toBe("音声プレビューのみ");
+    expect(find("#recognition-status").textContent).toBe("停止中");
+    expect(threshold.hidden).toBe(false);
+
+    mocks.microphoneLevels({ microphone: 0.05, recognition: 0.05 });
+    expect(microphoneLevel.value).toBe(recognitionLevel.value);
+    expect(Number.parseFloat(threshold.style.insetInlineStart) / 100).toBeCloseTo(
+      recognitionLevel.value,
+    );
+    const sameLevel = recognitionLevel.value;
+    mocks.microphoneLevels({ microphone: 0.1, recognition: 0.01 });
+    expect(microphoneLevel.value).toBeGreaterThan(sameLevel);
+    expect(recognitionLevel.value).toBeGreaterThan(0.01);
+    expect(recognitionLevel.value).toBeLessThan(sameLevel);
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+
+    mocks.recognitionState("listening");
+    expect(status.hidden).toBe(true);
+    const measuredLevel = recognitionLevel.value;
+    mocks.recognitionState("idle");
+    expect(status.textContent).toBe("音声プレビューのみ");
+    expect(recognitionLevel.value).toBe(measuredLevel);
+    mocks.microphoneLevels({ microphone: 0, recognition: 0 });
+    expect(microphoneLevel.value).toBe(0);
+    expect(recognitionLevel.value).toBe(0);
+
+    settings.recognition.threshold = "0";
+    await openOnDesktop("X11; Linux x86_64");
+    expect(find("#recognition-threshold").hidden).toBe(true);
+  });
+
+  it("起動時の許可拒否を示し、更新で保存済みのマイクを復元できる", async () => {
+    localStorage.setItem("microphone", "usb");
+    mocks.refreshMicrophones.mockClear();
+    mocks.refreshMicrophones.mockImplementationOnce(async () => {
+      mocks.microphoneState("permission-denied");
+      throw new DOMException("Permission denied", "NotAllowedError");
+    });
+    await restartDesktop();
+    const status = find("#microphone-status");
+    const microphone = find<HTMLSelectElement>("#microphone");
+    expect(status.textContent).toBe("マイクの使用が許可されていません");
+    expect(microphone.value).toBe("");
+    expect(mocks.refreshMicrophones).toHaveBeenCalledExactlyOnceWith("usb");
+
+    const refresh = find<HTMLButtonElement>("#refresh-mics");
+    refresh.click();
+    await vi.waitFor(() => expect(status.textContent).toBe("音声プレビューのみ"));
+    expect(microphone.value).toBe("");
+    expect(localStorage.getItem("microphone")).toBe("usb");
+
+    mocks.microphones = [{ id: "usb", label: "USB microphone" }];
+    refresh.click();
+    await vi.waitFor(() => expect(microphone.value).toBe("usb"));
+    expect(localStorage.getItem("microphone")).toBe("usb");
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+
+    mocks.microphoneLevels({ microphone: 0.3, recognition: 0.1 });
+    mocks.microphoneState("unavailable");
+    expect(status.textContent).toBe("マイクを利用できません");
+    expect(find<HTMLMeterElement>("#microphone-level").value).toBe(0);
+    expect(find<HTMLMeterElement>("#recognition-level").value).toBe(0);
   });
 
   it("配信とコメント一覧を維持し、読み上げと認識を停止して現在の設定で再開する", async () => {
@@ -623,6 +721,7 @@ describe("メイン画面の設定", () => {
 
     comment("閉じる直前のコメント");
     selectProvider("google");
+    mocks.microphoneState("unavailable");
     settings.recognition.language = "en-US";
     settings.recognition.dictionary = "誤認識→修正";
     await closeOptions();

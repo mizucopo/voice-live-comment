@@ -42,18 +42,29 @@ it("uses the selected microphone without a key and forwards only audible final r
   const onError = vi.fn();
   const cloud = vi.fn<typeof fetch>();
   const recognition = new DesktopRecognition(
-    { onResult, onError, onStateChange: vi.fn(), onLevel: vi.fn() },
+    { onResult, onError, onStateChange: vi.fn(), onLevel: vi.fn(), onMicrophoneState: vi.fn() },
     cloud,
   );
 
   await recognition.start(settings);
   expect(recognition.state).toBe("listening");
   expect(mockGetUserMedia).toHaveBeenCalledWith({
-    audio: { deviceId: { exact: "selected-mic" }, echoCancellation: true, noiseSuppression: true },
+    audio: {
+      deviceId: { exact: "selected-mic" },
+      echoCancellation: { exact: false },
+      noiseSuppression: { exact: false },
+      autoGainControl: { exact: false },
+    },
   });
   const emitFrame = (amplitude: number) => {
     processor.onaudioprocess?.({
-      inputBuffer: { getChannelData: () => new Float32Array(4096).fill(amplitude) },
+      inputBuffer: {
+        getChannelData: () =>
+          Float32Array.from(
+            { length: 4096 },
+            (_, i) => amplitude * Math.sin((2 * Math.PI * i) / 64),
+          ),
+      },
     });
   };
   emitFrame(0.001);
@@ -71,14 +82,22 @@ it("uses the selected microphone without a key and forwards only audible final r
   expect(cloud).not.toHaveBeenCalled();
 
   const first = channel;
+  const numberOfFeeds = mocks.invoke.mock.calls.filter(
+    ([command]) => command === "apple_feed",
+  ).length;
   await recognition.stop();
-  expect(stopTrack).toHaveBeenCalledTimes(1);
+  expect(stopTrack).not.toHaveBeenCalled();
   expect(mocks.invoke).toHaveBeenCalledWith("apple_stop", { revision: 41 });
+  emitFrame(0.4);
+  expect(mocks.invoke.mock.calls.filter(([command]) => command === "apple_feed")).toHaveLength(
+    numberOfFeeds,
+  );
   await recognition.start(settings);
+  expect(mockGetUserMedia).toHaveBeenCalledOnce();
   first?.notify({ type: "final", text: "停止後の結果", from: 0.08, to: 0.34 });
   expect(onResult).toHaveBeenCalledTimes(1);
   expect(onError).not.toHaveBeenCalled();
-  await recognition.stop();
+  await recognition.close();
 });
 
 it("stops a native session even if the IPC response arrives after a stop request", async () => {
@@ -96,6 +115,7 @@ it("stops a native session even if the IPC response arrives after a stop request
     onError,
     onStateChange: vi.fn(),
     onLevel: vi.fn(),
+    onMicrophoneState: vi.fn(),
   });
   const opening = recognition.start(settings);
   await vi.waitFor(() => expect(reply).toBeDefined());
@@ -131,6 +151,7 @@ it("sends an upsampled Web Audio frame as bounded ordered PCM chunks", async () 
     onError: vi.fn(),
     onStateChange: vi.fn(),
     onLevel: vi.fn(),
+    onMicrophoneState: vi.fn(),
   });
   await recognition.start(settings);
   processor.onaudioprocess?.({
@@ -142,6 +163,6 @@ it("sends an upsampled Web Audio frame as bounded ordered PCM chunks", async () 
       feeds.map(([, args]) => (Array.isArray(args?.samples) ? args.samples.length : 0)),
     ).toEqual([4096, 4096]);
   });
-  await recognition.stop();
+  await recognition.close();
   audioContext.mockRestore();
 });

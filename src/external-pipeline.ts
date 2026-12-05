@@ -36,9 +36,7 @@ export type ExternalPipelineOptions = {
   VadClass?: new (options: { recognitionVolumeThreshold: number }) => VadPort;
   recognitionVolumeThreshold?: number;
   signal?: AbortSignal;
-  deviceId?: string;
-  onPcmFrame?: (frame: Float32Array<ArrayBuffer>) => void;
-  onInputEnded?: () => void;
+  openInput?: AudioCaptureOptions["openInput"];
 };
 
 export async function createExternalPipeline(
@@ -48,15 +46,12 @@ export async function createExternalPipeline(
     VadClass = Vad,
     recognitionVolumeThreshold = DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
     signal,
-    deviceId,
-    onPcmFrame,
-    onInputEnded,
+    openInput,
   }: ExternalPipelineOptions = {},
 ): Promise<{ stop: () => Promise<void> }> {
   const audioCapture = new AudioCaptureClass({
     recordingFormat: provider.recordingFormat,
-    ...(deviceId === undefined ? {} : { deviceId }),
-    ...(onInputEnded === undefined ? {} : { onInputEnded }),
+    ...(openInput ? { openInput } : {}),
   });
   const vad = new VadClass({ recognitionVolumeThreshold });
   const recognitionTargetDurationMs =
@@ -99,7 +94,6 @@ export async function createExternalPipeline(
 
     audioCapture.onPcmData((frame) => {
       if (isStopped || signal?.aborted) return;
-      onPcmFrame?.(frame);
       if (segmentDurationMs !== null) {
         segmentDurationMs += calculateFrameDurationMs(frame);
         if (segmentDurationMs >= MAX_SEGMENT_DURATION_MS) {

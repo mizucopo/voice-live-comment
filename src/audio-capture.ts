@@ -1,6 +1,9 @@
-/* eslint-disable @typescript-eslint/no-deprecated -- 音声処理には既存のScriptProcessorNodeを使用する。 */
-
 import { AudioResampler } from "./audio-resampler.js";
+import {
+  finishBeforeAbort,
+  MicrophoneInput,
+  type OpenMicrophoneInput,
+} from "./microphone-input.js";
 
 const MEDIA_RECORDER_TIMESLICE_MS = 250;
 const PRE_ROLL_MS = 3000;
@@ -15,7 +18,7 @@ export type RecordingFormat = "pcm16" | "webm";
 export type AudioCaptureOptions = {
   recordingFormat?: RecordingFormat;
   deviceId?: string;
-  onInputEnded?: () => void;
+  openInput?: OpenMicrophoneInput;
 };
 
 type TimedChunk<T> = {
@@ -24,42 +27,13 @@ type TimedChunk<T> = {
   capturedToMs: number;
 };
 
-async function finishBeforeAbort<T>(
-  task: Promise<T>,
-  signal?: AbortSignal,
-  release?: (value: T) => void,
-): Promise<T> {
-  if (!signal) return task;
-  let cancel: () => void = () => undefined;
-  const aborted = new Promise<never>((_, reject) => {
-    cancel = () => reject(signal.reason);
-    signal.addEventListener("abort", cancel, { once: true });
-    if (signal.aborted) cancel();
-  });
-  const result = task.then((value) => {
-    if (signal.aborted) release?.(value);
-    signal.throwIfAborted();
-    return value;
-  });
-  try {
-    return await Promise.race([result, aborted]);
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
-}
-
-function stopTracks(stream: MediaStream | null): void {
-  for (const track of stream?.getTracks() ?? []) track.stop();
-}
-
 export class AudioCapture {
   private readonly recordingFormat: RecordingFormat;
-  private readonly deviceId: string | undefined;
-  private readonly onInputEnded: (() => void) | undefined;
-  private stream: MediaStream | null;
-  private currentAudioContext: AudioContext | null;
-  private currentMediaRecorder: MediaRecorder | null;
-  private scriptProcessor: ScriptProcessorNode | null;
+  private readonly openInput: OpenMicrophoneInput;
+  private readonly ownedInput?: MicrophoneInput;
+  private input: MicrophoneInput | null = null;
+  private currentMediaRecorder: MediaRecorder | null = null;
+  private unsubscribe: (() => void) | undefined;
   private readonly pcmCallbacks: ((frame: Float32Array<ArrayBuffer>) => void)[];
   private isRecording = false;
   private recordingChunks: Blob[] = [];
@@ -76,16 +50,19 @@ export class AudioCapture {
   private segmentId = 0;
   private lastPcmCapturedToMs = 0;
 
-  constructor({ recordingFormat = "webm", deviceId, onInputEnded }: AudioCaptureOptions = {}) {
+  constructor({ recordingFormat = "webm", deviceId, openInput }: AudioCaptureOptions = {}) {
     this.recordingFormat = recordingFormat;
-    this.deviceId = deviceId;
-    this.onInputEnded = onInputEnded;
-    this.stream = null;
-    this.currentAudioContext = null;
-    this.currentMediaRecorder = null;
-    this.scriptProcessor = null;
+    if (openInput) {
+      this.openInput = openInput;
+    } else {
+      const input = new MicrophoneInput();
+      this.ownedInput = input;
+      this.openInput = async (signal) => {
+        await finishBeforeAbort(input.start(deviceId, signal), signal);
+        return input;
+      };
+    }
     this.pcmCallbacks = [];
-    this.resetChunkState();
   }
 
   onPcmData(callback: (frame: Float32Array<ArrayBuffer>) => void): void {
@@ -96,83 +73,24 @@ export class AudioCapture {
     return this.currentMediaRecorder;
   }
 
-  get audioContext(): AudioContext | null {
-    return this.currentAudioContext;
-  }
-
   async start(signal?: AbortSignal): Promise<void> {
-    signal?.throwIfAborted();
-    const mediaDevices = navigator.mediaDevices;
-    if (!mediaDevices) throw new Error("この環境ではマイクにアクセスできません。");
-
-    const audio =
-      this.deviceId === undefined
-        ? true
-        : {
-            ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}),
-            echoCancellation: true,
-            noiseSuppression: true,
-          };
-    // The browser may grant a pending permission request after recognition was stopped.
-    const stream = await finishBeforeAbort(
-      mediaDevices.getUserMedia({ audio }),
-      signal,
-      stopTracks,
-    );
-    this.stream = stream;
-
     try {
+      const input = await this.openInput(signal);
       signal?.throwIfAborted();
-      const onInputEnded = this.onInputEnded;
-      if (onInputEnded) {
-        for (const track of stream.getAudioTracks()) {
-          track.addEventListener("ended", onInputEnded, { once: true });
-        }
-      }
-      const audioContext = new AudioContext();
-      this.currentAudioContext = audioContext;
-      const source = audioContext.createMediaStreamSource(stream);
-      const scriptProcessor = audioContext.createScriptProcessor(4096, 1, 1);
-      this.scriptProcessor = scriptProcessor;
-      let resampler: AudioResampler | null = null;
-
-      scriptProcessor.onaudioprocess = (e: AudioProcessingEvent) => {
-        const pcmData = e.inputBuffer.getChannelData(0);
-        if (resampler?.inputRate !== audioContext.sampleRate) {
-          resampler = new AudioResampler(audioContext.sampleRate);
-        }
-        const resampled = resampler.process(pcmData);
-        if (this.recordingFormat === "pcm16") {
-          this.handlePcmData(resampled);
-        }
-        for (const cb of this.pcmCallbacks) {
-          cb(resampled);
-        }
-      };
-
-      source.connect(scriptProcessor);
-      // ScriptProcessorはdestinationに接続しないとonaudioprocessが発火しないため、
-      // GainNode(無音)を経由してフィードバックループを防止する
-      const silentGain = audioContext.createGain();
-      silentGain.gain.value = 0;
-      scriptProcessor.connect(silentGain);
-      silentGain.connect(audioContext.destination);
-
+      this.input = input;
       const startedAtMs = Date.now();
       this.resetChunkState(startedAtMs);
-      if (this.recordingFormat === "webm") {
-        this.startMediaRecorderSegment(startedAtMs);
-      }
-      if (audioContext.state === "suspended") {
-        await finishBeforeAbort(audioContext.resume(), signal);
-      }
-    } catch (e) {
-      try {
-        await this.stop();
-      } catch {
-        // Cleanup remains best-effort.
-      }
-      throw e;
+      input.resetPreprocessing();
+      this.unsubscribe = input.subscribe((frame) => {
+        if (signal?.aborted) return;
+        if (this.recordingFormat === "pcm16") this.handlePcmData(frame);
+        for (const callback of this.pcmCallbacks) callback(frame);
+      });
+      if (this.recordingFormat === "webm") this.startMediaRecorderSegment(startedAtMs);
+      await finishBeforeAbort(input.resume(), signal);
+    } catch (error) {
+      await this.stop().catch(() => undefined);
+      throw error;
     }
   }
 
@@ -332,8 +250,9 @@ export class AudioCapture {
       previousRecorder.stop();
     }
 
-    if (!this.stream) throw new Error("Audio stream is not initialized");
-    const mediaRecorder = new MediaRecorder(this.stream, {
+    const stream = this.input?.mediaStream;
+    if (!stream) throw new Error("Audio stream is not initialized");
+    const mediaRecorder = new MediaRecorder(stream, {
       mimeType: "audio/webm;codecs=opus",
     });
     this.currentMediaRecorder = mediaRecorder;
@@ -380,26 +299,17 @@ export class AudioCapture {
     this.allPcmChunks = this.allPcmChunks.filter(({ capturedToMs }) => capturedToMs > lowerBoundMs);
   }
 
-  async stop(): Promise<void> {
-    const stream = this.stream;
-    this.stream = null;
-    stopTracks(stream);
-
+  stop(): Promise<void> {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.input = null;
+    this.resetChunkState();
     if (this.currentMediaRecorder && this.currentMediaRecorder.state !== "inactive") {
+      this.currentMediaRecorder.ondataavailable = null;
       this.currentMediaRecorder.stop();
     }
-    if (this.scriptProcessor) {
-      this.scriptProcessor.onaudioprocess = null;
-      this.scriptProcessor.disconnect();
-      this.scriptProcessor = null;
-    }
-    if (this.currentAudioContext && this.currentAudioContext.state !== "closed") {
-      try {
-        await this.currentAudioContext.close();
-      } catch {
-        // マイクの入力は先に停止済み。
-      }
-    }
+    this.ownedInput?.stop();
+    return Promise.resolve();
   }
 
   static resampleTo16k(data: Float32Array, inputRate: number): Float32Array<ArrayBuffer> {

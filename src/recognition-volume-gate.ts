@@ -38,7 +38,8 @@ export function calculateRms(pcmData: ArrayLike<number> | null | undefined): num
   if (!pcmData || pcmData.length === 0) return 0;
 
   let sum = 0;
-  for (const sample of Array.from(pcmData)) {
+  for (let index = 0; index < pcmData.length; index++) {
+    const sample = pcmData[index] ?? Number.NaN;
     sum += sample * sample;
   }
   return Math.sqrt(sum / pcmData.length);

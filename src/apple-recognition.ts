@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { AudioCapture } from "./audio-capture.js";
+import { finishBeforeAbort, type OpenMicrophoneInput } from "./microphone-input.js";
 import {
   calculateRms,
   DEFAULT_PCM_SAMPLE_RATE,
@@ -16,13 +16,11 @@ type AppleEvent =
   | { type: "error"; message: string };
 
 type AppleRecognitionOptions = {
-  deviceId: string;
+  openInput: OpenMicrophoneInput;
   threshold: number | undefined;
   signal: AbortSignal;
-  onLevel: (level: number) => void;
   onResult: (text: string) => void;
   onError: (error: Error) => void;
-  onInputEnded: () => void;
 };
 
 const MAX_PCM_CHUNK_SAMPLES = 4096;
@@ -34,16 +32,14 @@ export function appleModelStatus(install = false): Promise<AppleModelStatus> {
 }
 
 export async function openAppleRecognition({
-  deviceId,
+  openInput,
   threshold,
   signal,
-  onLevel,
   onResult,
   onError,
-  onInputEnded,
 }: AppleRecognitionOptions): Promise<{ stop: () => Promise<void> }> {
   signal.throwIfAborted();
-  const capture = new AudioCapture({ recordingFormat: "pcm16", deviceId, onInputEnded });
+  let unsubscribe: (() => void) | undefined;
   const volumeGate = new RecognitionVolumeGate(
     threshold === undefined ? {} : { recognitionVolumeThreshold: threshold },
   );
@@ -100,7 +96,7 @@ export async function openAppleRecognition({
     }
   }
 
-  capture.onPcmData((frame) => {
+  function processPcm(frame: Float32Array<ArrayBuffer>): void {
     if (signal.aborted || frame.length === 0) return;
     const chunks = Math.ceil(frame.length / MAX_PCM_CHUNK_SAMPLES);
     if (pending.length + chunks > MAX_QUEUED_FRAMES) {
@@ -109,7 +105,6 @@ export async function openAppleRecognition({
     }
 
     const level = calculateRms(frame);
-    onLevel(level);
     // Result ranges share the contiguous PCM timeline that Swift submits to SpeechAnalyzer.
     const from = capturedSamples / DEFAULT_PCM_SAMPLE_RATE;
     capturedSamples += frame.length;
@@ -126,20 +121,22 @@ export async function openAppleRecognition({
       );
     }
     void drain();
-  });
+  }
 
   async function stop(): Promise<void> {
     pending.length = 0;
-    await Promise.all([
-      capture.stop(),
-      revision === undefined ? undefined : invoke("apple_stop", { revision }),
-    ]);
+    unsubscribe?.();
+    if (revision !== undefined) await invoke("apple_stop", { revision });
   }
 
   try {
     await Promise.all([opening, ready]);
     signal.throwIfAborted();
-    await capture.start(signal);
+    const input = await openInput(signal);
+    signal.throwIfAborted();
+    input.resetPreprocessing();
+    unsubscribe = input.subscribe(processPcm);
+    await finishBeforeAbort(input.resume(), signal);
     signal.throwIfAborted();
     return { stop };
   } catch (error) {
