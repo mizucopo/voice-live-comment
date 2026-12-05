@@ -167,7 +167,7 @@ export function initializeSettingsDialog({
   function renderBannedUsers(users: BannedUser[]): void {
     bannedUsersEmpty.hidden = users.length > 0;
     bannedUsers.replaceChildren(
-      ...users.map(({ name, channelId, hasAvatar }) => {
+      ...users.map(({ name, channelId, hasAvatar, commentPreview }) => {
         const row = document.createElement("li");
         const avatar = document.createElement("span");
         avatar.className = "avatar";
@@ -179,7 +179,10 @@ export function initializeSettingsDialog({
         author.textContent = name;
         const channel = document.createElement("small");
         channel.textContent = channelId;
-        label.append(author, channel);
+        const comment = document.createElement("small");
+        comment.className = "ban-comment";
+        comment.textContent = commentPreview ? `コメント: ${commentPreview}` : "コメントの記録なし";
+        label.append(author, channel, comment);
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "解除";
