@@ -18,8 +18,9 @@ import {
   type SpeechMode,
 } from "./chat-readout.js";
 import { ChatView } from "./chat-view.js";
-import { DesktopRecognition, listMicrophones } from "./desktop-recognition.js";
+import { DesktopRecognition } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
+import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
 import { normalizeRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
@@ -31,6 +32,7 @@ type AutomaticDestination = { fingerprint: string; account: string; accountPhoto
 
 const POLL_MS = 750;
 const COMMENT_LENGTH = 200;
+const METER_DISPLAY_GAIN = 100;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
 const DESTINATION_FINGERPRINT = /^[a-f0-9]{64}$/u;
 
@@ -79,7 +81,10 @@ let appleModel: AppleModelStatus | undefined;
 let checkingAppleModel = false;
 let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
 
-const inputLevel = element<HTMLMeterElement>("#input-level");
+const microphoneLevel = element<HTMLMeterElement>("#microphone-level");
+const recognitionLevel = element<HTMLMeterElement>("#recognition-level");
+const recognitionThreshold = element("#recognition-threshold");
+const microphoneStatus = element("#microphone-status");
 const recognitionStatus = element("#recognition-status");
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
 const recognitionStartControl = element("#recognition-start-control");
@@ -136,6 +141,8 @@ let pendingRecognitionStart: Promise<void> | undefined;
 let recognitionSettingsLocked = false;
 let releasingRecognitionSettings = Promise.resolve();
 let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
+let microphoneState: MicrophoneState = "opening";
+let refreshingMicrophones = false;
 let speechRevision = 0;
 const speechQueue = new ReadoutQueue(
   speak,
@@ -163,18 +170,19 @@ const recognition = new DesktopRecognition(
       recognitionButton.textContent =
         state === "idle" || state === "stopping" ? "認識を開始" : "認識を停止";
       updateRecognitionControls();
-      if (state === "listening") void populateMicrophones(false);
+      updateMicrophoneStatus();
       if (state === "idle") {
         releaseRecognitionSettings();
-        inputLevel.value = 0;
         if (automatic || arming || restoreAutomaticFor) {
           void stopAutomatic("音声認識が停止しました。");
         }
       }
     },
-    onLevel: (level) => {
-      inputLevel.value = level;
+    onLevel: ({ microphone: rawRms, recognition: processedRms }) => {
+      microphoneLevel.value = meterLevel(rawRms);
+      recognitionLevel.value = meterLevel(processedRms);
     },
+    onMicrophoneState: setMicrophoneState,
     onResult: (text) => {
       if (settingsActivity) return;
       const result = applyDictionary(
@@ -199,6 +207,42 @@ const recognition = new DesktopRecognition(
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function meterLevel(rms: number): number {
+  if (!Number.isFinite(rms) || rms <= 0) return 0;
+  return Math.log1p(Math.min(rms, 1) * METER_DISPLAY_GAIN) / Math.log1p(METER_DISPLAY_GAIN);
+}
+
+function recognitionThresholdValue(settings: Settings["recognition"]): number {
+  return normalizeRecognitionVolumeThreshold(Number.parseFloat(settings.threshold));
+}
+
+function updateRecognitionThreshold(): void {
+  const threshold = recognitionThresholdValue(appSettings.recognition);
+  recognitionThreshold.hidden = threshold === 0;
+  recognitionThreshold.style.insetInlineStart = `${String(meterLevel(threshold) * 100)}%`;
+}
+
+function setMicrophoneState(state: MicrophoneState): void {
+  microphoneState = state;
+  if (state !== "active") {
+    microphoneLevel.value = 0;
+    recognitionLevel.value = 0;
+  }
+  updateMicrophoneStatus();
+}
+
+function updateMicrophoneStatus(): void {
+  const idle = recognition.state === "idle";
+  const messages: Record<MicrophoneState, string> = {
+    opening: idle ? "マイクを開いています…" : "",
+    active: idle ? "音声プレビューのみ" : "",
+    "permission-denied": "マイクの使用が許可されていません",
+    unavailable: "マイクを利用できません",
+  };
+  microphoneStatus.dataset.state = microphoneState;
+  showMessage(microphoneStatus, messages[microphoneState]);
 }
 
 function scoringEnabled(): boolean {
@@ -236,6 +280,7 @@ function applySettings(next: Settings): void {
   }
   updateScoreLamp();
   updateRecognitionControls();
+  updateRecognitionThreshold();
   showMessage(
     settingsError,
     next.credentialError ? "OS の認証情報保管にアクセスできません。設定を確認してください。" : "",
@@ -696,18 +741,22 @@ async function startAutomatic(): Promise<void> {
   }
 }
 
-async function populateMicrophones(requestAccess: boolean): Promise<void> {
+async function populateMicrophones(): Promise<void> {
+  if (refreshingMicrophones) return;
+  refreshingMicrophones = true;
+  updateRecognitionControls();
   try {
-    const microphones = await listMicrophones({ requestAccess });
+    const { microphones, deviceId } = await recognition.refreshMicrophones(preferredMicrophone);
     microphone.replaceChildren(
       new Option("既定のマイク", ""),
       ...microphones.map(({ id, label }) => new Option(label, id)),
     );
-    if (microphones.some(({ id }) => id === preferredMicrophone)) {
-      microphone.value = preferredMicrophone;
-    }
-  } catch (error) {
-    if (requestAccess) showMessage(recognitionError, errorMessage(error));
+    microphone.value = deviceId;
+  } catch {
+    if (microphoneState !== "permission-denied") setMicrophoneState("unavailable");
+  } finally {
+    refreshingMicrophones = false;
+    updateRecognitionControls();
   }
 }
 
@@ -740,9 +789,9 @@ function restoreProvider(): void {
 
 function updateRecognitionControls(): void {
   const idle = recognition.state === "idle";
-  microphone.disabled = !idle || acquiringRecognitionSettings;
+  microphone.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
   provider.disabled = !idle || acquiringRecognitionSettings || providerEditingBlocked;
-  refreshMics.disabled = !idle || acquiringRecognitionSettings;
+  refreshMics.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
   for (const option of [googleOption, grokOption]) {
     const verified = Boolean(cloudKey(option.value, dialogRecognitionSettings));
     option.disabled = !verified;
@@ -874,13 +923,13 @@ async function startRecognition(): Promise<void> {
     }
     const key = cloudKey(selectedProvider, current);
     if (selectedProvider !== "apple" && !key) return;
-    const { language, threshold, wordBoost } = current;
+    const { language, wordBoost } = current;
     acquiringRecognitionSettings = false;
     await recognition.start({
       provider: selectedProvider,
       apiKey: key,
       language: language.trim() || "ja-JP",
-      recognitionVolumeThreshold: normalizeRecognitionVolumeThreshold(Number.parseFloat(threshold)),
+      recognitionVolumeThreshold: recognitionThresholdValue(current),
       boostPhrases: wordBoost
         .split("\n")
         .map((word) => word.trim())
@@ -946,10 +995,13 @@ const openSettings = initializeSettingsDialog({
 settingsButton.addEventListener("click", () => {
   void openSettings().catch(() => showMessage(settingsError, "設定を開けませんでした。"));
 });
-refreshMics.addEventListener("click", () => void populateMicrophones(true));
+refreshMics.addEventListener("click", () => void populateMicrophones());
 microphone.addEventListener("change", () => {
   preferredMicrophone = microphone.value;
   localStorage.setItem(microphone.id, preferredMicrophone);
+  void recognition.selectMicrophone(preferredMicrophone).catch(() => {
+    if (microphoneState !== "permission-denied") setMicrophoneState("unavailable");
+  });
 });
 provider.addEventListener("change", () => {
   const option = provider.selectedOptions[0];
@@ -992,6 +1044,9 @@ window.addEventListener("keydown", (event) => {
     void toggleRecognition();
   }
 });
+window.addEventListener("pagehide", () => {
+  void recognition.close().catch(() => undefined);
+});
 
 if (isTauri()) {
   void listen("toggle-recognition", () => void toggleRecognition())
@@ -1008,7 +1063,8 @@ if (isTauri()) {
 updateControls();
 const automaticDestinationReady = loadAutomaticDestination();
 const settingsReady = isTauri() ? initializeSettings() : Promise.resolve();
-void populateMicrophones(false);
 updateScoreLamp();
-updateRecognitionControls();
+updateRecognitionThreshold();
+updateMicrophoneStatus();
+void populateMicrophones();
 void refreshAppleModel();

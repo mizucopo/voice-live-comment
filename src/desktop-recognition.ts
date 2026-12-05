@@ -1,8 +1,12 @@
 import { openAppleRecognition } from "./apple-recognition.js";
 import { createExternalPipeline } from "./external-pipeline.js";
-import { calculateRms } from "./recognition-volume-gate.js";
+import { MicrophoneMonitor, isPermissionDenied } from "./microphone-monitor.js";
+import type { OpenMicrophoneInput } from "./audio-capture.js";
+import type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
 import { GoogleSttProvider } from "./stt/google-stt-provider.js";
 import { GrokSttProvider } from "./stt/grok-stt-provider.js";
+
+export type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
 
 export type RecognitionState = "idle" | "starting" | "listening" | "stopping";
 
@@ -17,7 +21,8 @@ export type DesktopRecognitionSettings = {
 
 type RecognitionCallbacks = {
   onStateChange: (state: RecognitionState) => void;
-  onLevel: (level: number) => void;
+  onLevel: (levels: MicrophoneLevels) => void;
+  onMicrophoneState: (state: MicrophoneState) => void;
   onResult: (text: string) => void;
   onError: (error: Error) => void;
 };
@@ -30,33 +35,11 @@ type RecognitionSession = {
   closing?: Promise<void>;
 };
 
-export async function listMicrophones({ requestAccess = false } = {}): Promise<
-  { id: string; label: string }[]
-> {
-  const mediaDevices = navigator.mediaDevices;
-  if (typeof mediaDevices === "undefined")
-    throw new Error("この環境ではマイクにアクセスできません。");
-
-  const stream = requestAccess ? await mediaDevices.getUserMedia({ audio: true }) : null;
-  try {
-    return (await mediaDevices.enumerateDevices())
-      .filter(
-        (device) =>
-          device.kind === "audioinput" && device.deviceId !== "" && device.deviceId !== "default",
-      )
-      .map((device, index) => ({
-        id: device.deviceId,
-        label: device.label || `マイク ${String(index + 1)}`,
-      }));
-  } finally {
-    for (const track of stream?.getTracks() ?? []) track.stop();
-  }
-}
-
 function microphoneError(error: unknown): Error {
+  if (isPermissionDenied(error)) {
+    return new Error("マイクの使用が許可されていません。OSの設定から許可してください。");
+  }
   switch (error instanceof Error ? error.name : "") {
-    case "NotAllowedError":
-      return new Error("マイクへのアクセスが許可されていません。OSの設定から許可してください。");
     case "NotFoundError":
     case "OverconstrainedError":
       return new Error("選択したマイクを利用できません。マイクを選び直してください。");
@@ -100,11 +83,32 @@ function fetchSpeech(fetchClient: typeof fetch, session: AbortSignal): typeof fe
 export class DesktopRecognition {
   private currentState: RecognitionState = "idle";
   private session: RecognitionSession | null = null;
+  private readonly microphone: MicrophoneMonitor;
 
   constructor(
     private readonly callbacks: RecognitionCallbacks,
     private readonly fetchClient: typeof fetch = fetch,
-  ) {}
+  ) {
+    this.microphone = new MicrophoneMonitor(callbacks.onLevel, callbacks.onMicrophoneState, () => {
+      if (this.session && !this.session.controller.signal.aborted) {
+        void this.stop().catch(() => undefined);
+        this.callbacks.onError(new Error("マイクとの接続が切れました。"));
+      }
+    });
+  }
+
+  refreshMicrophones(preferredDeviceId: string): ReturnType<MicrophoneMonitor["refresh"]> {
+    return this.microphone.refresh(preferredDeviceId);
+  }
+
+  selectMicrophone(deviceId: string): Promise<void> {
+    if (this.session) return Promise.resolve();
+    return this.microphone.select(deviceId);
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([this.microphone.close(), this.stop()]);
+  }
 
   get state(): RecognitionState {
     return this.currentState;
@@ -145,7 +149,6 @@ export class DesktopRecognition {
         await pipeline?.stop();
       } finally {
         this.session = null;
-        this.callbacks.onLevel(0);
         this.setState("idle");
       }
     });
@@ -160,23 +163,17 @@ export class DesktopRecognition {
     if (signal.aborted) return null;
 
     const { provider: name, deviceId, recognitionVolumeThreshold } = settings;
-    const onLevel = (level: number) => {
-      if (!signal.aborted) this.callbacks.onLevel(level);
-    };
-    const onInputEnded = () => {
-      if (signal.aborted) return;
-      void this.stop();
-      this.callbacks.onError(new Error("マイクとの接続が切れました。"));
-    };
+    const openInput: OpenMicrophoneInput = () => this.microphone.getInput(deviceId, signal);
 
     try {
+      await this.microphone.waitForSelection(signal);
+      signal.throwIfAborted();
       const pipeline =
         name === "apple"
           ? await openAppleRecognition({
-              deviceId,
+              openInput,
               threshold: recognitionVolumeThreshold,
               signal,
-              onLevel,
               onResult: (text) => this.callbacks.onResult(text),
               onError: (error) => {
                 void this.stop().catch((stopError: unknown) => {
@@ -184,15 +181,13 @@ export class DesktopRecognition {
                 });
                 this.callbacks.onError(error);
               },
-              onInputEnded,
             })
-          : await this.openCloud(settings, signal, onLevel, onInputEnded);
+          : await this.openCloud(settings, signal, openInput);
       if (!signal.aborted) this.setState("listening");
       return pipeline;
     } catch (error) {
       if (!signal.aborted) {
         this.session = null;
-        this.callbacks.onLevel(0);
         this.setState("idle");
         this.callbacks.onError(microphoneError(error));
       }
@@ -206,12 +201,10 @@ export class DesktopRecognition {
       apiKey,
       language,
       boostPhrases,
-      deviceId,
       recognitionVolumeThreshold,
     }: DesktopRecognitionSettings,
     signal: AbortSignal,
-    onLevel: (level: number) => void,
-    onInputEnded: () => void,
+    openInput: OpenMicrophoneInput,
   ): Promise<RecognitionPipeline> {
     const fetchClient = fetchSpeech(this.fetchClient, signal);
     const provider =
@@ -226,11 +219,9 @@ export class DesktopRecognition {
         this.callbacks.onError(new Error(error.message.replaceAll(apiKey, "[APIキー]")));
     });
     return createExternalPipeline(provider, {
-      deviceId,
+      openInput,
       signal,
       ...(recognitionVolumeThreshold === undefined ? {} : { recognitionVolumeThreshold }),
-      onPcmFrame: (frame) => onLevel(calculateRms(frame)),
-      onInputEnded,
     });
   }
 }
