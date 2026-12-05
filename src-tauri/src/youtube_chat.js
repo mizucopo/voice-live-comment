@@ -15,6 +15,7 @@
   const maxMessages = 400;
   const displayAvatarHosts = new Set([
     "yt3.ggpht.com",
+    "yt4.ggpht.com",
     "yt3.googleusercontent.com",
     "lh3.googleusercontent.com",
   ]);
