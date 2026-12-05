@@ -105,12 +105,13 @@ async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<()
 async fn youtube_account(
     app: AppHandle,
     state: State<'_, Arc<Desktop>>,
-) -> Result<Option<AccountStatus>, String> {
+    request_id: u32,
+) -> Result<AccountStatus, String> {
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     worker(move || match state.browser.try_lock() {
-        Ok(mut browser) => browser.account(&profile).map(Some),
-        Err(TryLockError::WouldBlock) => Ok(None),
+        Ok(mut browser) => browser.account(&profile, request_id),
+        Err(TryLockError::WouldBlock) => Ok(AccountStatus::Busy),
         Err(TryLockError::Poisoned(_)) => Err("専用 Chrome の状態を確認できません。".into()),
     })
     .await

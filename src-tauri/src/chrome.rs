@@ -17,7 +17,6 @@ use url::Url;
 const BRIDGE: &str = include_str!("youtube_chat.js");
 const ACCOUNT_PROBE: &str = include_str!("youtube_account.js");
 const ACCOUNT_URL: &str = "https://www.youtube.com/feed/you";
-const ACCOUNT_REFRESH: Duration = Duration::from_secs(30);
 const ACCOUNT_LOAD_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const CDP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -34,6 +33,8 @@ pub struct Chrome {
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum AccountStatus {
     Checking,
+    Busy,
+    LoginWindowOpen,
     SignedOut,
     SignedIn { handle: Option<String> },
     Unavailable,
@@ -172,18 +173,18 @@ impl Chrome {
         drop(self.account_browser.take());
     }
 
-    pub fn account(&mut self, profile: &Path) -> Result<AccountStatus, String> {
+    pub fn account(&mut self, profile: &Path, request_id: u32) -> Result<AccountStatus, String> {
         if self.login_running()? {
-            return Ok(AccountStatus::Checking);
+            return Ok(AccountStatus::LoginWindowOpen);
         }
         if let Some(session) = &mut self.session {
-            return session.browser.account();
+            return session.browser.account(request_id);
         }
         let mut browser = match self.account_browser.take() {
             Some(browser) => browser,
             None => HeadlessChrome::start(profile)?,
         };
-        let result = browser.account();
+        let result = browser.account(request_id);
         if result.is_ok() {
             self.account_browser = Some(browser);
         }
@@ -394,32 +395,51 @@ impl HeadlessChrome {
             .ok_or("Chrome の接続がありません。".into())
     }
 
-    fn account(&mut self) -> Result<AccountStatus, String> {
-        let mut account = match self.account.take() {
-            Some(page) => page,
-            None => AccountPage {
-                page: attach_page(self.cdp()?, true)?,
-                navigation: None,
-            },
-        };
+    fn account(&mut self, request_id: u32) -> Result<AccountStatus, String> {
+        let previous = self.account.take();
         let cdp = self.cdp()?;
-        let result = account.read(cdp);
-        if result.is_ok() {
-            self.account = Some(account);
-        } else {
-            let _ = cdp.dispatch(
-                "Target.closeTarget",
-                json!({ "targetId": account.page.id }),
-                None,
-            );
+        if let Some(account) = previous {
+            if account.request_id == request_id {
+                let result = account.read(cdp);
+                if result.is_ok() {
+                    self.account = Some(account);
+                } else {
+                    account.page.close(cdp);
+                }
+                return result;
+            }
+            account.page.close(cdp);
         }
-        result
+
+        // A new target cannot expose the menu from a previous account check.
+        let page = attach_page(cdp, true)?;
+        // Do not hold up the watch tab waiting for an account page to load.
+        if let Err(error) = cdp.dispatch(
+            "Page.navigate",
+            json!({ "url": ACCOUNT_URL }),
+            Some(&page.attached),
+        ) {
+            page.close(cdp);
+            return Err(error);
+        }
+        self.account = Some(AccountPage {
+            page,
+            request_id,
+            started: Instant::now(),
+        });
+        Ok(AccountStatus::Checking)
     }
 }
 
 struct Page {
     id: String,
     attached: String,
+}
+
+impl Page {
+    fn close(&self, cdp: &mut Cdp) {
+        let _ = cdp.dispatch("Target.closeTarget", json!({ "targetId": self.id }), None);
+    }
 }
 
 fn attach_page(cdp: &mut Cdp, background: bool) -> Result<Page, String> {
@@ -459,47 +479,19 @@ fn attach_page(cdp: &mut Cdp, background: bool) -> Result<Page, String> {
 
 struct AccountPage {
     page: Page,
-    navigation: Option<AccountNavigation>,
-}
-
-struct AccountNavigation {
+    request_id: u32,
     started: Instant,
-    previous_loader: Option<String>,
 }
 
 impl AccountPage {
-    fn read(&mut self, cdp: &mut Cdp) -> Result<AccountStatus, String> {
+    fn read(&self, cdp: &mut Cdp) -> Result<AccountStatus, String> {
         let attached = Some(self.page.attached.as_str());
-        let loader = |cdp: &mut Cdp| {
-            let tree: Value = cdp.call("Page.getFrameTree", json!({}), attached)?;
-            tree["frameTree"]["frame"]["loaderId"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "YouTube のページを確認できません。".to_owned())
-        };
-        let navigation = match &mut self.navigation {
-            Some(navigation) if navigation.started.elapsed() < ACCOUNT_REFRESH => navigation,
-            _ => {
-                let previous_loader = loader(cdp)?;
-                // Do not hold up the watch tab waiting for an account page to load.
-                cdp.dispatch("Page.navigate", json!({ "url": ACCOUNT_URL }), attached)?;
-                self.navigation = Some(AccountNavigation {
-                    started: Instant::now(),
-                    previous_loader: Some(previous_loader),
-                });
-                return Ok(AccountStatus::Checking);
-            }
-        };
-        let timeout = navigation.started.elapsed() >= ACCOUNT_LOAD_TIMEOUT;
-        if let Some(previous_loader) = &navigation.previous_loader {
-            if loader(cdp)? == *previous_loader {
-                return Ok(if timeout {
-                    AccountStatus::Unavailable
-                } else {
-                    AccountStatus::Checking
-                });
-            }
-            navigation.previous_loader = None;
+        let tree: Value = cdp.call("Page.getFrameTree", json!({}), attached)?;
+        let url = tree["frameTree"]["frame"]["url"]
+            .as_str()
+            .unwrap_or_default();
+        if url.split(['?', '#']).next() != Some(ACCOUNT_URL) {
+            return Ok(self.pending());
         }
         let result: Value = cdp.call(
             "Runtime.evaluate",
@@ -508,10 +500,18 @@ impl AccountPage {
         )?;
         let status = serde_json::from_value(result["result"]["value"].clone())
             .map_err(|error| error.to_string())?;
-        if timeout && matches!(status, AccountStatus::Checking) {
-            return Ok(AccountStatus::Unavailable);
+        if matches!(status, AccountStatus::Checking) {
+            return Ok(self.pending());
         }
         Ok(status)
+    }
+
+    fn pending(&self) -> AccountStatus {
+        if self.started.elapsed() >= ACCOUNT_LOAD_TIMEOUT {
+            AccountStatus::Unavailable
+        } else {
+            AccountStatus::Checking
+        }
     }
 }
 
@@ -780,7 +780,12 @@ fn expression(action: &str, video_id: &str, data: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_endpoint, video_id};
+    use super::{
+        ACCOUNT_LOAD_TIMEOUT, AccountPage, AccountStatus, Cdp, Page, read_endpoint, video_id,
+    };
+    use serde_json::{Value, json};
+    use std::{net::TcpListener, thread, time::Instant};
+    use tungstenite::{Message, accept};
 
     #[test]
     fn accepts_watch_live_and_share_links_to_the_same_video() {
@@ -822,5 +827,68 @@ mod tests {
         assert!(read_endpoint("42190\nws://external.invalid/devtools/browser/a").is_none());
         assert!(read_endpoint("42190\n/devtools/page/a").is_none());
         assert!(read_endpoint("0\n/devtools/browser/a").is_none());
+    }
+
+    #[test]
+    fn probes_only_the_account_page_and_bounds_an_unavailable_document() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let mut socket = accept(listener.accept().unwrap().0).unwrap();
+            for (method, result) in [
+                (
+                    "Page.getFrameTree",
+                    json!({ "frameTree": { "frame": { "url": "about:blank" } } }),
+                ),
+                (
+                    "Page.getFrameTree",
+                    json!({ "frameTree": { "frame": { "url": "https://accounts.google.com/" } } }),
+                ),
+                (
+                    "Page.getFrameTree",
+                    json!({ "frameTree": { "frame": { "url": "https://www.youtube.com/feed/you?hl=ja" } } }),
+                ),
+                (
+                    "Runtime.evaluate",
+                    json!({ "result": { "value": { "status": "signedIn", "handle": "@選択中" } } }),
+                ),
+            ] {
+                let request: Value =
+                    serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], method);
+                assert_eq!(request["sessionId"], "account-session");
+                socket
+                    .send(Message::Text(
+                        json!({ "id": request["id"], "result": result })
+                            .to_string()
+                            .into(),
+                    ))
+                    .unwrap();
+            }
+        });
+        let mut cdp = Cdp::connect((port, "/devtools/browser/abcdef".into())).unwrap();
+        let mut account = AccountPage {
+            page: Page {
+                id: "account-page".into(),
+                attached: "account-session".into(),
+            },
+            request_id: 1,
+            started: Instant::now(),
+        };
+        assert!(matches!(
+            account.read(&mut cdp),
+            Ok(AccountStatus::Checking)
+        ));
+        account.started -= ACCOUNT_LOAD_TIMEOUT;
+        assert!(matches!(
+            account.read(&mut cdp),
+            Ok(AccountStatus::Unavailable)
+        ));
+        account.started = Instant::now();
+        assert!(matches!(
+            account.read(&mut cdp),
+            Ok(AccountStatus::SignedIn { handle: Some(handle) }) if handle == "@選択中"
+        ));
+        server.join().unwrap();
     }
 }

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   >(),
   selectMicrophone: vi.fn<(deviceId: string) => Promise<void>>(),
   closeRecognition: vi.fn<() => Promise<void>>(),
+  focusWindow: undefined as (() => void) | undefined,
   toggleRecognition: undefined as (() => void) | undefined,
   microphones: [] as { id: string; label: string }[],
   microphoneLevels: (_levels: MicrophoneLevels) => undefined as void,
@@ -31,6 +32,13 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => mo
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, listener: () => void) => {
     if (event === "toggle-recognition") mocks.toggleRecognition = listener;
+    if (event === "tauri://focus") {
+      mocks.focusWindow = listener;
+      return () => {
+        if (mocks.focusWindow === listener) mocks.focusWindow = undefined;
+      };
+    }
+    return undefined;
   },
 }));
 vi.mock("../src/desktop-recognition.js", () => ({
@@ -164,6 +172,7 @@ async function openDesktop(): Promise<void> {
 }
 
 async function restartDesktop(): Promise<void> {
+  window.dispatchEvent(new Event("pagehide"));
   vi.clearAllTimers();
   mocks.invoke.mockClear();
   await openDesktop();
@@ -219,11 +228,13 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  window.dispatchEvent(new Event("pagehide"));
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
   mocks.isTauri = false;
+  mocks.focusWindow = undefined;
   mocks.toggleRecognition = undefined;
   mocks.microphones = [];
 });
@@ -1339,6 +1350,22 @@ describe("アプリ内BAN", () => {
 });
 
 describe("YouTube アカウントの状態表示", () => {
+  function expectStatus(label: string): void {
+    expect(find("#youtube-account-status").textContent).toBe(label);
+    expect(find("#settings-account-status").textContent).toBe(label);
+  }
+
+  function requestIds(): unknown[] {
+    return mocks.invoke.mock.calls
+      .filter(([command]) => command === "youtube_account")
+      .map(([, args]) => args?.requestId);
+  }
+
+  function focusWindow(): void {
+    if (!mocks.focusWindow) throw new Error("Missing native window focus listener");
+    mocks.focusWindow();
+  }
+
   it("配信に未接続でも起動時にログイン状態を表示し、操作は設定にだけ置く", async () => {
     account = { status: "signedIn", handle: "@sample-channel" };
     await openOnDesktop("Macintosh");
@@ -1359,38 +1386,139 @@ describe("YouTube アカウントの状態表示", () => {
     expect(mocks.startRecognition).not.toHaveBeenCalled();
   });
 
-  it("ログイン用 Chrome の終了後と確認に失敗した時に以前のハンドルを消す", async () => {
+  it("ログイン用 Chrome が開いたままでも確認表示を残さず、終了後に選択中のハンドルを表示する", async () => {
     account = { status: "signedIn", handle: "@original" };
     await openOnDesktop("Macintosh");
-    const status = find("#youtube-account-status");
-    expect(status.textContent).toBe("ログイン中：@original");
+    expectStatus("ログイン中：@original");
 
-    find<HTMLButtonElement>("#open-settings").click();
-    await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
+    await openOptions();
     let finishCheck: (value: unknown) => void = vi.fn();
     account = new Promise((resolve) => {
       finishCheck = resolve;
     });
-    window.dispatchEvent(new Event("focus"));
+    focusWindow();
+    expectStatus("アカウント確認中");
+    account = { status: "loginWindowOpen" };
     find<HTMLButtonElement>("#open-login").click();
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
-    finishCheck({ status: "signedIn", handle: "@original" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(status.textContent).toBe("アカウント確認中");
-
-    account = { status: "signedIn", handle: null };
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(status.textContent).toBe("ログイン中（チャンネル確認中）");
+    expectStatus("ログイン用 Chrome を使用中");
+    expect(find("#login-feedback").textContent).toContain("専用 Chrome を終了してください");
+    focusWindow();
+    expectStatus("ログイン用 Chrome を使用中");
+    finishCheck({ status: "signedIn", handle: "@original" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expectStatus("ログイン用 Chrome を使用中");
+    account = { status: "checking" };
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("アカウント確認中");
+    expect(find("#login-feedback").hidden).toBe(true);
     account = { status: "signedIn", handle: "@selected" };
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(status.textContent).toBe("ログイン中：@selected");
-    account = { status: "unavailable" };
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(status.textContent).toBe("アカウントを確認できません");
-    account = { status: "signedOut" };
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(status.textContent).toBe("ログアウト中");
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@selected");
     expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain("connect_chat");
+  });
+
+  it.each([
+    [{ status: "signedIn", handle: null }, "ログイン中（チャンネル取得不可）"],
+    [{ status: "busy" }, "アカウントを確認できません"],
+    [{ status: "checking" }, "アカウントを確認できません"],
+  ] as const)("確認が未完了の場合に再試行を打ち切る (%o)", async (reading, fallback) => {
+    account = reading;
+    await openOnDesktop("Macintosh");
+    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expectStatus(fallback);
+    const firstRequest = requestIds();
+    expect(firstRequest).toHaveLength(12);
+    expect(new Set(firstRequest).size).toBe(1);
+
+    account = { status: "signedOut" };
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログアウト中");
+    expect(requestIds().at(-1)).not.toBe(firstRequest[0]);
+  });
+
+  it("応答が戻らないリクエストを打ち切り、遅いハンドルで新しい結果を上書きしない", async () => {
+    let finishCheck: (value: unknown) => void = vi.fn();
+    account = new Promise((resolve) => {
+      finishCheck = resolve;
+    });
+    await openOnDesktop("Macintosh");
+    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expectStatus("アカウントを確認できません");
+    expect(requestIds()).toHaveLength(1);
+
+    account = { status: "signedIn", handle: "@current" };
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    finishCheck({ status: "signedIn", handle: "@late" });
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@current");
+  });
+
+  it("定期確認の途中で表示を点滅させず、通信エラー時に以前のハンドルを消す", async () => {
+    account = { status: "signedIn", handle: "@original" };
+    await openOnDesktop("Macintosh");
+    account = { status: "checking" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStatus("ログイン中：@original");
+
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "youtube_account") throw new Error("通信に失敗");
+      return desktopCommand(command, args);
+    });
+    await vi.advanceTimersByTimeAsync(11_000);
+    expectStatus("アカウントを確認できません");
+    expect(requestIds()).toHaveLength(13);
+
+    mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
+    account = { status: "signedIn", handle: "@current" };
+    await vi.advanceTimersByTimeAsync(59_000);
+    expectStatus("アカウントを確認できません");
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@current");
+    expect(requestIds()).toHaveLength(14);
+  });
+
+  it("接続処理を待ってから確認し、チャットのチャンネル変更で新しい確認を始める", async () => {
+    account = { status: "signedIn", handle: "@original" };
+    await openOnDesktop("Macintosh");
+    let finishConnect = () => {};
+    const pendingConnect = new Promise<void>((resolve) => {
+      finishConnect = resolve;
+    });
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "connect_chat") await pendingConnect;
+      return desktopCommand(command, args);
+    });
+    find<HTMLInputElement>("#stream-url").value = streamUrl;
+    find<HTMLFormElement>("#connection-form").dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(requestIds()).toHaveLength(1);
+    expectStatus("ログイン中：@original");
+
+    account = { status: "busy" };
+    finishConnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("アカウント確認中");
+    account = { status: "signedIn", handle: "@original" };
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@original");
+    const previousRequest = requestIds().at(-1);
+
+    snapshot = { ...initialSnapshot, account: "@selected", canPost: false };
+    account = { status: "signedIn", handle: "@selected" };
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("ログイン中：@selected");
+    expect(requestIds().at(-1)).not.toBe(previousRequest);
+    expect(find<HTMLButtonElement>("#send").disabled).toBe(true);
+    expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
   });
 });
 
