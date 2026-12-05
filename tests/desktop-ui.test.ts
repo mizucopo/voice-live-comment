@@ -1474,7 +1474,7 @@ describe("YouTube アカウントの状態表示", () => {
     expectStatus("アカウントを確認できません");
     expect(requestIds()).toHaveLength(13);
 
-    mocks.invoke.mockImplementation(desktopCommand);
+    mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
     account = { status: "signedIn", handle: "@current" };
     await vi.advanceTimersByTimeAsync(59_000);
     expectStatus("アカウントを確認できません");
