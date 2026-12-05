@@ -107,7 +107,10 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
     case "score_chat_comment":
       return scoreReply;
     case "ban_user":
-      settings.bannedUsers.push(args?.user as Settings["bannedUsers"][number]);
+      settings.bannedUsers.push({
+        ...(args?.user as Settings["bannedUsers"][number]),
+        commentPreview: args?.comment as string,
+      });
       return structuredClone(settings);
     case "unban_user":
       settings.bannedUsers = settings.bannedUsers.filter(
@@ -1033,6 +1036,7 @@ describe("アプリ内BAN", () => {
       expect(drawImage).toHaveBeenCalledTimes(loaded ? 1 : 0);
       expect(mocks.invoke).toHaveBeenCalledWith("ban_user", {
         user: { channelId: channel, name: "はる" },
+        comment: "コメント original",
         ...(loaded ? { avatar: [1, 2, 3] } : {}),
       });
       expect(mocks.invoke.mock.calls.filter(([command]) => command === "load_chat_avatar")).toEqual(
@@ -1065,6 +1069,9 @@ describe("アプリ内BAN", () => {
     );
     expect(find("#banned-users li:nth-child(2) .avatar").textContent).toBe("は");
     expect(find("#banned-users li:nth-child(3) .avatar").textContent).toBe("り");
+    expect(find("#banned-users li:nth-child(3) .ban-comment").textContent).toBe(
+      "コメントの記録なし",
+    );
     expect(document.querySelectorAll("#banned-users img")).toHaveLength(1);
     expect(mocks.invoke.mock.calls.filter(([command]) => command.includes("avatar"))).toEqual([
       ["load_banned_user_avatar", { channelId: channel }],
@@ -1113,7 +1120,7 @@ describe("アプリ内BAN", () => {
     find<HTMLButtonElement>("#confirm-ban").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "ban_user")).toEqual([
-      ["ban_user", { user: { channelId: channel, name: "はる" } }],
+      ["ban_user", { user: { channelId: channel, name: "はる" }, comment: "コメント original" }],
     ]);
     expect(original.isConnected).toBe(false);
     expect(Math.abs(rowRect(neighbor).top - neighborTop)).toBeLessThan(1);
@@ -1190,7 +1197,9 @@ describe("アプリ内BAN", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(actions.isConnected).toBe(false);
     expect(list.children).toHaveLength(250);
-    expect(settings.bannedUsers).toEqual([{ channelId: channel, name: "はる" }]);
+    expect(settings.bannedUsers).toEqual([
+      { channelId: channel, name: "はる", commentPreview: "コメント original" },
+    ]);
   });
 
   it("Escapeとキャンセルで変更せず、IDがない投稿者のBANを無効にする", async () => {
@@ -1207,6 +1216,21 @@ describe("アプリ内BAN", () => {
     expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
     expect(find("#chat-messages").children).toHaveLength(2);
     expect(mocks.invoke.mock.calls.some(([command]) => command === "ban_user")).toBe(false);
+  });
+
+  it("同じ投稿者のコメントが増えても、BAN操作元の本文をプレーンテキストで表示する", async () => {
+    const original = { ...message("original"), text: "<b>操作元</b> 👩🏽‍💻" };
+    snapshot = { ...initialSnapshot, messages: [original] };
+    await connect();
+    openBan();
+    await receive(message("newer"));
+    find<HTMLButtonElement>("#confirm-ban").click();
+    await vi.advanceTimersByTimeAsync(0);
+    await openOptions();
+    const preview = find("#banned-users .ban-comment");
+    expect(preview.textContent).toBe(`コメント: ${original.text}`);
+    expect(preview.childElementCount).toBe(0);
+    expect(preview.hasAttribute("title")).toBe(false);
   });
 
   it("チャンネルIDで一致するコメントを除外し、再起動と配信切替を経て確認なしで解除する", async () => {

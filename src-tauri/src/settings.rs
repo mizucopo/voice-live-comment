@@ -17,6 +17,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Response};
+use unicode_segmentation::UnicodeSegmentation;
 
 const DEFAULT_CRITERIA: &str = concat!(
     "荒らし・宣伝・連投、配信に無関係な発言、攻撃的な内容や個人情報を含む投稿。\n",
@@ -31,6 +32,8 @@ const CREDENTIAL_ERROR: &str =
 const STALE_TEST: &str = "入力内容が変わりました。もう一度疎通テストを行ってください。";
 const BANNED_AVATAR_UNAVAILABLE: &str = "BAN登録時のアイコンを表示できません。";
 const MAX_ENCODED_AVATAR_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
+const MAX_BAN_COMMENT_GRAPHEMES: usize = 80;
+const MAX_BAN_COMMENT_BYTES: usize = 512;
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -68,6 +71,39 @@ fn deserialize_banned_user_avatars<'de, D: Deserializer<'de>>(
 pub struct BannedUser {
     channel_id: String,
     name: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_ban_comment",
+        skip_serializing_if = "Option::is_none"
+    )]
+    comment_preview: Option<String>,
+}
+
+fn ban_comment_preview(comment: &str) -> Option<String> {
+    let text = comment.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    let end = text
+        .grapheme_indices(true)
+        .take(MAX_BAN_COMMENT_GRAPHEMES)
+        .map(|(index, grapheme)| index + grapheme.len())
+        .take_while(|end| *end <= MAX_BAN_COMMENT_BYTES - '…'.len_utf8())
+        .last()
+        .unwrap_or(0);
+    if end == text.len() {
+        Some(text)
+    } else {
+        Some(format!("{}…", text[..end].trim_end()))
+    }
+}
+
+fn deserialize_ban_comment<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Value::deserialize(deserializer)?
+        .as_str()
+        .and_then(ban_comment_preview))
 }
 
 #[derive(Serialize)]
@@ -1085,10 +1121,12 @@ pub async fn set_score_enabled(
 pub async fn ban_user(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
-    user: BannedUser,
+    mut user: BannedUser,
+    comment: Option<String>,
     avatar: Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     update(window, state, move |data, path, vault| {
+        user.comment_preview = comment.as_deref().and_then(ban_comment_preview);
         data.ban_user(path, vault, user, avatar)
     })
     .await
@@ -1348,7 +1386,7 @@ mod tests {
     }
 
     #[test]
-    fn bans_persist_with_the_original_name_and_can_be_removed_without_credentials() {
+    fn bans_keep_the_original_name_and_comment_until_unban_without_credentials() {
         let mut fixture = Fixture::new();
         fixture.vault.unavailable = true;
         fs::write(&fixture.path, r#"{"recognition":{"language":"en-US"}}"#).unwrap();
@@ -1360,6 +1398,7 @@ mod tests {
         let user = BannedUser {
             channel_id: DEMO_CHANNEL_ID.into(),
             name: "デモ太郎".into(),
+            comment_preview: ban_comment_preview("操作した行\r\n👩🏽‍💻"),
         };
         let banned = fixture
             .data
@@ -1369,6 +1408,10 @@ mod tests {
             .unwrap();
         assert_eq!(banned.banned_users.len(), 1);
         assert_eq!(banned.banned_users[0].user, user);
+        assert_eq!(
+            banned.banned_users[0].user.comment_preview.as_deref(),
+            Some("操作した行 👩🏽‍💻")
+        );
         assert_eq!(banned.recognition.values.language, "en-US");
 
         let mut other = SettingsData::default();
@@ -1380,6 +1423,7 @@ mod tests {
                     BannedUser {
                         channel_id: DEMO_CHANNEL_ID.into(),
                         name: "名前変更後".into(),
+                        comment_preview: ban_comment_preview("同じ投稿者の別のコメント"),
                     },
                     None,
                 )
@@ -1400,6 +1444,52 @@ mod tests {
         let restarted = fixture.restart();
         assert!(restarted.banned_users.is_empty());
         assert_eq!(restarted.unbanned_at, unbanned.unbanned_at);
+        assert!(
+            !fs::read_to_string(&fixture.path)
+                .unwrap()
+                .contains("commentPreview")
+        );
+    }
+
+    #[test]
+    fn ban_comment_preview_is_bounded_without_splitting_emoji() {
+        let emoji = "👩🏽‍💻";
+        let comment = format!("{}{emoji}続き", "あ".repeat(MAX_BAN_COMMENT_GRAPHEMES - 1));
+        let expected = format!("{}{emoji}…", "あ".repeat(MAX_BAN_COMMENT_GRAPHEMES - 1));
+        let preview = ban_comment_preview(&comment).unwrap();
+        assert_eq!(preview, expected);
+        assert_eq!(ban_comment_preview(&preview), Some(preview));
+
+        let oversized_grapheme = format!("a{}", "\u{0301}".repeat(MAX_BAN_COMMENT_BYTES));
+        assert_eq!(
+            ban_comment_preview(&oversized_grapheme).as_deref(),
+            Some("…")
+        );
+        assert!(ban_comment_preview(" \n \t ").is_none());
+    }
+
+    #[test]
+    fn legacy_and_invalid_comment_previews_keep_the_channel_banned() {
+        let mut fixture = Fixture::new();
+        for preview in [
+            None,
+            Some(serde_json::json!({})),
+            Some(serde_json::json!(" \n ")),
+        ] {
+            let mut user = serde_json::json!({ "channelId": DEMO_CHANNEL_ID, "name": "デモ太郎" });
+            if let Some(preview) = preview {
+                user["commentPreview"] = preview;
+            }
+            let prefs = serde_json::json!({ "bannedUsers": [user] });
+            fs::write(&fixture.path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+            let snapshot = fixture.restart();
+            assert_eq!(snapshot.banned_users.len(), 1);
+            assert!(snapshot.banned_users[0].user.comment_preview.is_none());
+            assert!(is_banned(
+                fixture.data.preferences().unwrap(),
+                Some(DEMO_CHANNEL_ID)
+            ));
+        }
     }
 
     fn ban_avatar(size: u32, red: u8) -> Vec<u8> {
@@ -1433,6 +1523,7 @@ mod tests {
                     BannedUser {
                         channel_id: channel_id.into(),
                         name: "同じ表示名".into(),
+                        comment_preview: None,
                     },
                     Some(avatar.clone()),
                 )
@@ -1494,6 +1585,7 @@ mod tests {
                     BannedUser {
                         channel_id: DEMO_CHANNEL_ID.into(),
                         name: "Alt".into(),
+                        comment_preview: None,
                     },
                     Some(png.clone()),
                 )
@@ -1514,6 +1606,7 @@ mod tests {
         let user = BannedUser {
             channel_id: DEMO_CHANNEL_ID.into(),
             name: "デモ太郎".into(),
+            comment_preview: None,
         };
         let snapshot = fixture
             .data
@@ -1561,6 +1654,7 @@ mod tests {
                 BannedUser {
                     channel_id: DEMO_CHANNEL_ID.into(),
                     name: "デモ太郎".into(),
+                    comment_preview: None,
                 },
                 None,
             )
@@ -1588,6 +1682,7 @@ mod tests {
                     BannedUser {
                         channel_id: "@demo".into(),
                         name: "デモ太郎".into(),
+                        comment_preview: None,
                     },
                     None,
                 )
@@ -1607,6 +1702,7 @@ mod tests {
                 BannedUser {
                     channel_id: DEMO_CHANNEL_ID.into(),
                     name: "デモ太郎".into(),
+                    comment_preview: None,
                 },
                 None,
             )

@@ -4871,6 +4871,7 @@ dependencies = [
  "tauri-plugin-http",
  "tempfile",
  "tungstenite",
+ "unicode-segmentation",
  "url",
 ]
 
