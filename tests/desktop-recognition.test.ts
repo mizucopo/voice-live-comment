@@ -14,6 +14,13 @@ const settings: DesktopRecognitionSettings = {
   deviceId: "selected-mic",
 };
 
+function voiceFrame(amplitude: number): Float32Array<ArrayBuffer> {
+  return Float32Array.from(
+    { length: 4096 },
+    (_, index) => amplitude * Math.sin((2 * Math.PI * index) / 64),
+  );
+}
+
 function createSession() {
   const callbacks = {
     onStateChange: vi.fn(),
@@ -57,11 +64,17 @@ describe("DesktopRecognition", () => {
     expect(recognition.state).toBe("idle");
   });
 
-  it("マイクを指定して連続認識し、停止後の認識結果を通知しない", async () => {
+  it.each([
+    {
+      provider: "google" as const,
+      response: (text: string) => ({ results: [{ alternatives: [{ transcript: text }] }] }),
+    },
+    { provider: "grok" as const, response: (text: string) => ({ text }) },
+  ])("$provider で同じマイクを共有し、停止後の音声を送信しない", async ({ provider, response }) => {
     vi.useFakeTimers();
     const { recognition, callbacks, fetchClient, track } = createSession();
     const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
-    fetchClient.mockResolvedValueOnce(Response.json({ text: "こんにちは" }));
+    fetchClient.mockResolvedValueOnce(Response.json(response("こんにちは")));
     let respond: (response: Response) => void = () => undefined;
     fetchClient.mockImplementationOnce(
       () =>
@@ -70,20 +83,22 @@ describe("DesktopRecognition", () => {
         }),
     );
 
-    await recognition.start(settings);
+    await recognition.selectMicrophone(settings.deviceId);
+    await recognition.start({ ...settings, provider });
 
     expect(mockGetUserMedia).toHaveBeenCalledExactlyOnceWith({
       audio: {
         deviceId: { exact: "selected-mic" },
-        echoCancellation: true,
-        noiseSuppression: true,
+        echoCancellation: { exact: false },
+        noiseSuppression: { exact: false },
+        autoGainControl: { exact: false },
       },
     });
     expect(recognition.state).toBe("listening");
     const processor = createProcessor.mock.results[0];
     if (processor?.type !== "return") throw new Error("音声入力が初期化されていません");
     const processFrame = (amplitude: number) => {
-      const frame = new Float32Array(4096).fill(amplitude);
+      const frame = voiceFrame(amplitude);
       processor.value.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
       vi.advanceTimersByTime(86);
     };
@@ -107,10 +122,14 @@ describe("DesktopRecognition", () => {
     expect(track.stop).not.toHaveBeenCalled();
     expect(recognition.state).toBe("idle");
 
-    respond(Response.json({ text: "停止後に返った文字" }));
+    respond(Response.json(response("停止後に返った文字")));
     await vi.advanceTimersByTimeAsync(0);
     expect(callbacks.onResult).toHaveBeenCalledExactlyOnceWith("こんにちは");
+    const cachedLevels = callbacks.onLevel.mock.calls.length;
     await speak();
+    expect(
+      callbacks.onLevel.mock.calls.slice(cachedLevels).some(([levels]) => levels.recognition > 0.1),
+    ).toBe(true);
     expect(fetchClient).toHaveBeenCalledTimes(2);
     await recognition.close();
     expect(track.stop).toHaveBeenCalledOnce();
@@ -129,7 +148,7 @@ describe("DesktopRecognition", () => {
     if (processor?.type !== "return") throw new Error("音声入力が初期化されていません");
     const speak = async () => {
       for (const volume of [0.2, 0.2, 0.2, 0.2, 0.2, 0]) {
-        const frame = new Float32Array(4096).fill(volume);
+        const frame = voiceFrame(volume);
         processor.value.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
         vi.advanceTimersByTime(86);
       }
@@ -169,8 +188,8 @@ describe("DesktopRecognition", () => {
     const levels = callbacks.onLevel.mock.lastCall?.[0];
     expect(levels?.microphone).toBeGreaterThan(0.01);
     expect(levels?.recognition).toBeLessThan(0.001);
-    emit(new Float32Array(4096).fill(0.02));
-    expect(callbacks.onLevel.mock.lastCall?.[0].recognition).toBeCloseTo(0.02, 3);
+    emit(voiceFrame(0.02));
+    expect(callbacks.onLevel.mock.lastCall?.[0].recognition).toBeGreaterThan(0.01);
     expect(recognition.state).toBe("idle");
     expect(mockGetUserMedia).toHaveBeenCalledOnce();
     expect(fetchClient).not.toHaveBeenCalled();
@@ -192,6 +211,7 @@ describe("DesktopRecognition", () => {
       value: { getUserMedia: mockGetUserMedia, enumerateDevices: enumerate },
     });
     try {
+      enumerate.mockResolvedValueOnce([]);
       mockGetUserMedia.mockRejectedValueOnce(new DOMException("", "NotAllowedError"));
       await expect(recognition.refreshMicrophones("selected-mic")).resolves.toEqual({
         microphones: [],
@@ -208,6 +228,11 @@ describe("DesktopRecognition", () => {
       });
       expect(callbacks.onMicrophoneState).toHaveBeenLastCalledWith("active");
       expect(mockGetUserMedia).toHaveBeenCalledTimes(2);
+      enumerate.mockRejectedValueOnce(new DOMException("", "NotReadableError"));
+      await expect(recognition.refreshMicrophones("selected-mic")).rejects.toMatchObject({
+        name: "NotReadableError",
+      });
+      expect(callbacks.onMicrophoneState).toHaveBeenLastCalledWith("active");
 
       const newTrack = Object.assign(new EventTarget(), { stop: vi.fn() });
       mockGetUserMedia.mockImplementationOnce(async () => {
@@ -222,6 +247,17 @@ describe("DesktopRecognition", () => {
       expect(callbacks.onMicrophoneState).toHaveBeenLastCalledWith("unavailable");
       expect(newTrack.stop).toHaveBeenCalledOnce();
       expect(callbacks.onLevel).toHaveBeenLastCalledWith({ microphone: 0, recognition: 0 });
+
+      mockGetUserMedia.mockRejectedValueOnce(new DOMException("", "NotReadableError"));
+      const busy = await recognition.refreshMicrophones("selected-mic");
+      expect(busy).toEqual({
+        microphones: [
+          { id: "selected-mic", label: "External" },
+          { id: "other-mic", label: "Built-in" },
+        ],
+        deviceId: "selected-mic",
+      });
+      expect(callbacks.onMicrophoneState).toHaveBeenLastCalledWith("unavailable");
 
       const missing = await recognition.refreshMicrophones("saved-but-missing");
       expect(missing.deviceId).toBe("");

@@ -1,6 +1,9 @@
 /* eslint-disable @typescript-eslint/no-deprecated -- 音声処理には既存のScriptProcessorNodeを使用する。 */
 
 import { AudioResampler } from "./audio-resampler.js";
+import { RecognitionAudioFilter } from "./recognition-audio-filter.js";
+
+export type OpenMicrophoneInput = (signal?: AbortSignal) => Promise<MicrophoneInput>;
 
 type PcmListener = (frame: Float32Array<ArrayBuffer>, input: Float32Array) => void;
 
@@ -29,6 +32,7 @@ export class MicrophoneInput {
   private audioContext: AudioContext | null = null;
   private scriptProcessor: ScriptProcessorNode | null = null;
   private resampler: AudioResampler | null = null;
+  private filter = new RecognitionAudioFilter();
 
   get mediaStream(): MediaStream | null {
     return this.stream;
@@ -39,14 +43,12 @@ export class MicrophoneInput {
     const mediaDevices = navigator.mediaDevices;
     if (!mediaDevices) throw new Error("この環境ではマイクにアクセスできません。");
 
-    const audio =
-      deviceId === undefined
-        ? true
-        : {
-            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
-            echoCancellation: true,
-            noiseSuppression: true,
-          };
+    const audio = {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      echoCancellation: { exact: false },
+      noiseSuppression: { exact: false },
+      autoGainControl: { exact: false },
+    };
     const stream = await mediaDevices.getUserMedia({ audio });
     this.stream = stream;
 
@@ -59,6 +61,7 @@ export class MicrophoneInput {
       }
       const context = new AudioContext();
       this.audioContext = context;
+      this.resetPreprocessing();
       const processor = context.createScriptProcessor(4096, 1, 1);
       this.scriptProcessor = processor;
       processor.onaudioprocess = ({ inputBuffer }) => {
@@ -67,6 +70,7 @@ export class MicrophoneInput {
           this.resampler = new AudioResampler(context.sampleRate);
         }
         const frame = this.resampler.process(input);
+        this.filter.process(frame);
         for (const listener of this.listeners) listener(frame, input);
       };
 
@@ -89,6 +93,7 @@ export class MicrophoneInput {
 
   resetPreprocessing(): void {
     this.resampler = null;
+    this.filter = new RecognitionAudioFilter();
   }
 
   subscribe(listener: PcmListener): () => void {

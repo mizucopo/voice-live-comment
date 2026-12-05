@@ -122,7 +122,7 @@ export const mockStream = {
 export const mockGetUserMedia = vi.fn().mockResolvedValue(mockStream);
 Object.defineProperty(globalThis.navigator, "mediaDevices", {
   configurable: true,
-  value: { getUserMedia: mockGetUserMedia },
+  value: { getUserMedia: mockGetUserMedia, enumerateDevices: async () => [] },
 });
 
 // テスト間でモックをリセット

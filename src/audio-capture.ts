@@ -1,5 +1,9 @@
 import { AudioResampler } from "./audio-resampler.js";
-import { finishBeforeAbort, MicrophoneInput } from "./microphone-input.js";
+import {
+  finishBeforeAbort,
+  MicrophoneInput,
+  type OpenMicrophoneInput,
+} from "./microphone-input.js";
 
 const MEDIA_RECORDER_TIMESLICE_MS = 250;
 const PRE_ROLL_MS = 3000;
@@ -16,8 +20,6 @@ export type AudioCaptureOptions = {
   deviceId?: string;
   openInput?: OpenMicrophoneInput;
 };
-
-export type OpenMicrophoneInput = (signal?: AbortSignal) => Promise<MicrophoneInput>;
 
 type TimedChunk<T> = {
   data: T;

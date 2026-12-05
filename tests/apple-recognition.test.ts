@@ -49,11 +49,22 @@ it("uses the selected microphone without a key and forwards only audible final r
   await recognition.start(settings);
   expect(recognition.state).toBe("listening");
   expect(mockGetUserMedia).toHaveBeenCalledWith({
-    audio: { deviceId: { exact: "selected-mic" }, echoCancellation: true, noiseSuppression: true },
+    audio: {
+      deviceId: { exact: "selected-mic" },
+      echoCancellation: { exact: false },
+      noiseSuppression: { exact: false },
+      autoGainControl: { exact: false },
+    },
   });
   const emitFrame = (amplitude: number) => {
     processor.onaudioprocess?.({
-      inputBuffer: { getChannelData: () => new Float32Array(4096).fill(amplitude) },
+      inputBuffer: {
+        getChannelData: () =>
+          Float32Array.from(
+            { length: 4096 },
+            (_, i) => amplitude * Math.sin((2 * Math.PI * i) / 64),
+          ),
+      },
     });
   };
   emitFrame(0.001);

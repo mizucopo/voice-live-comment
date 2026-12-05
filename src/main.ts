@@ -178,8 +178,8 @@ const recognition = new DesktopRecognition(
         }
       }
     },
-    onLevel: ({ microphone: rawRms, recognition: processedRms }) => {
-      microphoneLevel.value = meterLevel(rawRms);
+    onLevel: ({ microphone: inputRms, recognition: processedRms }) => {
+      microphoneLevel.value = meterLevel(inputRms);
       recognitionLevel.value = meterLevel(processedRms);
     },
     onMicrophoneState: setMicrophoneState,
@@ -753,7 +753,7 @@ async function populateMicrophones(): Promise<void> {
     );
     microphone.value = deviceId;
   } catch {
-    if (microphoneState !== "permission-denied") setMicrophoneState("unavailable");
+    if (microphoneState === "opening") setMicrophoneState("unavailable");
   } finally {
     refreshingMicrophones = false;
     updateRecognitionControls();
@@ -1000,7 +1000,7 @@ microphone.addEventListener("change", () => {
   preferredMicrophone = microphone.value;
   localStorage.setItem(microphone.id, preferredMicrophone);
   void recognition.selectMicrophone(preferredMicrophone).catch(() => {
-    if (microphoneState !== "permission-denied") setMicrophoneState("unavailable");
+    if (microphoneState === "opening") setMicrophoneState("unavailable");
   });
 });
 provider.addEventListener("change", () => {

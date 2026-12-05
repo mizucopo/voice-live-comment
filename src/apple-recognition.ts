@@ -1,6 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { OpenMicrophoneInput } from "./audio-capture.js";
-import { finishBeforeAbort } from "./microphone-input.js";
+import { finishBeforeAbort, type OpenMicrophoneInput } from "./microphone-input.js";
 import {
   calculateRms,
   DEFAULT_PCM_SAMPLE_RATE,

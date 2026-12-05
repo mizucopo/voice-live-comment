@@ -21,19 +21,23 @@ export class MicrophoneMonitor {
 
   refresh(preferredDeviceId: string): Promise<{ microphones: Microphone[]; deviceId: string }> {
     return this.enqueue(async () => {
+      const hadInput = Boolean(this.current);
+      let visible: Microphone[] = [];
       if (!this.current) {
         // 有効な選択肢が既に見えていれば、既定マイクの取得を省く。
-        const visible = await this.list().catch((): Microphone[] => []);
-        const saved = visible.find(({ id }) => id === preferredDeviceId);
-        const granted = await this.open(saved?.id ?? "").catch(() => null);
-        if (!granted) return { microphones: [], deviceId: "" };
+        visible = await this.list().catch(() => []);
+        const deviceId = visible.find(({ id }) => id === preferredDeviceId)?.id ?? "";
+        const granted = await this.open(deviceId).catch(() => null);
+        if (!granted) return { microphones: visible, deviceId };
       }
-      const microphones = await this.list().catch(() => null);
-      if (!microphones) return { microphones: [], deviceId: this.selection ?? "" };
+      const microphones = await this.list().catch((error: unknown) => {
+        if (visible.length) return visible;
+        throw error;
+      });
       const deviceId = microphones.some(({ id }) => id === preferredDeviceId)
         ? preferredDeviceId
         : "";
-      await this.open(deviceId).catch(() => undefined);
+      await this.open(deviceId, hadInput && deviceId === "").catch(() => undefined);
       return { microphones, deviceId };
     });
   }
@@ -85,11 +89,11 @@ export class MicrophoneMonitor {
       }));
   }
 
-  private async open(deviceId: string): Promise<MicrophoneInput> {
+  private async open(deviceId: string, reloadDefault = false): Promise<MicrophoneInput> {
     const { signal } = this.lifetime;
     signal.throwIfAborted();
     this.selection = deviceId;
-    if (this.current?.deviceId === deviceId) return this.current.input;
+    if (!reloadDefault && this.current?.deviceId === deviceId) return this.current.input;
 
     const previous = this.current?.input;
     this.current = undefined;
@@ -109,8 +113,8 @@ export class MicrophoneMonitor {
       await input.start(deviceId, signal, disconnected);
       signal.throwIfAborted();
       this.current = { input, deviceId };
-      input.subscribe((frame, raw) => {
-        this.onLevel({ microphone: calculateRms(raw), recognition: calculateRms(frame) });
+      input.subscribe((frame, incoming) => {
+        this.onLevel({ microphone: calculateRms(incoming), recognition: calculateRms(frame) });
       });
       this.onState("active");
       void input.resume().catch(() => undefined);

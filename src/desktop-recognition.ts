@@ -1,7 +1,7 @@
 import { openAppleRecognition } from "./apple-recognition.js";
 import { createExternalPipeline } from "./external-pipeline.js";
 import { MicrophoneMonitor, isPermissionDenied } from "./microphone-monitor.js";
-import type { OpenMicrophoneInput } from "./audio-capture.js";
+import type { OpenMicrophoneInput } from "./microphone-input.js";
 import type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
 import { GoogleSttProvider } from "./stt/google-stt-provider.js";
 import { GrokSttProvider } from "./stt/grok-stt-provider.js";

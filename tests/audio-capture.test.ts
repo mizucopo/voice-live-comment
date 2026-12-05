@@ -4,6 +4,13 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { AudioCapture, type RecordingFormat } from "../src/audio-capture.js";
 import { mockGetUserMedia } from "./setup.js";
 
+// この単体テストでは、録音の形式とバッファ境界を一定のPCMで確認する。
+vi.mock("../src/recognition-audio-filter.js", () => ({
+  RecognitionAudioFilter: class {
+    process(): void {}
+  },
+}));
+
 type TestMediaRecorder = MediaRecorder & {
   simulateChunk: (data: BlobPart, options?: { timecode?: number }) => void;
 };
@@ -71,7 +78,13 @@ describe("AudioCapture", () => {
 
   it("start() でgetUserMediaとMediaRecorderが起動する", async () => {
     await capture.start();
-    expect(mockGetUserMedia).toHaveBeenCalledWith({ audio: true });
+    expect(mockGetUserMedia).toHaveBeenCalledWith({
+      audio: {
+        echoCancellation: { exact: false },
+        noiseSuppression: { exact: false },
+        autoGainControl: { exact: false },
+      },
+    });
     expect(capture.mediaRecorder).toBeDefined();
     expect(capture.mediaRecorder.state).toBe("recording");
   });
