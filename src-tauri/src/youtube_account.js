@@ -36,9 +36,9 @@
   };
   const handleFromUrl = (value) => {
     if (typeof value !== "string") return null;
-    const url = URL.parse(value, origin);
-    if (url?.origin !== origin || url.username || url.password) return null;
     try {
+      const url = new URL(value, origin);
+      if (url.origin !== origin || url.username || url.password) return null;
       return readHandle(decodeURIComponent(url.pathname.slice(1)));
     } catch {
       return null;
@@ -61,11 +61,13 @@
           .map((run) => run?.text)
           .join(""),
     );
-    const dataLinks = runs(data?.manageAccountTitle).map(
-      (run) =>
-        handleFromUrl(run?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url) ??
-        handleFromUrl(run?.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl),
-    );
+    const dataLinks = runs(data?.manageAccountTitle).flatMap((run) => {
+      const endpoint = run?.navigationEndpoint;
+      return [
+        handleFromUrl(endpoint?.commandMetadata?.webCommandMetadata?.url),
+        handleFromUrl(endpoint?.browseEndpoint?.canonicalBaseUrl),
+      ];
+    });
     const visibleLinks = [...header.querySelectorAll("#manage-account a[href]")]
       .filter(shown)
       .map((link) => handleFromUrl(link.getAttribute("href")));

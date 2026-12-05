@@ -36,6 +36,7 @@ type AccountReading = AccountStatus | { status: "busy" };
 
 const POLL_MS = 750;
 const ACCOUNT_POLL_MS = 30_000;
+const ACCOUNT_UNAVAILABLE_POLL_MS = 60_000;
 const ACCOUNT_RETRY_MS = 1000;
 const ACCOUNT_CHECK_LIMIT = 12;
 const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
@@ -405,15 +406,23 @@ function renderAccount(account: AccountStatus): void {
       label = "アカウント確認中";
       break;
     case "unavailable":
-    case "loginWindowOpen":
       label = "アカウントを確認できません";
       break;
+    case "loginWindowOpen":
+      label = "ログイン用 Chrome を使用中";
+      break;
   }
+  const wasLoginWindowOpen = accountStatus.dataset.status === "loginWindowOpen";
   const status =
     account.status === "signedIn" && !account.handle ? "channelUnavailable" : account.status;
   for (const indicator of [accountStatus, settingsAccountStatus]) {
     if (indicator.textContent !== label) indicator.textContent = label;
     indicator.dataset.status = status;
+  }
+  if (account.status === "loginWindowOpen" && !wasLoginWindowOpen) {
+    showMessage(loginFeedback, "アカウントの操作が終わったら、専用 Chrome を終了してください。");
+  } else if (account.status !== "loginWindowOpen" && wasLoginWindowOpen) {
+    showMessage(loginFeedback);
   }
 }
 
@@ -443,11 +452,11 @@ function refreshAccount(trigger: "explicit" | "periodic" | "login" = "explicit")
     renderAccount(account);
     if (account.status === "loginWindowOpen") {
       accountTimer = setTimeout(() => refreshAccount("login"), ACCOUNT_RETRY_MS);
-    } else if (
-      account.status === "signedOut" ||
-      (account.status === "signedIn" && account.handle)
-    ) {
-      accountTimer = setTimeout(() => refreshAccount("periodic"), ACCOUNT_POLL_MS);
+    } else {
+      const confirmed =
+        account.status === "signedOut" || (account.status === "signedIn" && account.handle);
+      const delay = confirmed ? ACCOUNT_POLL_MS : ACCOUNT_UNAVAILABLE_POLL_MS;
+      accountTimer = setTimeout(() => refreshAccount("periodic"), delay);
     }
   }
 
@@ -590,7 +599,7 @@ async function openLogin(): Promise<void> {
   showMessage(loginFeedback, "ログイン用 Chrome を開いています");
   try {
     await invoke("open_login");
-    showMessage(loginFeedback, "アカウントの操作が終わったら、専用 Chrome を終了してください。");
+    showMessage(loginFeedback);
   } catch (error) {
     showMessage(loginFeedback, errorMessage(error));
   } finally {

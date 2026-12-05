@@ -133,6 +133,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     expect(page.read()).toEqual({ status: "signedIn", handle: "@視聴者" });
     for (const href of [
       "https://example.net/@example",
+      "https://[invalid",
       "/@%E8broken",
       "/channel/UCexample",
       "/@example/videos",
@@ -142,14 +143,14 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       expect(page.read()).toEqual({ status: "signedIn", handle: null });
     }
     link.setAttribute("href", "/channel/UCexample");
-    Object.assign(header, {
-      data: {
-        manageAccountTitle: {
-          runs: [{ navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: "/@視聴者" } } }],
-        },
-      },
-    });
+    const navigationEndpoint = {
+      browseEndpoint: { canonicalBaseUrl: "/@視聴者" },
+      commandMetadata: { webCommandMetadata: { url: "/channel/UCexample" } },
+    };
+    Object.assign(header, { data: { manageAccountTitle: { runs: [{ navigationEndpoint }] } } });
     expect(page.read()).toEqual({ status: "signedIn", handle: "@視聴者" });
+    navigationEndpoint.commandMetadata.webCommandMetadata.url = "/@other";
+    expect(page.read()).toEqual({ status: "signedIn", handle: null });
   });
 
   it("メールアドレスや別ページをアカウント表示に使わない", () => {

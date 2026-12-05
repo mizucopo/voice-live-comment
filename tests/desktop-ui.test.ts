@@ -1402,16 +1402,17 @@ describe("YouTube アカウントの状態表示", () => {
     find<HTMLButtonElement>("#open-login").click();
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
     await vi.advanceTimersByTimeAsync(0);
-    expectStatus("アカウントを確認できません");
-    expect(find("#youtube-account-status").dataset.status).toBe("loginWindowOpen");
+    expectStatus("ログイン用 Chrome を使用中");
+    expect(find("#login-feedback").textContent).toContain("専用 Chrome を終了してください");
     focusWindow();
-    expectStatus("アカウントを確認できません");
+    expectStatus("ログイン用 Chrome を使用中");
     finishCheck({ status: "signedIn", handle: "@original" });
     await vi.advanceTimersByTimeAsync(60_000);
-    expectStatus("アカウントを確認できません");
+    expectStatus("ログイン用 Chrome を使用中");
     account = { status: "checking" };
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("アカウント確認中");
+    expect(find("#login-feedback").hidden).toBe(true);
     account = { status: "signedIn", handle: "@selected" };
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@selected");
@@ -1472,6 +1473,14 @@ describe("YouTube アカウントの状態表示", () => {
     await vi.advanceTimersByTimeAsync(11_000);
     expectStatus("アカウントを確認できません");
     expect(requestIds()).toHaveLength(13);
+
+    mocks.invoke.mockImplementation(desktopCommand);
+    account = { status: "signedIn", handle: "@current" };
+    await vi.advanceTimersByTimeAsync(59_000);
+    expectStatus("アカウントを確認できません");
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@current");
+    expect(requestIds()).toHaveLength(14);
   });
 
   it("接続処理を待ってから確認し、チャットのチャンネル変更で新しい確認を始める", async () => {
