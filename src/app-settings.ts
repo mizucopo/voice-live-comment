@@ -29,7 +29,7 @@ export type ScoreConfig = {
 
 export type ScoreUpdate = Omit<ScoreConfig, "apiKey"> & { apiKey?: string };
 
-export type BannedUser = { channelId: string; name: string };
+export type BannedUser = { channelId: string; name: string; hasAvatar?: boolean };
 export type BanSettings = {
   bannedUsers: BannedUser[];
   unbannedAt: Record<string, number>;
@@ -137,8 +137,12 @@ export function resetScoreCriteria(): Promise<Settings> {
   return invoke("reset_score_criteria");
 }
 
-export function banUser(user: BannedUser): Promise<Settings> {
-  return invoke("ban_user", { user });
+export function banUser(user: BannedUser, avatar?: number[]): Promise<Settings> {
+  return invoke("ban_user", avatar ? { user, avatar } : { user });
+}
+
+export function loadBannedUserAvatar(channelId: string): Promise<ArrayBuffer | number[]> {
+  return invoke("load_banned_user_avatar", { channelId });
 }
 
 export function unbanUser(channelId: string): Promise<Settings> {

@@ -652,9 +652,9 @@ footer {
 }
 
 #banned-users li {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 0.6rem;
   padding: 0.4rem 0.6rem;
   border-radius: 6px;
@@ -662,8 +662,9 @@ footer {
   overflow-wrap: anywhere;
 }
 
-#banned-users button {
-  flex-shrink: 0;
+#banned-users small {
+  display: block;
+  color: var(--muted);
 }
 
 .settings-workspace :is(input:not([type="checkbox"]), select, textarea) {

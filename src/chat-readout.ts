@@ -3,6 +3,7 @@ export type ChatMessage = {
   author: string;
   authorChannelId?: string;
   authorAvatarUrl?: string;
+  authorAvatarMatchesChannel?: boolean;
   postedAt?: number;
   text: string;
   own: boolean;
@@ -38,8 +39,11 @@ const MAX_AVATAR_URLS = 400;
 const OWNERSHIP_GRACE_MS = 2_500;
 
 export class ChatReadout {
-  private readonly messages = new Map<string, Omit<ChatMessage, "authorAvatarUrl">>();
-  private readonly avatarUrls = new Map<string, string>();
+  private readonly messages = new Map<
+    string,
+    Omit<ChatMessage, "authorAvatarUrl" | "authorAvatarMatchesChannel">
+  >();
+  private readonly avatars = new Map<string, { url: string; channelId: string | undefined }>();
   private readonly pending = new Map<string, { message: ChatMessage; receivedAt: number }>();
   private epoch: string | undefined;
   private initialized = false;
@@ -62,13 +66,21 @@ export class ChatReadout {
   }
 
   authorAvatarUrl(messageId: string): string | undefined {
-    return this.avatarUrls.get(messageId);
+    return this.avatars.get(messageId)?.url;
+  }
+
+  *banAvatarUrls(messageId: string, channelId: string): Iterable<string> {
+    const selected = this.avatars.get(messageId);
+    if (selected?.channelId === channelId) yield selected.url;
+    for (const [id, avatar] of this.avatars) {
+      if (id !== messageId && avatar.channelId === channelId) yield avatar.url;
+    }
   }
 
   private discard(messageId: string): void {
     this.excluded.add(messageId);
     this.messages.delete(messageId);
-    this.avatarUrls.delete(messageId);
+    this.avatars.delete(messageId);
     this.pending.delete(messageId);
   }
 
@@ -129,9 +141,18 @@ export class ChatReadout {
         continue;
       }
       const avatarUrl = message.authorAvatarUrl;
-      if (avatarUrl && this.avatarUrls.get(message.id) !== avatarUrl) {
-        this.avatarUrls.set(message.id, avatarUrl);
-        avatarsChanged = true;
+      const previousAvatar = this.avatars.get(message.id);
+      const url = avatarUrl ?? previousAvatar?.url;
+      if (url) {
+        let channelId =
+          avatarUrl && incoming.authorAvatarMatchesChannel ? incoming.authorChannelId : undefined;
+        if (previousAvatar?.url === url && previousAvatar.channelId === message.authorChannelId) {
+          channelId ??= previousAvatar.channelId;
+        }
+        if (previousAvatar?.url !== url || previousAvatar.channelId !== channelId) {
+          this.avatars.set(message.id, { url, channelId });
+          avatarsChanged ||= previousAvatar?.url !== url;
+        }
       }
       if (
         !previous ||
@@ -142,7 +163,11 @@ export class ChatReadout {
         previous.postedAt !== message.postedAt
       ) {
         if (avatarUrl) {
-          const { authorAvatarUrl: _avatarUrl, ...withoutAvatar } = message;
+          const {
+            authorAvatarUrl: _avatarUrl,
+            authorAvatarMatchesChannel: _avatarMatchesChannel,
+            ...withoutAvatar
+          } = message;
           this.messages.set(message.id, withoutAvatar);
         } else {
           this.messages.set(message.id, message);
@@ -156,9 +181,9 @@ export class ChatReadout {
       }
     }
     // Display metadata stays bounded independently of the message and BAN history.
-    for (const id of this.avatarUrls.keys()) {
-      if (this.avatarUrls.size <= MAX_AVATAR_URLS) break;
-      this.avatarUrls.delete(id);
+    for (const id of this.avatars.keys()) {
+      if (this.avatars.size <= MAX_AVATAR_URLS) break;
+      this.avatars.delete(id);
     }
 
     // Avatars can arrive on a later poll. Wait briefly for ownership without changing arrival order.

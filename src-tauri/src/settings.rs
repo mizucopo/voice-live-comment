@@ -1,9 +1,12 @@
 use crate::{
     api_test::{self, Auth, Config, Service, TestResult, Verification},
+    chat_avatar::{MAX_IMAGE_BYTES, valid_saved_avatar},
     jev::{self, Engine},
     lock, worker,
 };
-use serde::{Deserialize, Serialize};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -13,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Response};
 
 const DEFAULT_CRITERIA: &str = concat!(
     "荒らし・宣伝・連投、配信に無関係な発言、攻撃的な内容や個人情報を含む投稿。\n",
@@ -26,6 +29,8 @@ const STORE_ERROR: &str = "設定を読み込み・保存できませんでし�
 const CREDENTIAL_ERROR: &str =
     "OS の認証情報保管を利用できません。API キーを安全に読み込み・保存できませんでした。";
 const STALE_TEST: &str = "入力内容が変わりました。もう一度疎通テストを行ってください。";
+const BANNED_AVATAR_UNAVAILABLE: &str = "BAN登録時のアイコンを表示できません。";
+const MAX_ENCODED_AVATAR_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -33,7 +38,29 @@ struct Preferences {
     recognition: Recognition,
     score: Score,
     banned_users: Vec<BannedUser>,
+    #[serde(
+        deserialize_with = "deserialize_banned_user_avatars",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    banned_user_avatars: BTreeMap<String, String>,
     unbanned_at: BTreeMap<String, u64>,
+}
+
+fn deserialize_banned_user_avatars<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let Value::Object(avatars) = Value::deserialize(deserializer)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(avatars
+        .into_iter()
+        .filter_map(|(channel_id, avatar)| match avatar {
+            Value::String(avatar) if avatar.len() <= MAX_ENCODED_AVATAR_BYTES => {
+                Some((channel_id, avatar))
+            }
+            _ => None,
+        })
+        .collect())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -41,6 +68,15 @@ struct Preferences {
 pub struct BannedUser {
     channel_id: String,
     name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BannedUserView {
+    #[serde(flatten)]
+    user: BannedUser,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_avatar: bool,
 }
 
 // Credentials are serialized only for the OS store and IPC, never for Preferences.
@@ -169,7 +205,7 @@ pub struct ScoreInput {
 pub struct Snapshot {
     recognition: RecognitionView,
     score: ScoreView,
-    banned_users: Vec<BannedUser>,
+    banned_users: Vec<BannedUserView>,
     unbanned_at: BTreeMap<String, u64>,
     credential_error: bool,
     recognition_active: bool,
@@ -344,6 +380,16 @@ fn read_preferences(path: &Path) -> Result<Option<Preferences>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(STORE_ERROR.into()),
     }
+}
+
+fn banned_user_avatar(preferences: &Preferences, channel_id: &str) -> Option<Vec<u8>> {
+    if !is_banned(preferences, Some(channel_id)) {
+        return None;
+    }
+    let image = STANDARD
+        .decode(preferences.banned_user_avatars.get(channel_id)?)
+        .ok()?;
+    valid_saved_avatar(&image).then_some(image)
 }
 
 fn lock_preferences(path: &Path) -> Result<File, String> {
@@ -562,7 +608,16 @@ impl SettingsData {
                 grok_verification: credentials.grok.verification,
             },
             score,
-            banned_users: preferences.banned_users.clone(),
+            banned_users: preferences
+                .banned_users
+                .iter()
+                .map(|user| BannedUserView {
+                    user: user.clone(),
+                    has_avatar: preferences
+                        .banned_user_avatars
+                        .contains_key(&user.channel_id),
+                })
+                .collect(),
             unbanned_at: preferences.unbanned_at.clone(),
             credential_error: self.credentials.is_none(),
             recognition_active: self.recognition_active,
@@ -843,17 +898,28 @@ impl SettingsData {
         path: &Path,
         vault: &impl Vault,
         user: BannedUser,
+        avatar: Option<Vec<u8>>,
     ) -> Result<Snapshot, String> {
         validate_channel_id(&user.channel_id)?;
         let mut preferences = self.preferences()?.clone();
-        if !preferences
-            .banned_users
-            .iter()
-            .any(|existing| existing.channel_id == user.channel_id)
-        {
-            preferences.banned_users.push(user);
+        if is_banned(&preferences, Some(&user.channel_id)) {
+            return self.snapshot();
         }
-        self.commit(path, vault, preferences, self.credential_values())
+        let channel_id = user.channel_id.clone();
+        preferences.banned_users.push(user);
+        preferences.banned_user_avatars.remove(&channel_id);
+        let credentials = self.credential_values();
+        if let Some(avatar) = avatar.filter(|image| valid_saved_avatar(image)) {
+            let mut with_avatar = preferences.clone();
+            with_avatar
+                .banned_user_avatars
+                .insert(channel_id, STANDARD.encode(avatar));
+            // Optional image bytes must not prevent saving the BAN itself.
+            if let Ok(snapshot) = self.commit(path, vault, with_avatar, credentials.clone()) {
+                return Ok(snapshot);
+            }
+        }
+        self.commit(path, vault, preferences, credentials)
     }
 
     fn unban_user(
@@ -869,6 +935,7 @@ impl SettingsData {
             .banned_users
             .retain(|user| user.channel_id != channel_id);
         if preferences.banned_users.len() < banned_count {
+            preferences.banned_user_avatars.remove(channel_id);
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|_| STORE_ERROR)?
@@ -1019,9 +1086,28 @@ pub async fn ban_user(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
     user: BannedUser,
+    avatar: Option<Vec<u8>>,
 ) -> Result<Snapshot, String> {
     update(window, state, move |data, path, vault| {
-        data.ban_user(path, vault, user)
+        data.ban_user(path, vault, user, avatar)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn load_banned_user_avatar(
+    window: WebviewWindow,
+    state: State<'_, Arc<Settings>>,
+    channel_id: String,
+) -> Result<Response, String> {
+    require_main(&window)?;
+    validate_channel_id(&channel_id)?;
+    let state = Arc::clone(&state);
+    worker(move || {
+        let data = lock(&state.data)?;
+        banned_user_avatar(data.preferences()?, &channel_id)
+            .map(Response::new)
+            .ok_or_else(|| BANNED_AVATAR_UNAVAILABLE.into())
     })
     .await
 }
@@ -1227,6 +1313,10 @@ mod tests {
             self.data.initialize(&self.path, &self.vault, None).unwrap();
             self.data.snapshot().unwrap()
         }
+
+        fn avatar(&self, channel_id: &str) -> Option<Vec<u8>> {
+            banned_user_avatar(self.data.preferences().unwrap(), channel_id)
+        }
     }
 
     fn recognition(google_key: &str, grok_key: &str) -> RecognitionInput {
@@ -1274,10 +1364,11 @@ mod tests {
         let banned = fixture
             .data
             .update_from_storage(&fixture.path, &fixture.vault, None, |data, path, vault| {
-                data.ban_user(path, vault, user.clone())
+                data.ban_user(path, vault, user.clone(), None)
             })
             .unwrap();
-        assert_eq!(banned.banned_users.as_slice(), std::slice::from_ref(&user));
+        assert_eq!(banned.banned_users.len(), 1);
+        assert_eq!(banned.banned_users[0].user, user);
         assert_eq!(banned.recognition.values.language, "en-US");
 
         let mut other = SettingsData::default();
@@ -1290,14 +1381,13 @@ mod tests {
                         channel_id: DEMO_CHANNEL_ID.into(),
                         name: "名前変更後".into(),
                     },
+                    None,
                 )
             })
             .unwrap();
-        assert_eq!(
-            duplicate.banned_users.as_slice(),
-            std::slice::from_ref(&user)
-        );
-        assert_eq!(fixture.restart().banned_users, [user]);
+        assert_eq!(duplicate.banned_users.len(), 1);
+        assert_eq!(duplicate.banned_users[0].user, user);
+        assert_eq!(fixture.restart().banned_users[0].user, user);
 
         let unbanned = fixture
             .data
@@ -1310,6 +1400,138 @@ mod tests {
         let restarted = fixture.restart();
         assert!(restarted.banned_users.is_empty());
         assert_eq!(restarted.unbanned_at, unbanned.unbanned_at);
+    }
+
+    fn ban_avatar(size: u32, red: u8) -> Vec<u8> {
+        let mut image = Vec::new();
+        let mut encoder = png::Encoder::new(&mut image, size, size);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[red, 128, 255, 255].repeat((size * size) as usize))
+            .unwrap();
+        image
+    }
+
+    #[test]
+    fn keeps_the_first_local_avatar_by_exact_channel_id_until_unban() {
+        const OTHER_CHANNEL_ID: &str = "UC0123456789Abcdefghij_-";
+        let mut fixture = Fixture::new();
+        let first = ban_avatar(32, 0);
+        let other = ban_avatar(32, 255);
+        for (channel_id, avatar) in [
+            (DEMO_CHANNEL_ID, &first),
+            (OTHER_CHANNEL_ID, &other),
+            (DEMO_CHANNEL_ID, &other),
+        ] {
+            fixture
+                .data
+                .ban_user(
+                    &fixture.path,
+                    &fixture.vault,
+                    BannedUser {
+                        channel_id: channel_id.into(),
+                        name: "同じ表示名".into(),
+                    },
+                    Some(avatar.clone()),
+                )
+                .unwrap();
+        }
+        let restarted = fixture.restart();
+        assert_eq!(restarted.banned_users.len(), 2);
+        assert!(restarted.banned_users.iter().all(|user| user.has_avatar));
+        assert_eq!(
+            serde_json::to_value(&restarted.banned_users[0]).unwrap(),
+            serde_json::json!({
+                "channelId": DEMO_CHANNEL_ID, "name": "同じ表示名", "hasAvatar": true,
+            })
+        );
+        assert_eq!(fixture.avatar(DEMO_CHANNEL_ID).as_ref(), Some(&first));
+        assert_eq!(fixture.avatar(OTHER_CHANNEL_ID).as_ref(), Some(&other));
+
+        fixture
+            .data
+            .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+            .unwrap();
+        let preferences = read_preferences(&fixture.path).unwrap().unwrap();
+        assert!(
+            !preferences
+                .banned_user_avatars
+                .contains_key(DEMO_CHANNEL_ID)
+        );
+        assert!(fixture.avatar(DEMO_CHANNEL_ID).is_none());
+        assert_eq!(fixture.avatar(OTHER_CHANNEL_ID).as_ref(), Some(&other));
+    }
+
+    #[test]
+    fn legacy_or_damaged_avatars_leave_the_ban_operable() {
+        let mut fixture = Fixture::new();
+        let png = ban_avatar(32, 168);
+        for avatars in [
+            None,
+            Some(serde_json::json!(["invalid map"])),
+            Some(serde_json::json!({ DEMO_CHANNEL_ID: [1, 2, 3] })),
+            Some(serde_json::json!({ DEMO_CHANNEL_ID: "not base64" })),
+            Some(serde_json::json!({ DEMO_CHANNEL_ID: STANDARD.encode(&png[..png.len() - 1]) })),
+            Some(serde_json::json!({ DEMO_CHANNEL_ID: STANDARD.encode(ban_avatar(33, 168)) })),
+            Some(serde_json::json!({ DEMO_CHANNEL_ID: "A".repeat(MAX_ENCODED_AVATAR_BYTES + 1) })),
+        ] {
+            let mut saved = serde_json::json!({
+                "bannedUsers": [{ "channelId": DEMO_CHANNEL_ID, "name": "デモ太郎" }],
+            });
+            if let Some(avatars) = avatars {
+                saved["bannedUserAvatars"] = avatars;
+            }
+            fs::write(&fixture.path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert_eq!(fixture.restart().banned_users.len(), 1);
+            assert!(fixture.avatar(DEMO_CHANNEL_ID).is_none());
+            fixture
+                .data
+                .ban_user(
+                    &fixture.path,
+                    &fixture.vault,
+                    BannedUser {
+                        channel_id: DEMO_CHANNEL_ID.into(),
+                        name: "Alt".into(),
+                    },
+                    Some(png.clone()),
+                )
+                .unwrap();
+            assert!(fixture.avatar(DEMO_CHANNEL_ID).is_none());
+
+            fixture
+                .data
+                .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
+                .unwrap();
+            assert!(fixture.restart().banned_users.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_avatar_bytes_without_rejecting_a_new_ban() {
+        let mut fixture = Fixture::new();
+        let user = BannedUser {
+            channel_id: DEMO_CHANNEL_ID.into(),
+            name: "デモ太郎".into(),
+        };
+        let snapshot = fixture
+            .data
+            .ban_user(
+                &fixture.path,
+                &fixture.vault,
+                user,
+                Some(vec![0; MAX_IMAGE_BYTES + 1]),
+            )
+            .unwrap();
+        assert_eq!(snapshot.banned_users.len(), 1);
+        assert!(!snapshot.banned_users[0].has_avatar);
+        assert_eq!(
+            serde_json::to_value(&snapshot.banned_users[0]).unwrap(),
+            serde_json::json!({ "channelId": DEMO_CHANNEL_ID, "name": "デモ太郎" })
+        );
+        assert_eq!(fixture.restart().banned_users.len(), 1);
+        assert!(fixture.avatar(DEMO_CHANNEL_ID).is_none());
     }
 
     #[test]
@@ -1340,6 +1562,7 @@ mod tests {
                     channel_id: DEMO_CHANNEL_ID.into(),
                     name: "デモ太郎".into(),
                 },
+                None,
             )
             .unwrap();
         assert_eq!(rebanned.unbanned_at[DEMO_CHANNEL_ID], previous_cutoff);
@@ -1365,7 +1588,8 @@ mod tests {
                     BannedUser {
                         channel_id: "@demo".into(),
                         name: "デモ太郎".into(),
-                    }
+                    },
+                    None,
                 )
                 .is_err()
         );
@@ -1384,6 +1608,7 @@ mod tests {
                     channel_id: DEMO_CHANNEL_ID.into(),
                     name: "デモ太郎".into(),
                 },
+                None,
             )
             .unwrap();
         let settings = Settings {

@@ -1,7 +1,7 @@
 import type { BannedUser } from "./app-settings.js";
 import type { ChatMessage } from "./chat-readout.js";
 
-type OpenBanDialog = (user: BannedUser) => void;
+type OpenBanDialog = (user: BannedUser, messageId: string) => void;
 
 function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: OpenBanDialog) {
   const element = document.createElement("li");
@@ -35,7 +35,7 @@ function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: 
   let message = initial;
   button.addEventListener("click", () => {
     if (message.authorChannelId) {
-      openBanDialog({ channelId: message.authorChannelId, name: message.author });
+      openBanDialog({ channelId: message.authorChannelId, name: message.author }, message.id);
     }
   });
   actions.append(trigger, button);

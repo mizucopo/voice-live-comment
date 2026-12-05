@@ -225,6 +225,46 @@ describe("the Chrome live chat bridge", () => {
     expect(messages.slice(2).every((message) => message.authorAvatarUrl === undefined)).toBe(true);
   });
 
+  it("does not associate a reused row's previous photo with the new BAN channel", () => {
+    const page = fixture();
+    const chat = new ChatReadout();
+    const firstChannel = "UCabcdefghijklmnopqrstuv";
+    const secondChannel = "UCABCDEFGHIJKLMNOPQRSTUV";
+    const firstPhoto = "https://yt3.ggpht.com/ytc/abcdefghijklmnopqrstuvwxyz";
+    const secondPhoto = "https://yt3.ggpht.com/ytc/ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const first = page.items.querySelector("#first")!;
+    first.insertAdjacentHTML("afterbegin", `<span id="author-photo"><img></span>`);
+    const image = first.querySelector("img")!;
+    let displayedPhoto = `${firstPhoto}=s48`;
+    Object.defineProperty(image, "currentSrc", { get: () => displayedPhoto });
+    Object.assign(first, {
+      data: {
+        id: "first",
+        authorExternalChannelId: firstChannel,
+        authorPhoto: { thumbnails: [{ url: firstPhoto }] },
+      },
+    });
+    chat.observe(page.ready() as ChatSnapshot, "off");
+    expect([...chat.banAvatarUrls("first", firstChannel)]).toEqual([`${firstPhoto}=s32`]);
+
+    first.id = "reused";
+    image.src = `${secondPhoto}=s48`;
+    Object.assign(first, {
+      data: {
+        id: "reused",
+        authorExternalChannelId: secondChannel,
+        authorPhoto: { thumbnails: [{ url: secondPhoto }] },
+      },
+    });
+    chat.observe(page.call() as ChatSnapshot, "off");
+    expect(chat.authorAvatarUrl("reused")).toBe(`${firstPhoto}=s32`);
+    expect([...chat.banAvatarUrls("reused", secondChannel)]).toEqual([]);
+
+    displayedPhoto = image.src;
+    chat.observe(page.call() as ChatSnapshot, "off");
+    expect([...chat.banAvatarUrls("reused", secondChannel)]).toEqual([`${secondPhoto}=s32`]);
+  });
+
   it("uses current renderer data for the absolute posting time", () => {
     const page = fixture();
     const first = page.items.querySelector("#first")!;
