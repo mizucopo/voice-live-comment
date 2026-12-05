@@ -106,8 +106,9 @@ export class DesktopRecognition {
     return this.microphone.select(deviceId);
   }
 
-  async close(): Promise<void> {
-    await Promise.all([this.microphone.close(), this.stop()]);
+  close(): Promise<void> {
+    this.microphone.close();
+    return this.stop();
   }
 
   get state(): RecognitionState {

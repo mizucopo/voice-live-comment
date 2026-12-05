@@ -81,7 +81,7 @@ export class MicrophoneInput {
       processor.connect(silentGain);
       silentGain.connect(context.destination);
     } catch (error) {
-      await this.stop();
+      this.stop();
       throw error;
     }
   }
@@ -101,7 +101,7 @@ export class MicrophoneInput {
     return () => this.listeners.delete(listener);
   }
 
-  async stop(): Promise<void> {
+  stop(): void {
     const stream = this.stream;
     this.stream = null;
     stopTracks(stream);
@@ -113,12 +113,11 @@ export class MicrophoneInput {
       this.scriptProcessor.disconnect();
       this.scriptProcessor = null;
     }
-    if (this.audioContext && this.audioContext.state !== "closed") {
-      try {
-        await this.audioContext.close();
-      } catch {
-        // マイクの入力は先に停止済み。
-      }
+    const context = this.audioContext;
+    this.audioContext = null;
+    if (context && context.state !== "closed") {
+      // WebKitではcloseの完了待ちが残ることがある。マイクは先に解放済み。
+      void context.close().catch(() => undefined);
     }
   }
 }

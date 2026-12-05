@@ -402,9 +402,10 @@ describe("AudioCapture", () => {
 
   it("stop() でリソースが解放される", async () => {
     await capture.start();
+    const context = capture.ownedInput.audioContext;
     await capture.stop();
     expect(capture.mediaRecorder.state).toBe("inactive");
-    expect(capture.ownedInput.audioContext.state).toBe("closed");
+    expect(context.state).toBe("closed");
   });
 
   it("停止して再開した録音に前回の音声変換状態を混ぜない", async () => {

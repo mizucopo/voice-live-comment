@@ -270,6 +270,28 @@ describe("DesktopRecognition", () => {
     }
   });
 
+  it("前のAudioContextの終了が遅れても、ストリームを止めて新しいマイクを開く", async () => {
+    const { recognition, callbacks, track, stream } = createSession();
+    const closeContext = vi.spyOn(MockAudioContext.prototype, "close");
+    closeContext.mockImplementationOnce(() => new Promise(() => undefined));
+    const next = Object.assign(new EventTarget(), { stop: vi.fn() });
+
+    await recognition.selectMicrophone("selected-mic");
+    mockGetUserMedia.mockImplementationOnce(async () => {
+      expect(track.stop).toHaveBeenCalledOnce();
+      return { ...stream, getAudioTracks: () => [next], getTracks: () => [next] };
+    });
+    await recognition.selectMicrophone("second-mic");
+
+    expect(closeContext).toHaveBeenCalledOnce();
+    expect(callbacks.onMicrophoneState).toHaveBeenLastCalledWith("active");
+    expect(mockGetUserMedia).toHaveBeenLastCalledWith({
+      audio: expect.objectContaining({ deviceId: { exact: "second-mic" } }),
+    });
+    await recognition.close();
+    expect(next.stop).toHaveBeenCalledOnce();
+  });
+
   it("起動時の一覧取得が済んでから認識を準備し、そのマイクを共有する", async () => {
     const { recognition, stream, track } = createSession();
     let grant: () => void = () => undefined;

@@ -61,11 +61,11 @@ export class MicrophoneMonitor {
     return finishBeforeAbort(input, signal);
   }
 
-  async close(): Promise<void> {
+  close(): void {
     this.lifetime.abort();
     const input = this.current?.input;
     this.current = undefined;
-    await input?.stop();
+    input?.stop();
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -99,14 +99,14 @@ export class MicrophoneMonitor {
     this.current = undefined;
     this.onLevel(ZERO_LEVELS);
     this.onState("opening");
-    await previous?.stop();
+    previous?.stop();
     const input = new MicrophoneInput();
     const disconnected = () => {
       if (this.current?.input !== input) return;
       this.current = undefined;
       this.onLevel(ZERO_LEVELS);
       this.onState("unavailable");
-      void input.stop();
+      input.stop();
       this.onEnded();
     };
     try {
@@ -120,7 +120,7 @@ export class MicrophoneMonitor {
       void input.resume().catch(() => undefined);
       return input;
     } catch (error) {
-      await input.stop();
+      input.stop();
       if (!signal.aborted) {
         this.onState(isPermissionDenied(error) ? "permission-denied" : "unavailable");
       }

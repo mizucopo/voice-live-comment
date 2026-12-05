@@ -98,8 +98,9 @@ export class MockAudioContext {
       disconnect: vi.fn(),
     };
   }
-  close(): void {
+  close(): Promise<void> {
     this.state = "closed";
+    return Promise.resolve();
   }
 }
 

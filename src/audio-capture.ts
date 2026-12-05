@@ -299,7 +299,7 @@ export class AudioCapture {
     this.allPcmChunks = this.allPcmChunks.filter(({ capturedToMs }) => capturedToMs > lowerBoundMs);
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.input = null;
@@ -308,7 +308,8 @@ export class AudioCapture {
       this.currentMediaRecorder.ondataavailable = null;
       this.currentMediaRecorder.stop();
     }
-    await this.ownedInput?.stop();
+    this.ownedInput?.stop();
+    return Promise.resolve();
   }
 
   static resampleTo16k(data: Float32Array, inputRate: number): Float32Array<ArrayBuffer> {
