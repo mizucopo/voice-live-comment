@@ -2,6 +2,7 @@ import {
   acceptApiTest,
   defaultSettings,
   discardApiTest,
+  loadBannedUserAvatar,
   loadSettings,
   resetScoreCriteria,
   saveRecognitionSettings,
@@ -47,6 +48,21 @@ function element<T extends HTMLElement>(id: string): T {
   const item = document.querySelector<T>(`#${id}`);
   if (!item) throw new Error(`Missing element: ${id}`);
   return item;
+}
+
+async function showBannedUserAvatar(slot: HTMLElement, channelId: string): Promise<void> {
+  try {
+    const bytes = await loadBannedUserAvatar(channelId);
+    const data = Array.isArray(bytes) ? bytes : new Uint8Array(bytes);
+    const base64 = btoa(Array.from(data, (byte) => String.fromCharCode(byte)).join(""));
+    const image = new Image();
+    image.alt = "";
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    if (slot.isConnected) slot.append(image);
+  } catch {
+    // The initial remains visible when the local image is missing or unreadable.
+  }
 }
 
 function apiField(service: Service) {
@@ -151,10 +167,19 @@ export function initializeSettingsDialog({
   function renderBannedUsers(users: BannedUser[]): void {
     bannedUsersEmpty.hidden = users.length > 0;
     bannedUsers.replaceChildren(
-      ...users.map(({ name, channelId }) => {
+      ...users.map(({ name, channelId, hasAvatar }) => {
         const row = document.createElement("li");
+        const avatar = document.createElement("span");
+        avatar.className = "avatar";
+        avatar.ariaHidden = "true";
+        avatar.textContent = Array.from(name)[0] ?? "―";
+        if (hasAvatar) void showBannedUserAvatar(avatar, channelId);
         const label = document.createElement("span");
-        label.textContent = `${name} - ${channelId}`;
+        const author = document.createElement("strong");
+        author.textContent = name;
+        const channel = document.createElement("small");
+        channel.textContent = channelId;
+        label.append(author, channel);
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "解除";
@@ -174,7 +199,7 @@ export function initializeSettingsDialog({
             }
           });
         });
-        row.append(label, remove);
+        row.append(avatar, label, remove);
         return row;
       }),
     );

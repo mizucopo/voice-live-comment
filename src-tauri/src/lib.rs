@@ -297,6 +297,7 @@ pub fn run() {
             settings::reset_score_criteria,
             settings::set_score_enabled,
             settings::ban_user,
+            settings::load_banned_user_avatar,
             settings::unban_user,
             settings::set_recognition_active,
             settings::test_api,

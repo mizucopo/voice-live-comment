@@ -3,11 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 const MAX_LOADING_AVATARS = 3;
 const MAX_RECENT_AVATARS = 64;
 const AVATAR_VISIBILITY_DELAY_MS = 100;
+const BAN_AVATAR_SIZE = 32;
 
 export class ChatAvatars {
   private slots = new Map<Element, string>();
   private readonly loading = new Set<string>();
-  private readonly recent = new Map<string, string | null>();
+  private readonly recent = new Map<string, HTMLImageElement | null>();
   private readonly failed = new Set<string>();
   private loadTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -16,6 +17,38 @@ export class ChatAvatars {
     list.addEventListener("toggle", () => this.schedule(), true);
     if (typeof ResizeObserver === "function") {
       new ResizeObserver(() => this.schedule()).observe(list);
+    }
+  }
+
+  captureForBan(urls: Iterable<string>): number[] | undefined {
+    for (const url of urls) {
+      const image = this.recent.get(url);
+      if (!image) continue;
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = BAN_AVATAR_SIZE;
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        const size = Math.min(image.naturalWidth, image.naturalHeight);
+        context.drawImage(
+          image,
+          (image.naturalWidth - size) / 2,
+          (image.naturalHeight - size) / 2,
+          size,
+          size,
+          0,
+          0,
+          BAN_AVATAR_SIZE,
+          BAN_AVATAR_SIZE,
+        );
+        const pngPrefix = "data:image/png;base64,";
+        const png = canvas.toDataURL("image/png");
+        if (png.startsWith(pngPrefix)) {
+          return Array.from(atob(png.slice(pngPrefix.length)), (byte) => byte.charCodeAt(0));
+        }
+      } catch {
+        // The BAN can be saved even if the cached image cannot be copied.
+      }
     }
   }
 
@@ -87,7 +120,7 @@ export class ChatAvatars {
           const image = new Image();
           image.alt = "";
           image.decoding = "async";
-          image.src = cached;
+          image.src = cached.src;
           slot.append(image);
         }
       } else if (
@@ -104,14 +137,14 @@ export class ChatAvatars {
     for (const url of visibleUrls) {
       if (this.recent.has(url)) remaining -= 1;
     }
-    for (const [url, objectUrl] of this.recent) {
+    for (const [url, image] of this.recent) {
       if (remaining <= MAX_RECENT_AVATARS) break;
       if (visibleUrls.has(url)) continue;
-      if (objectUrl) {
+      if (image) {
         for (const [slot, slotUrl] of this.slots) {
           if (slotUrl === url) slot.firstElementChild?.remove();
         }
-        URL.revokeObjectURL(objectUrl);
+        URL.revokeObjectURL(image.src);
       }
       this.recent.delete(url);
       remaining -= 1;
@@ -121,6 +154,7 @@ export class ChatAvatars {
   private async load(url: string): Promise<void> {
     this.loading.add(url);
     let objectUrl: string | null = null;
+    let decoded: HTMLImageElement | null = null;
     try {
       const bytes = await invoke<ArrayBuffer | number[]>("load_chat_avatar", { url });
       // Tauri's postMessage fallback transfers raw IPC responses as number arrays.
@@ -129,14 +163,14 @@ export class ChatAvatars {
       const image = new Image();
       image.src = objectUrl;
       await image.decode();
+      decoded = image;
     } catch {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
       // A still-displayed row keeps its fallback even after its cache entry is evicted.
       if (Array.from(this.slots.values()).includes(url)) this.failed.add(url);
     }
     this.loading.delete(url);
-    this.recent.set(url, objectUrl);
+    this.recent.set(url, decoded);
     if (this.loadTimer === undefined) this.showVisible(true);
   }
 }

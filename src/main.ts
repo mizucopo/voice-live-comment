@@ -117,7 +117,7 @@ const pendingAutomatic: string[] = [];
 const histories = new Map<string, { seen: Set<string>; excluded: Set<string> }>();
 let bannedChannelIds = new Set<string>();
 let unbannedAt: Record<string, number> = {};
-let banTarget: BannedUser | undefined;
+let banTarget: { user: BannedUser; messageId: string } | undefined;
 let savingBanChannelId: string | undefined;
 const chatView = new ChatView(chatMessages, openBanDialog);
 
@@ -589,8 +589,8 @@ function renderChat(): void {
   chatEmpty.hidden = rows.length > 0;
 }
 
-function openBanDialog(user: BannedUser): void {
-  banTarget = user;
+function openBanDialog(user: BannedUser, messageId: string): void {
+  banTarget = { user, messageId };
   banQuestion.textContent = `${user.name}をBANしますか？`;
   showMessage(banError);
   banDialog.showModal();
@@ -610,12 +610,14 @@ banDialog.addEventListener("cancel", (event) => {
 });
 confirmBan.addEventListener("click", async () => {
   if (!banTarget || confirmBan.disabled) return;
+  const { user, messageId } = banTarget;
   confirmBan.disabled = cancelBan.disabled = true;
-  savingBanChannelId = banTarget.channelId;
+  const avatar = chatAvatars.captureForBan(chat.banAvatarUrls(messageId, user.channelId));
+  savingBanChannelId = user.channelId;
   updateChat();
   speechQueue.enqueue([]);
   try {
-    const settings = await banUser(banTarget);
+    const settings = await banUser(user, avatar);
     banTarget = undefined;
     banDialog.close();
     applyBans(settings);

@@ -215,6 +215,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
   mocks.isTauri = false;
   mocks.toggleRecognition = undefined;
   mocks.microphones = [];
@@ -964,6 +965,105 @@ describe("アプリ内BAN", () => {
     expect(find("#chat-messages").lastElementChild?.textContent).toContain(next.text);
   }
 
+  function mockAvatarImages(): void {
+    vi.stubGlobal("Image", function () {
+      const image = document.createElement("img");
+      image.decode = async () => undefined;
+      return image;
+    });
+  }
+
+  it.each([true, false])(
+    "確定時に対象チャンネルの読み込み済み画像だけを保存する (%s)",
+    async (loaded) => {
+      layoutChat();
+      mockAvatarImages();
+      vi.stubGlobal(
+        "URL",
+        class extends URL {
+          static override createObjectURL = vi
+            .fn()
+            .mockReturnValueOnce("blob:other")
+            .mockReturnValueOnce("blob:target");
+        },
+      );
+      const drawImage = vi.fn((image: HTMLImageElement) => {
+        expect(find('[data-message-id="original"]').isConnected).toBe(true);
+        expect(image.src).toBe("blob:target");
+      });
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+        drawImage,
+      } as unknown as CanvasRenderingContext2D);
+      vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+        "data:image/png;base64,AQID",
+      );
+      const otherUrl = "https://yt3.ggpht.com/other=s32";
+      const targetUrl = "https://yt3.ggpht.com/target=s32";
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command === "load_chat_avatar") {
+          if (args?.url === targetUrl && !loaded) return new Promise(() => {});
+          return [1, 2, 3];
+        }
+        return desktopCommand(command, args);
+      });
+      snapshot = {
+        ...initialSnapshot,
+        messages: [
+          { ...message("other", "はる", otherChannel), authorAvatarUrl: otherUrl },
+          { ...message("original"), authorAvatarUrl: targetUrl },
+        ],
+      };
+      await connect();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(find('[data-message-id="other"] .avatar img').getAttribute("src")).toBe("blob:other");
+      expect(document.querySelector('[data-message-id="original"] .avatar img') !== null).toBe(
+        loaded,
+      );
+      openBan();
+      find<HTMLButtonElement>("#confirm-ban").click();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(drawImage).toHaveBeenCalledTimes(loaded ? 1 : 0);
+      expect(mocks.invoke).toHaveBeenCalledWith("ban_user", {
+        user: { channelId: channel, name: "はる" },
+        ...(loaded ? { avatar: [1, 2, 3] } : {}),
+      });
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === "load_chat_avatar")).toEqual(
+        [
+          ["load_chat_avatar", { url: otherUrl }],
+          ["load_chat_avatar", { url: targetUrl }],
+        ],
+      );
+    },
+  );
+
+  it("設定で保存画像をローカル表示し、破損画像と旧BANを頭文字で表示する", async () => {
+    const legacyChannel = "UC_DEMO00000000000000003";
+    settings.bannedUsers = [
+      { channelId: channel, name: "はる", hasAvatar: true },
+      { channelId: otherChannel, name: "はる", hasAvatar: true },
+      { channelId: legacyChannel, name: "りん" },
+    ];
+    mockAvatarImages();
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "load_banned_user_avatar") {
+        if (args?.channelId === channel) return new Uint8Array([1, 2, 3]).buffer;
+        throw new Error("画像を読み込めませんでした。");
+      }
+      return desktopCommand(command, args);
+    });
+    await openOptions();
+    expect(find("#banned-users li:nth-child(1) img").getAttribute("src")).toBe(
+      "data:image/png;base64,AQID",
+    );
+    expect(find("#banned-users li:nth-child(2) .avatar").textContent).toBe("は");
+    expect(find("#banned-users li:nth-child(3) .avatar").textContent).toBe("り");
+    expect(document.querySelectorAll("#banned-users img")).toHaveLength(1);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command.includes("avatar"))).toEqual([
+      ["load_banned_user_avatar", { channelId: channel }],
+      ["load_banned_user_avatar", { channelId: otherChannel }],
+    ]);
+  });
+
   it("最下部で新着に追従し、過去の行とBAN操作を保ち、最下部で追従を再開する", async () => {
     const { list, maxScrollTop, rowRect } = layoutChat(48.4);
     find<HTMLInputElement>('#readout input[value="off"]').click();
@@ -1123,7 +1223,8 @@ describe("アプリ内BAN", () => {
     await connect("https://www.youtube.com/watch?v=bbbbbbbbbbb");
     expect(find("#chat-messages").children).toHaveLength(1);
     await openOptions();
-    expect(find("#banned-users").textContent).toContain(`はる - ${channel}`);
+    expect(find("#banned-users strong").textContent).toBe("はる");
+    expect(find("#banned-users small").textContent).toBe(channel);
     expect(find("#banned-users-empty").hidden).toBe(true);
     find<HTMLButtonElement>("#banned-users button").click();
     await vi.waitFor(() => expect(find("#banned-users-empty").hidden).toBe(false));

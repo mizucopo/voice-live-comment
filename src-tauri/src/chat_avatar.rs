@@ -1,10 +1,11 @@
-use std::{sync::LazyLock, time::Duration};
+use std::{io::Cursor, sync::LazyLock, time::Duration};
 use tauri::{WebviewWindow, ipc::Response};
 use tauri_plugin_http::reqwest::{self, Client, StatusCode, header};
 use url::Url;
 
 const MAX_URL_BYTES: usize = 512;
-const MAX_IMAGE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 64 * 1024;
+const SAVED_IMAGE_EDGE: u32 = 32;
 const UNAVAILABLE: &str = "プロフィール画像を取得できません。";
 
 static CLIENT: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(|| {
@@ -127,6 +128,36 @@ pub async fn load_chat_avatar(
         return Err(UNAVAILABLE);
     }
     Ok(Response::new(image))
+}
+
+pub(crate) fn valid_saved_avatar(image: &[u8]) -> bool {
+    if image.len() > MAX_IMAGE_BYTES {
+        return false;
+    }
+    let mut decoder = png::Decoder::new_with_limits(
+        Cursor::new(image),
+        png::Limits {
+            bytes: MAX_IMAGE_BYTES,
+        },
+    );
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let Ok(header) = decoder.read_header_info() else {
+        return false;
+    };
+    if header.width != SAVED_IMAGE_EDGE || header.height != SAVED_IMAGE_EDGE {
+        return false;
+    }
+    let Ok(mut reader) = decoder.read_info() else {
+        return false;
+    };
+    if reader.info().animation_control.is_some() {
+        return false;
+    }
+    let Some(output_size) = reader.output_buffer_size() else {
+        return false;
+    };
+    reader.next_frame(&mut vec![0; output_size]).is_ok() && reader.finish().is_ok()
 }
 
 #[cfg(test)]
