@@ -37,6 +37,18 @@
     );
   }
 
+  function sendControlAvailable(button, input) {
+    if (button?.closest("#send-button[countdown-active], [inert]")) return false;
+    if (shown(button)) return true;
+    // YouTube hides the Send container until its composer has text.
+    const hidden = button?.closest('[hidden], [aria-hidden="true"]');
+    return (
+      hidden?.matches('div#send-button[hidden]:not([aria-hidden="true"])') &&
+      !input.textContent.trim() &&
+      shown(hidden.parentElement)
+    );
+  }
+
   function label(element) {
     return element?.textContent?.trim() ?? "";
   }
@@ -46,9 +58,9 @@
     return /^@[^\s@]+$/u.test(value) ? value : "";
   }
 
-  function avatarUrl(image) {
-    const value = image?.currentSrc || image?.getAttribute("src");
-    return value ? URL.parse(value, origin) : null;
+  function avatarUrl(image, thumbnail) {
+    const value = thumbnail || image?.currentSrc || image?.getAttribute("src");
+    return typeof value === "string" && value ? URL.parse(value, origin) : null;
   }
 
   function avatarKey(url) {
@@ -81,7 +93,14 @@
   }
 
   function activeAccount(state, composer, canProbe) {
-    const composerPhoto = avatarKey(avatarUrl(composer?.querySelector("#author-photo img")));
+    // YouTube can defer loading the composer avatar until the draft has text.
+    const data = composer?.polymerController?.data ?? composer?.data;
+    const composerPhoto = avatarKey(
+      avatarUrl(
+        composer?.querySelector("#avatar img, #author-photo img"),
+        data?.authorPhoto?.thumbnails?.[0]?.url,
+      ),
+    );
     const author = readHandle(composer?.querySelector("#author-name"));
     const trigger = document.querySelector("ytd-masthead #avatar-btn");
     const mastheadPhoto = avatarKey(avatarUrl(trigger?.querySelector("img")));
@@ -389,13 +408,21 @@
     snapshot.title =
       label(watchPage.querySelector("ytd-watch-metadata h1")) ||
       document.title.replace(/ - YouTube$/u, "");
-    const composer = app.querySelector("yt-live-chat-message-input-renderer");
+    const composer = app.querySelector(
+      "yt-live-chat-renderer #input-panel > yt-live-chat-message-input-renderer",
+    );
     const input = composer?.querySelector(
-      'yt-live-chat-text-input-field-renderer #input[contenteditable="true"]',
+      'yt-live-chat-text-input-field-renderer #input:is([contenteditable=""], [contenteditable="true"])',
     );
     const button = composer?.querySelector(
       "#send-button button, button#send-button, tp-yt-paper-icon-button#send-button",
     );
+    // Live Q&A reuses the composer for questions instead of chat messages.
+    const questionPrompt = composer?.querySelector(
+      "yt-live-chat-message-input-prompt-header-renderer",
+    );
+    const watchSignedOut = window.ytcfg?.get?.("LOGGED_IN") === false;
+    const chatSignedOut = frame.contentWindow.ytcfg?.get?.("LOGGED_IN") === false;
     const account = activeAccount(state, composer, action === "snapshot");
     if (
       state.observation &&
@@ -415,14 +442,22 @@
     snapshot.identityKnown = Boolean(account.handle || account.photo);
     snapshot.account = account.handle;
     snapshot.accountPhoto = account.photo;
-    snapshot.canPost = Boolean(shown(input) && shown(button) && snapshot.identityKnown);
+    snapshot.canPost = Boolean(
+      snapshot.identityKnown &&
+      !watchSignedOut &&
+      !chatSignedOut &&
+      !shown(questionPrompt) &&
+      shown(input) &&
+      !input.closest('[disabled], [aria-disabled="true"], [aria-readonly="true"], [inert]') &&
+      sendControlAvailable(button, input),
+    );
     snapshot.epoch = `${window.performance.timeOrigin}:${frame.contentWindow.performance.timeOrigin}:${state.generation}`;
     if (action === "snapshot") {
       // A missing identity also occurs during account changes and while the composer loads.
       snapshot.signedOut =
         !snapshot.identityKnown &&
-        window.ytcfg?.get?.("LOGGED_IN") === false &&
-        frame.contentWindow.ytcfg?.get?.("LOGGED_IN") === false &&
+        watchSignedOut &&
+        chatSignedOut &&
         !shown(input) &&
         !shown(document.querySelector("ytd-masthead #avatar-btn"));
       collect(observation);
@@ -453,7 +488,7 @@
     ) {
       return outcome("blocked", "チャットの入力欄が変更されたため送信を止めました。");
     }
-    if (button.closest('[disabled], [aria-disabled="true"]')) {
+    if (!shown(button) || button.closest('[disabled], [aria-disabled="true"]')) {
       return outcome("blocked", "チャットの送信ボタンを使用できません。");
     }
 

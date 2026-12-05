@@ -19,7 +19,7 @@ function row(id: string, author: string, text: string): string {
   </yt-live-chat-text-message-renderer>`;
 }
 
-function fixture() {
+function fixture({ hideEmptySend = false } = {}) {
   document.body.innerHTML = `<ytd-watch-flexy video-id="${videoId}">
     <ytd-watch-metadata><h1>配信タイトル</h1></ytd-watch-metadata>
     <ytd-live-chat-frame><iframe id="chatframe"></iframe></ytd-live-chat-frame>
@@ -40,14 +40,23 @@ function fixture() {
       ${row("own", "@my-channel", "自分の発言")}
       <yt-live-chat-paid-message-renderer id="paid">スーパーチャット</yt-live-chat-paid-message-renderer>
     </div></yt-live-chat-item-list-renderer>
-    <yt-live-chat-message-input-renderer>
-      <span id="author-name">@my-channel</span>
-      <yt-live-chat-text-input-field-renderer><div id="input" contenteditable="true"></div></yt-live-chat-text-input-field-renderer>
-      <div id="send-button"><button>送信</button></div>
-    </yt-live-chat-message-input-renderer>
+    <yt-live-chat-renderer><div id="input-panel">
+      <yt-live-chat-message-input-renderer>
+        <yt-live-chat-message-input-prompt-header-renderer hidden></yt-live-chat-message-input-prompt-header-renderer>
+        <span id="author-name">@my-channel</span>
+        <yt-live-chat-text-input-field-renderer><div id="input" contenteditable="${hideEmptySend ? "" : "true"}"></div></yt-live-chat-text-input-field-renderer>
+        <div id="message-buttons">
+          <div id="send-button"><yt-button-renderer><yt-button-shape><button>送信</button></yt-button-shape></yt-button-renderer></div>
+        </div>
+      </yt-live-chat-message-input-renderer>
+    </div></yt-live-chat-renderer>
   </yt-live-chat-app>`;
   const input = chat.querySelector("#input")!;
-  const button = chat.querySelector("#send-button button")!;
+  const sendSlot = chat.querySelector<HTMLDivElement>("#send-button")!;
+  const button = chat.querySelector<HTMLButtonElement>("#send-button button")!;
+  const questionPrompt = chat.querySelector<HTMLElement>(
+    "yt-live-chat-message-input-prompt-header-renderer",
+  )!;
   const modeLabel = chat.querySelector("#label-text")!;
   const modeTrigger = chat.querySelector("#label")!;
   const topMode = chat.querySelectorAll("#menu > a")[0]!;
@@ -56,8 +65,22 @@ function fixture() {
   const click = vi.fn();
   button.addEventListener("click", click);
 
-  for (const visible of [watch, frame, input, button, modeTrigger]) {
+  for (const visible of [
+    watch,
+    frame,
+    input,
+    button,
+    questionPrompt,
+    modeTrigger,
+    sendSlot.parentElement!,
+  ]) {
     Object.defineProperty(visible, "getClientRects", { value: () => ({ length: 1 }) });
+  }
+  if (hideEmptySend) {
+    sendSlot.hidden = button.disabled = true;
+    input.addEventListener("input", () => {
+      sendSlot.hidden = button.disabled = !input.textContent;
+    });
   }
 
   let iframeUrl = chatUrl;
@@ -96,7 +119,9 @@ function fixture() {
 
   return {
     input,
+    sendSlot,
     button,
+    questionPrompt,
     items,
     click,
     composer: chat.querySelector("yt-live-chat-message-input-renderer")!,
@@ -434,7 +459,7 @@ describe("the Chrome live chat bridge", () => {
     const avatar = "https://yt3.ggpht.com/ytc/abcdefghijklmnopqrstuvwxyz";
     page.composer.insertAdjacentHTML(
       "afterbegin",
-      `<span id="author-photo"><img src="${avatar}=s32"></span>`,
+      `<yt-img-shadow id="avatar"><img src="${avatar}=s32"></yt-img-shadow>`,
     );
     page.items
       .querySelector("#first")
@@ -457,12 +482,13 @@ describe("the Chrome live chat bridge", () => {
       accountPhoto: "abcdefghijklmnopqrstuvwxyz",
       canPost: true,
     });
+    const data = { epoch: photoOnly.epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
 
     document.querySelector("#avatar-btn img")?.setAttribute("src", `${avatar}-different=s88`);
+    expect(page.call("send", data).status).toBe("blocked");
     expect(page.ready()).toMatchObject({ ready: true, canPost: false, accountPhoto: "" });
-    expect(
-      page.call("prepare", { epoch: photoOnly.epoch, text: "投稿内容", token: "1" }).status,
-    ).toBe("blocked");
+    expect(page.call("prepare", data).status).toBe("blocked");
     expect(page.click).not.toHaveBeenCalled();
   });
 
@@ -515,6 +541,32 @@ describe("the Chrome live chat bridge", () => {
     ]);
   });
 
+  it("verifies the account before the draft makes the composer avatar load", () => {
+    const page = fixture({ hideEmptySend: true });
+    const photo = "abcdefghijklmnopqrstuvwxyz";
+    const avatar = `https://yt3.ggpht.com/ytc/${photo}`;
+    page.composer.querySelector("#author-name")!.textContent = "表示名";
+    page.composer.insertAdjacentHTML(
+      "afterbegin",
+      '<yt-img-shadow id="avatar" hidden><img></yt-img-shadow>',
+    );
+    Object.assign(page.composer, {
+      polymerController: { data: { authorPhoto: { thumbnails: [{ url: `${avatar}=s32` }] } } },
+    });
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      `<ytd-masthead><button id="avatar-btn"><img src="${avatar}=s88"></button></ytd-masthead>`,
+    );
+
+    const snapshot = page.ready();
+    expect(snapshot).toMatchObject({ accountPhoto: photo, canPost: true });
+    const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
+    page.composer.querySelector("#avatar img")?.setAttribute("src", `${avatar}=s32`);
+    expect(page.call("send", data).status).toBe("submitted");
+    expect(page.click).toHaveBeenCalledOnce();
+  });
+
   it("blocks a different iframe video and does not resume a stale watch DOM after navigation", () => {
     const page = fixture();
     const data = { epoch: page.ready().epoch, text: "投稿内容", token: "1" };
@@ -552,4 +604,136 @@ describe("the Chrome live chat bridge", () => {
     expect(page.input.textContent).toBe("編集中");
     expect(page.click).toHaveBeenCalledOnce();
   });
+
+  it.each(["一般公開", "チャンネル登録者のみ"])(
+    "%sのライブで空欄時に非表示の送信ボタンを使える",
+    (mode) => {
+      const page = fixture({ hideEmptySend: true });
+      if (mode === "チャンネル登録者のみ") {
+        page.items.insertAdjacentHTML(
+          "beforeend",
+          `<yt-live-chat-viewer-engagement-message-renderer>${mode}モード</yt-live-chat-viewer-engagement-message-renderer>`,
+        );
+      }
+      const snapshot = page.ready();
+      expect(snapshot).toMatchObject({ ready: true, canPost: true });
+      expect(page.sendSlot.hidden).toBe(true);
+
+      const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+      page.button.addEventListener("click", () => {
+        page.items.insertAdjacentHTML("beforeend", row("sent", "@my-channel", data.text));
+      });
+      expect(page.call("prepare", data).status).toBe("prepared");
+      expect(page.input.textContent).toBe(data.text);
+      expect(page.sendSlot.hidden).toBe(false);
+      expect(page.call("send", data)).toMatchObject({
+        status: "submitted",
+        before: ["first", "own"],
+      });
+      expect(page.call("send", data).status).toBe("blocked");
+      expect(page.click).toHaveBeenCalledOnce();
+      const after = page.call();
+      expect(after.epoch).toBe(data.epoch);
+      expect(after.messages?.at(-1)).toMatchObject({ id: "sent", text: data.text, own: true });
+    },
+  );
+
+  it("requires the Send button to remain visible and enabled after preparing the draft", () => {
+    const page = fixture();
+    page.button.disabled = true;
+    const snapshot = page.ready();
+    expect(snapshot.canPost).toBe(true);
+    const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+
+    expect(page.call("prepare", data).status).toBe("prepared");
+    expect(page.call("send", data).status).toBe("blocked");
+    page.button.disabled = false;
+    page.sendSlot.hidden = true;
+    expect(page.call("send", data).status).toBe("blocked");
+    page.call("cancel", data);
+    expect(page.input.textContent).toBe("");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("blocks posting while YouTube enforces a slow-mode countdown", () => {
+    const page = fixture({ hideEmptySend: true });
+    page.sendSlot.setAttribute("countdown-active", "");
+    expect(page.ready()).toMatchObject({ ready: true, canPost: false });
+
+    page.sendSlot.removeAttribute("countdown-active");
+    const snapshot = page.call();
+    expect(snapshot.canPost).toBe(true);
+    const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
+    page.sendSlot.setAttribute("countdown-active", "");
+    expect(page.call("send", data).status).toBe("blocked");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("reads subscriber-only chat when YouTube replaces the composer with a restriction", () => {
+    const page = fixture({ hideEmptySend: true });
+    const snapshot = page.ready();
+    const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
+
+    page.composer.insertAdjacentHTML(
+      "beforebegin",
+      "<yt-live-chat-restricted-participation-renderer>チャンネル登録者のみモード</yt-live-chat-restricted-participation-renderer>",
+    );
+    page.items.after(page.composer);
+    expect(page.call("send", data).status).toBe("blocked");
+    const restricted = page.ready();
+    expect(restricted).toMatchObject({
+      ready: true,
+      canPost: false,
+      messages: [{ id: "first" }, { id: "own" }],
+    });
+    expect(page.call("prepare", { ...data, epoch: restricted.epoch }).status).toBe("blocked");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("blocks a prepared draft when a restriction makes the editor inert and still reads chat", () => {
+    const page = fixture();
+    const snapshot = page.ready();
+    const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
+
+    page.composer.setAttribute("inert", "");
+    expect(page.call("send", data).status).toBe("blocked");
+    expect(page.call()).toMatchObject({ ready: true, canPost: false, messages: snapshot.messages });
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it("stops posting when YouTube switches the main composer to a live Q&A prompt", () => {
+    const page = fixture({ hideEmptySend: true });
+    const snapshot = page.ready();
+    const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+    expect(page.call("prepare", data).status).toBe("prepared");
+
+    page.questionPrompt.hidden = false;
+    expect(page.call("send", data).status).toBe("blocked");
+    page.call("cancel", data);
+    expect(page.call()).toMatchObject({ ready: true, canPost: false });
+    expect(page.call("prepare", { ...data, token: "2" }).status).toBe("blocked");
+    expect(page.click).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    "blocks a prepared draft when a login state changes to watch=%s and chat=%s",
+    (watch, chat) => {
+      const page = fixture();
+      page.setLogin(true, true);
+      const snapshot = page.ready();
+      const data = { epoch: snapshot.epoch, text: "投稿内容", token: "1" };
+      expect(page.call("prepare", data).status).toBe("prepared");
+
+      page.setLogin(watch, chat);
+      expect(page.call("send", data).status).toBe("blocked");
+      expect(page.call()).toMatchObject({ canPost: false, signedOut: false });
+      expect(page.click).not.toHaveBeenCalled();
+    },
+  );
 });
