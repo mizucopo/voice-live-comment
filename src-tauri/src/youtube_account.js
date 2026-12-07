@@ -1,3 +1,4 @@
+/* global includeHandle */
 (() => {
   const origin = "https://www.youtube.com";
   if (
@@ -28,18 +29,25 @@
   }
   if (signedIn !== true) return { status: "checking" };
 
-  if (!shown(avatar)) return { status: "signedIn", handle: null };
+  const signedInWithoutChannel = {
+    status: "signedIn",
+    handle: null,
+    identity: null,
+    channelPending: false,
+  };
+  const channelPending = { ...signedInWithoutChannel, channelPending: true };
+  if (!shown(avatar)) return channelPending;
 
   const readHandle = (value) => {
     const text = typeof value === "string" ? value.trim() : "";
     return /^@[\p{L}\p{M}\p{N}_.·-]+$/u.test(text) ? text : null;
   };
-  const handleFromUrl = (value) => {
+  const youtubePath = (value) => {
     if (typeof value !== "string") return null;
     try {
       const url = new URL(value, origin);
       if (url.origin !== origin || url.username || url.password) return null;
-      return readHandle(decodeURIComponent(url.pathname.slice(1)));
+      return decodeURIComponent(url.pathname);
     } catch {
       return null;
     }
@@ -52,33 +60,60 @@
     // The menu header refers to the active channel. Account switcher rows refer to other channels.
     const header = headers[0];
     const data = header.polymerController?.data ?? header.data;
+    const runs = (formatted) => (Array.isArray(formatted?.runs) ? formatted.runs : []);
+    const endpoints = runs(data?.manageAccountTitle).map((run) => run?.navigationEndpoint);
+    const dataPaths = endpoints.flatMap((endpoint) => [
+      youtubePath(endpoint?.commandMetadata?.webCommandMetadata?.url),
+      youtubePath(endpoint?.browseEndpoint?.canonicalBaseUrl),
+    ]);
+    const visiblePaths = [...header.querySelectorAll("#manage-account a[href]")]
+      .filter(shown)
+      .map((link) => youtubePath(link.getAttribute("href")));
+    const channelIdFromPath = (path) => path?.match(/^\/channel\/([^/]+)$/u)?.[1];
+    const dataIds = [
+      ...endpoints.map((endpoint) => endpoint?.browseEndpoint?.browseId),
+      ...dataPaths.map(channelIdFromPath),
+    ];
+    const visibleIds = visiblePaths.map(channelIdFromPath);
+    const isChannelId = (value) =>
+      typeof value === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(value);
+    const channelIds = [...dataIds, ...visibleIds].filter(isChannelId);
+    const channelId = (data ? dataIds : visibleIds).find(isChannelId);
+    if (channelId && !channelIds.every((value) => value === channelId)) {
+      return signedInWithoutChannel;
+    }
+
+    // This page's data-sync identifier ties the active channel to the signed-in account.
+    const configId = window.ytcfg?.get?.("DATASYNC_ID");
+    const pageId = window.ytInitialData?.responseContext?.mainAppWebResponseContext?.datasyncId;
+    if (configId && pageId && configId !== pageId) return signedInWithoutChannel;
+    const dataSyncId = configId || pageId;
+    const identity =
+      channelId && typeof dataSyncId === "string" && /^\d+\|\|\d*$/u.test(dataSyncId)
+        ? `${channelId}/${dataSyncId}`
+        : null;
+    if (!includeHandle) return { ...signedInWithoutChannel, identity };
+
     const visibleHandle = header.querySelector("#channel-handle");
     const text = shown(visibleHandle) ? readHandle(visibleHandle.textContent) : null;
-    const runs = (formatted) => (Array.isArray(formatted?.runs) ? formatted.runs : []);
     const dataHandle = readHandle(
       data?.channelHandle?.simpleText ??
         runs(data?.channelHandle)
           .map((run) => run?.text)
           .join(""),
     );
-    const dataLinks = runs(data?.manageAccountTitle).flatMap((run) => {
-      const endpoint = run?.navigationEndpoint;
-      return [
-        handleFromUrl(endpoint?.commandMetadata?.webCommandMetadata?.url),
-        handleFromUrl(endpoint?.browseEndpoint?.canonicalBaseUrl),
-      ];
-    });
-    const visibleLinks = [...header.querySelectorAll("#manage-account a[href]")]
-      .filter(shown)
-      .map((link) => handleFromUrl(link.getAttribute("href")));
-    const fromData = [dataHandle, ...dataLinks].filter(Boolean);
-    const fromDom = [text, ...visibleLinks].filter(Boolean);
+    const fromData = [dataHandle, ...dataPaths.map((path) => readHandle(path?.slice(1)))].filter(
+      Boolean,
+    );
+    const fromDom = [text, ...visiblePaths.map((path) => readHandle(path?.slice(1)))].filter(
+      Boolean,
+    );
     // A stale rendered value can linger when the active header's data changes.
     const handle = (data ? fromData : fromDom)[0] ?? null;
     const consistent = [...fromData, ...fromDom].every(
       (value) => value.toLowerCase() === handle?.toLowerCase(),
     );
-    return { status: "signedIn", handle: consistent ? handle : null };
+    return { ...signedInWithoutChannel, handle: consistent ? handle : null, identity };
   }
 
   // A new page starts a new probe. Space out a limited number of clicks while YouTube loads the
@@ -97,5 +132,5 @@
     attempt.nextClick = now + 1500;
     avatar.click();
   }
-  return { status: "signedIn", handle: null };
+  return headers.length === 0 ? channelPending : signedInWithoutChannel;
 })();

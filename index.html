@@ -89,10 +89,21 @@
                   min="0"
                   max="1"
                   value="0"
-                  aria-describedby="recognition-threshold microphone-status"
+                  aria-describedby="microphone-status"
                 ></meter>
-                <span id="recognition-threshold" hidden>しきい値</span>
+                <input
+                  id="recognition-threshold"
+                  type="range"
+                  min="0"
+                  max="0.20"
+                  step="0.01"
+                  value="0.05"
+                  aria-label="認識音量しきい値"
+                  disabled
+                />
+                <span id="recognition-threshold-marker" aria-hidden="true"></span>
               </div>
+              <p id="recognition-threshold-status" class="error" role="status" hidden></p>
             </div>
             <p id="microphone-status" role="status" hidden></p>
           </div>
@@ -155,6 +166,11 @@
               <label><input type="radio" name="speech" value="off" />読み上げない</label>
             </div>
           </fieldset>
+          <label class="readout-volume" for="speech-volume">
+            読み上げ音量
+            <input id="speech-volume" type="range" min="0" max="100" value="100" />
+            <span id="speech-volume-value" aria-hidden="true">100%</span>
+          </label>
           <span class="score-indicator">
             <span
               id="score-lamp"
@@ -468,7 +484,7 @@
                   >
                 </span>
               </div>
-              <input id="threshold" type="number" min="0" max="1" step="0.01" />
+              <input id="threshold" type="number" min="0" max="0.20" step="0.01" />
             </div>
             <div id="language-field" class="settings-field" hidden>
               <label for="language">言語コード</label>

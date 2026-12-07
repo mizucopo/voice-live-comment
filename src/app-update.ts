@@ -5,6 +5,7 @@ type AppUpdate = { currentVersion: string; version: string };
 export function initializeAppUpdateDialog(
   dialog: HTMLDialogElement,
   canOfferUpdate: () => boolean,
+  finishPendingSettings: () => Promise<void>,
 ): () => void {
   const currentVersion = dialog.querySelector<HTMLElement>("#app-update-current-version")!;
   const newVersion = dialog.querySelector<HTMLElement>("#app-update-new-version")!;
@@ -69,8 +70,10 @@ export function initializeAppUpdateDialog(
       return;
     }
     setWorking(true);
-    showFeedback("アップデートを取得しています…");
+    showFeedback("アップデートを準備しています…");
     try {
+      await finishPendingSettings();
+      showFeedback("アップデートを取得しています…");
       await invoke("install_app_update", { version: update.version });
       showFeedback("再起動しています…");
     } catch (error) {

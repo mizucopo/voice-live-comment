@@ -119,6 +119,7 @@ async fn youtube_account(
     app: AppHandle,
     state: State<'_, Arc<Desktop>>,
     request_id: u32,
+    include_handle: bool,
 ) -> Result<AccountStatus, String> {
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
@@ -127,7 +128,7 @@ async fn youtube_account(
             if state.update_activity.try_read().is_err() {
                 return Ok(AccountStatus::Busy);
             }
-            browser.account(&profile, request_id)
+            browser.account(&profile, request_id, include_handle)
         }
         Err(TryLockError::WouldBlock) => Ok(AccountStatus::Busy),
         Err(TryLockError::Poisoned(_)) => Err("専用 Chrome の状態を確認できません。".into()),
@@ -243,9 +244,10 @@ async fn speak_comment(
     state: State<'_, Arc<Desktop>>,
     revision: u32,
     text: String,
+    volume: u8,
 ) -> Result<(), String> {
     let state = Arc::clone(&state);
-    worker(move || state.speech.speak(revision, &text)).await
+    worker(move || state.speech.speak(revision, &text, volume)).await
 }
 
 #[tauri::command]
@@ -338,6 +340,7 @@ pub fn run() {
             jev::score_chat_comment,
             settings::load_settings,
             settings::save_recognition_settings,
+            settings::save_recognition_threshold,
             settings::save_score_settings,
             settings::select_score_engine,
             settings::reset_score_criteria,
