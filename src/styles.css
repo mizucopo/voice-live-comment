@@ -232,8 +232,7 @@ button.icon-button {
 }
 
 #connection-status[data-active="true"],
-#recognition-status[data-active="true"],
-#automatic-status[data-active="true"] {
+#recognition-status[data-active="true"] {
   color: var(--positive);
 }
 
@@ -505,11 +504,11 @@ button.icon-button {
 .recognition {
   position: relative;
   margin-top: 0.9rem;
-  justify-content: space-between;
 }
 
 #recognition-start-control {
   position: static;
+  margin-inline-start: auto;
 }
 
 #recognition-start-control[tabindex] > button:disabled {
@@ -520,7 +519,13 @@ button.icon-button {
   max-width: min(19rem, 100%);
 }
 
-#recognition-status::before {
+/* Keep empty live regions available without reserving layout space. */
+#microphone-status:empty,
+#recognition-status:empty {
+  position: absolute;
+}
+
+#recognition-status:not(:empty)::before {
   content: "";
   display: inline-block;
   width: 0.58rem;

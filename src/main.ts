@@ -219,7 +219,7 @@ const recognition = new DesktopRecognition(
   {
     onStateChange: (state) => {
       recognitionStatus.textContent = {
-        idle: "停止中",
+        idle: "",
         starting: "マイクを開いています",
         listening: "認識中",
         stopping: "停止しています",
@@ -298,12 +298,12 @@ function updateMicrophoneStatus(): void {
   const idle = recognition.state === "idle";
   const messages: Record<MicrophoneState, string> = {
     opening: idle ? "マイクを開いています…" : "",
-    active: idle ? "音声プレビューのみ" : "",
+    active: "",
     "permission-denied": "マイクの使用が許可されていません",
     unavailable: "マイクを利用できません",
   };
   microphoneStatus.dataset.state = microphoneState;
-  showMessage(microphoneStatus, messages[microphoneState]);
+  microphoneStatus.textContent = messages[microphoneState];
 }
 
 function scoringEnabled(): boolean {
@@ -656,9 +656,7 @@ function updateControls(): void {
   sendButton.disabled = !targetVerified || !!pendingSend || !editor.value.trim();
   autoToggle.checked = automatic || !!restoreAutomaticFor;
   autoToggle.disabled = connecting || arming || (!autoToggle.checked && !targetVerified);
-  autoStatus.dataset.active = String(automatic);
-  if (automatic) autoStatus.textContent = `ON · ${snapshot?.title || connection?.target || ""}`;
-  else autoStatus.textContent = restoreAutomaticFor ? "ON · 投稿先の確認待ち" : "OFF";
+  showMessage(autoStatus, restoreAutomaticFor ? "投稿先の確認待ち" : "");
   offerAppUpdate();
 }
 

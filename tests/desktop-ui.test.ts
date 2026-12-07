@@ -160,8 +160,12 @@ async function connect(url = streamUrl): Promise<void> {
 }
 
 async function enableAutomatic(): Promise<void> {
-  find<HTMLInputElement>("#automatic").click();
-  await vi.waitFor(() => expect(find("#automatic-status").dataset.active).toBe("true"));
+  const toggle = find<HTMLInputElement>("#automatic");
+  toggle.click();
+  await vi.waitFor(() => {
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+  });
 }
 
 async function openDesktop(): Promise<void> {
@@ -897,8 +901,13 @@ describe("メイン画面の設定", () => {
     const recognitionLevel = find<HTMLMeterElement>("#recognition-level");
     const threshold = find("#recognition-threshold-marker");
     const status = find("#microphone-status");
-    expect(status.textContent).toBe("音声プレビューのみ");
-    expect(find("#recognition-status").textContent).toBe("停止中");
+    const recognitionStatus = find("#recognition-status");
+    const start = find<HTMLButtonElement>("#toggle-recognition");
+    expect(status.hidden).toBe(false);
+    expect(recognitionStatus.hidden).toBe(false);
+    expect(status.textContent).toBe("");
+    expect(recognitionStatus.textContent).toBe("");
+    expect(start.textContent?.trim()).toBe("認識を開始");
     expect(threshold.hidden).toBe(false);
 
     mocks.microphoneLevels({ microphone: 0.05, recognition: 0.05 });
@@ -913,11 +922,16 @@ describe("メイン画面の設定", () => {
     expect(recognitionLevel.value).toBeLessThan(sameLevel);
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
+    mocks.recognitionState("starting");
+    expect(recognitionStatus.textContent).toBe("マイクを開いています");
     mocks.recognitionState("listening");
-    expect(status.hidden).toBe(true);
+    expect(status.textContent).toBe("");
+    expect(recognitionStatus.textContent).toBe("認識中");
     const measuredLevel = recognitionLevel.value;
     mocks.recognitionState("idle");
-    expect(status.textContent).toBe("音声プレビューのみ");
+    expect(status.textContent).toBe("");
+    expect(recognitionStatus.textContent).toBe("");
+    expect(start.textContent).toBe("認識を開始");
     expect(recognitionLevel.value).toBe(measuredLevel);
     mocks.microphoneLevels({ microphone: 0, recognition: 0 });
     expect(microphoneLevel.value).toBe(0);
@@ -1004,7 +1018,7 @@ describe("メイン画面の設定", () => {
     expect(slider.valueAsNumber).toBe(0.01);
     expect(settings.recognition.threshold).toBe("0.01");
     expect(mocks.startRecognition).not.toHaveBeenCalled();
-    expect(find("#recognition-status").textContent).toBe("停止中");
+    expect(find("#recognition-status").textContent).toBe("");
   });
 
   it("起動時の許可拒否を示し、更新で保存済みのマイクを復元できる", async () => {
@@ -1017,13 +1031,14 @@ describe("メイン画面の設定", () => {
     await restartDesktop();
     const status = find("#microphone-status");
     const microphone = find<HTMLSelectElement>("#microphone");
+    expect(status.hidden).toBe(false);
     expect(status.textContent).toBe("マイクの使用が許可されていません");
     expect(microphone.value).toBe("");
     expect(mocks.refreshMicrophones).toHaveBeenCalledExactlyOnceWith("usb");
 
     const refresh = find<HTMLButtonElement>("#refresh-mics");
     refresh.click();
-    await vi.waitFor(() => expect(status.textContent).toBe("音声プレビューのみ"));
+    await vi.waitFor(() => expect(status.textContent).toBe(""));
     expect(microphone.value).toBe("");
     expect(localStorage.getItem("microphone")).toBe("usb");
 
@@ -1035,6 +1050,7 @@ describe("メイン画面の設定", () => {
 
     mocks.microphoneLevels({ microphone: 0.3, recognition: 0.1 });
     mocks.microphoneState("unavailable");
+    expect(status.hidden).toBe(false);
     expect(status.textContent).toBe("マイクを利用できません");
     expect(find<HTMLMeterElement>("#microphone-level").value).toBe(0);
     expect(find<HTMLMeterElement>("#recognition-level").value).toBe(0);
@@ -1086,7 +1102,7 @@ describe("メイン画面の設定", () => {
     expect(mocks.stopRecognition).toHaveBeenCalledOnce();
     expect(mocks.invoke).toHaveBeenCalledWith("cancel_speech", { revision: expect.any(Number) });
     expect(mocks.invoke).toHaveBeenCalledWith("set_recognition_active", { active: false });
-    expect(find("#recognition-status").textContent).toBe("停止中");
+    expect(find("#recognition-status").textContent).toBe("");
     mocks.toggleRecognition?.();
     mocks.recognize("誤認識");
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("");
@@ -2592,6 +2608,34 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(editor.value).toBe("修正した文");
   });
 
+  it("通常時は自動投稿の状態をスイッチだけで示し、有効化の失敗は表示する", async () => {
+    const toggle = find<HTMLInputElement>('#automatic[role="switch"]');
+    const status = find("#automatic-status");
+    expect(toggle.checked).toBe(false);
+    expect(status.hidden).toBe(true);
+
+    await connect();
+    await enableAutomatic();
+    expect(status.hidden).toBe(true);
+    expect(status.textContent).toBe("");
+
+    toggle.click();
+    expect(toggle.checked).toBe(false);
+    expect(status.hidden).toBe(true);
+
+    const error = "自動投稿を有効にできませんでした。";
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "set_automatic" && args?.enabled) throw new Error(error);
+      return desktopCommand(command, args);
+    });
+    toggle.click();
+    const notification = find("#send-status");
+    await vi.waitFor(() => expect(notification.textContent).toBe(error));
+    expect(notification.hidden).toBe(false);
+    expect(toggle.checked).toBe(false);
+    expect(status.hidden).toBe(true);
+  });
+
   it("保存済みの ON は次回起動で投稿先を確認してから復元する", async () => {
     confirmSend = true;
     snapshot = { ...initialSnapshot, accountPhoto: "previous-photo" };
@@ -2614,7 +2658,9 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(find<HTMLInputElement>("#stream-url").value).toBe("");
     expect(mocks.invoke).not.toHaveBeenCalledWith("connect_chat", expect.anything());
     expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
-    expect(find("#automatic-status").dataset.active).toBe("false");
+    const status = find("#automatic-status");
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toBe("投稿先の確認待ち");
     snapshot = { ...initialSnapshot, canPost: false, identityKnown: false, account: "" };
     await connect();
 
@@ -2625,10 +2671,12 @@ describe("Voice Live Comment の投稿操作", () => {
     snapshot = { ...initialSnapshot, account: "", accountPhoto: "new-photo" };
     await vi.advanceTimersByTimeAsync(1000);
     expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
+    expect(status.hidden).toBe(false);
     expect(mocks.invoke).not.toHaveBeenCalledWith("set_automatic", expect.anything());
 
     snapshot = { ...initialSnapshot, accountPhoto: "new-photo" };
     await vi.advanceTimersByTimeAsync(1000);
+    expect(status.hidden).toBe(true);
     mocks.recognize("次回起動の候補");
     await vi.waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("submit_comment", {
@@ -2670,7 +2718,8 @@ describe("Voice Live Comment の投稿操作", () => {
     );
     expect(find<HTMLInputElement>("#stream-url").value).toBe("");
     await connect();
-    await vi.waitFor(() => expect(find("#automatic-status").dataset.active).toBe("true"));
+    await vi.waitFor(() => expect(find("#automatic-status").hidden).toBe(true));
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
   });
 
   it("保存済みの ON は接続前に OFF にできる", async () => {
@@ -2720,7 +2769,8 @@ describe("Voice Live Comment の投稿操作", () => {
     await restartDesktop();
     snapshot = { ...initialSnapshot, account: "", accountPhoto };
     await connect();
-    await vi.waitFor(() => expect(find("#automatic-status").dataset.active).toBe("true"));
+    await vi.waitFor(() => expect(find("#automatic-status").hidden).toBe(true));
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
   });
 
   it("投稿先を確認する前に音声認識が停止したら保存済みの ON を解除する", async () => {
@@ -2785,6 +2835,11 @@ describe("Voice Live Comment の投稿操作", () => {
     snapshot = { ...snapshot, epoch: "second" };
     await vi.advanceTimersByTimeAsync(1000);
     expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find("#automatic-status").hidden).toBe(true);
+    expect(find("#send-status").hidden).toBe(false);
+    expect(find("#send-status").textContent).toBe(
+      "投稿先を確認できなくなったため、自動投稿を停止しました。",
+    );
     mocks.recognize("再接続後の候補");
     expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
   });
