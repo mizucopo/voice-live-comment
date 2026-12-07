@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings, type RecognitionSettings, type Settings } from "../src/app-settings.js";
 import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
 import type { DesktopRecognitionSettings, RecognitionState } from "../src/desktop-recognition.js";
+import { createExternalPipeline } from "../src/external-pipeline.js";
 import type { MicrophoneLevels, MicrophoneState } from "../src/microphone-monitor.js";
+import { GoogleSttProvider } from "../src/stt/google-stt-provider.js";
+import { GrokSttProvider } from "../src/stt/grok-stt-provider.js";
+import { Vad } from "../src/vad.js";
+import { MockAudioContext } from "./setup.js";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
@@ -2460,6 +2465,95 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
       ["speak_comment", { text: viewer.text, revision: 1, volume: 100 }],
     ]);
   });
+});
+
+describe.each(["google", "grok"] as const)("%s のクラウド認識と自動投稿", (name) => {
+  const firstPart = "次の配信では";
+  const lastPart = "青葉スタジオを紹介します。";
+  const fullText = firstPart + lastPart;
+  const responseTimeMs = 100;
+
+  class OneSecondVad extends Vad {
+    override readonly SPEECH_END_GRACE_MS = 1000;
+  }
+
+  it.each([
+    { waitMs: 1000, pauseMs: 900, beforeEnd: [], afterEnd: [fullText] },
+    { waitMs: 3000, pauseMs: 900, beforeEnd: [], afterEnd: [fullText] },
+    { waitMs: 1000, pauseMs: 1200, beforeEnd: [firstPart], afterEnd: [firstPart, lastPart] },
+    { waitMs: 3000, pauseMs: 1200, beforeEnd: [], afterEnd: [fullText] },
+  ])(
+    "無音待ち $waitMs ms と文中の間 $pauseMs ms で確定後の投稿を確認する",
+    async ({ waitMs, pauseMs, beforeEnd, afterEnd }) => {
+      confirmSend = true;
+      await connect();
+      await enableAutomatic();
+      const fetchClient = vi.fn<typeof fetch>();
+      for (const text of afterEnd) {
+        fetchClient.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, responseTimeMs));
+          return Response.json(
+            name === "google" ? { results: [{ alternatives: [{ transcript: text }] }] } : { text },
+          );
+        });
+      }
+      const provider =
+        name === "google"
+          ? new GoogleSttProvider("test-key", "ja-JP", fetchClient)
+          : new GrokSttProvider("test-key", "ja-JP", [], fetchClient);
+      provider.onResult(mocks.recognize);
+      const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
+      const pipeline = await createExternalPipeline(provider, {
+        ...(waitMs === 1000 ? { VadClass: OneSecondVad } : {}),
+      });
+
+      try {
+        const processor = createProcessor.mock.results[0];
+        if (processor?.type !== "return") throw new Error("音声入力が初期化されていません");
+        const process = (frame: Float32Array<ArrayBuffer>) => {
+          processor.value.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
+        };
+        const voice = Float32Array.from(
+          { length: 1440 },
+          (_, index) => 0.2 * Math.sin((2 * Math.PI * index) / 48),
+        );
+        const silence = new Float32Array(1440);
+        const speak = () => {
+          for (let index = 0; index < 12; index++) {
+            process(voice);
+            vi.advanceTimersByTime(30);
+          }
+        };
+        const postedTexts = () =>
+          mocks.invoke.mock.calls
+            .filter(([command, args]) => command === "submit_comment" && args?.automatic === true)
+            .map(([, args]) => args?.text);
+
+        speak();
+        process(silence);
+        await vi.advanceTimersByTimeAsync(pauseMs);
+        expect(fetchClient).toHaveBeenCalledTimes(beforeEnd.length);
+        expect(postedTexts()).toEqual(beforeEnd);
+
+        speak();
+        process(silence);
+        await vi.advanceTimersByTimeAsync(waitMs - 1);
+        expect(fetchClient).toHaveBeenCalledTimes(beforeEnd.length);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchClient).toHaveBeenCalledTimes(afterEnd.length);
+        await vi.advanceTimersByTimeAsync(responseTimeMs - 1);
+        expect(postedTexts()).toEqual(beforeEnd);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(postedTexts()).toEqual(afterEnd);
+
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(fetchClient).toHaveBeenCalledTimes(afterEnd.length);
+        expect(postedTexts()).toEqual(afterEnd);
+      } finally {
+        await pipeline.stop();
+      }
+    },
+  );
 });
 
 describe("Voice Live Comment の投稿操作", () => {
