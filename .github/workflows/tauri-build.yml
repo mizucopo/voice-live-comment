@@ -122,8 +122,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.release_tag }}
           RELEASE_ASSET_NAMES: "${{ steps.metadata.outputs.zip_prefix }}-linux-x86_64.zip|${{ steps.metadata.outputs.zip_prefix }}-windows-x64.zip|${{ steps.metadata.outputs.zip_prefix }}-windows-arm64.zip|${{ steps.metadata.outputs.zip_prefix }}-macos-arm64.zip"
+          ZIP_PREFIX: ${{ steps.metadata.outputs.zip_prefix }}
+          IS_PRERELEASE: ${{ steps.metadata.outputs.is_prerelease }}
           INSPECT_DRAFT_RELEASES: "true"
         run: |
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            RELEASE_ASSET_NAMES+="|$ZIP_PREFIX-darwin-aarch64.app.tar.gz|$ZIP_PREFIX-darwin-aarch64.app.tar.gz.sig|latest.json"
+          fi
           set -euo pipefail
 
           git fetch --force --tags
@@ -360,21 +365,26 @@ jobs:
           - platform: linux-x86_64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            updater: false
           - platform: windows-x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
+            updater: false
           - platform: windows-arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
+            updater: false
           - platform: macos-arm64
             runner: macos-latest
             target: aarch64-apple-darwin
+            updater: true
     env:
       RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
       RUST_TARGET: ${{ matrix.target }}
       NATIVE_PR_TARGET: ${{ matrix.target }}
       ARTIFACT_PLATFORM: ${{ matrix.platform }}
       ZIP_PREFIX: ${{ needs.preflight.outputs.zip_prefix }}
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
       - name: Checkout main event commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -433,11 +443,25 @@ jobs:
         run: npm run tauri -- build --target "$RUST_TARGET" --no-bundle
 
       - name: Build macOS application
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && !(matrix.updater && needs.preflight.outputs.is_prerelease == 'false')
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: npm run tauri -- build --target "$RUST_TARGET" --bundles app
+
+      - name: Build signed macOS updater bundle
+        if: runner.os == 'macOS' && matrix.updater && needs.preflight.outputs.is_prerelease == 'false'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Tauri updater signing key is required}"
+          config="$RUNNER_TEMP/tauri-updater-config.json"
+          python -I .github/scripts/tauri-updater.py config "$config"
+          npm run tauri -- build --target "$RUST_TARGET" --bundles app --config "$config"
 
       - name: Create Windows distribution ZIP
         if: runner.os == 'Windows'
@@ -618,11 +642,39 @@ jobs:
             exit 1
           fi
           BASH
+      - name: Stage updater assets
+        if: matrix.updater && needs.preflight.outputs.is_prerelease == 'false'
+        id: updater-assets
+        shell: bash
+        run: python -I .github/scripts/tauri-updater.py stage "$RUNNER_TEMP/tauri-updater-assets"
+
+      - name: Upload updater package
+        if: matrix.updater && needs.preflight.outputs.is_prerelease == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.updater-assets.outputs.package_name }}
+          path: ${{ steps.updater-assets.outputs.package }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Upload updater signature
+        if: matrix.updater && needs.preflight.outputs.is_prerelease == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.updater-assets.outputs.signature_name }}
+          path: ${{ steps.updater-assets.outputs.signature }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
       - name: Upload distribution ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: ${{ env.ZIP_PREFIX }}-${{ matrix.platform }}.zip
           path: ${{ steps.windows-zip.outputs.path || steps.macos-zip.outputs.path || steps.linux-zip.outputs.path }}
           archive: false
+          overwrite: true
           if-no-files-found: error
 
   publish:
@@ -656,11 +708,15 @@ jobs:
           printf 'RELEASE_PLAN_OUTPUT=%s\n' "$RELEASE_PLAN_OUTPUT" >> "$GITHUB_ENV"
           python3 -I .github/scripts/release.py plan
 
+      - name: Install Minisign for updater verification
+        if: needs.preflight.outputs.is_prerelease == 'false'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
       - name: Download distribution ZIPs
         if: needs.preflight.outputs.needs_build == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ${{ needs.preflight.outputs.zip_prefix }}-*.zip
+          pattern: ${{ needs.preflight.outputs.zip_prefix }}-*
           path: ${{ runner.temp }}/release-assets
           merge-multiple: true
           skip-decompress: true
@@ -672,7 +728,7 @@ jobs:
         run: |
           set -euo pipefail
           artifact_dir="$RUNNER_TEMP/release-assets"
-          if [ "$(find "$artifact_dir" -maxdepth 1 -type f | wc -l)" -ne 4 ]; then
+          if [ "$(find "$artifact_dir" -maxdepth 1 -type f -name '*.zip' | wc -l)" -ne 4 ]; then
             echo "::error::Unexpected number of distribution ZIPs."
             exit 1
           fi
@@ -694,6 +750,9 @@ jobs:
           INSPECT_DRAFT_RELEASES: "true"
         run: |
           RELEASE_ASSET_NAMES="$ZIP_PREFIX-linux-x86_64.zip|$ZIP_PREFIX-windows-x64.zip|$ZIP_PREFIX-windows-arm64.zip|$ZIP_PREFIX-macos-arm64.zip"
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            RELEASE_ASSET_NAMES+="|$ZIP_PREFIX-darwin-aarch64.app.tar.gz|$ZIP_PREFIX-darwin-aarch64.app.tar.gz.sig|latest.json"
+          fi
           inspect_release_state() {
             set -euo pipefail
 
@@ -899,6 +958,9 @@ jobs:
             exit 0
           fi
 
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            python -I .github/scripts/tauri-updater.py draft "$RELEASE_RESPONSE"
+          fi
           artifact_dir="$RUNNER_TEMP/release-assets"
           for platform in linux-x86_64 windows-x64 windows-arm64 macos-arm64; do
             asset_name="$ZIP_PREFIX-$platform.zip"
@@ -923,6 +985,10 @@ jobs:
           done
 
           github_release_read --path "/releases/$release_id" > "$RELEASE_RESPONSE"
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            python -I .github/scripts/tauri-updater.py verify-draft "$RELEASE_RESPONSE"
+            github_release_read --path "/releases/$release_id" > "$RELEASE_RESPONSE"
+          fi
           if ! verify_release_assets true; then
             echo "::error::Draft GitHub Release $TAG is not ready for publication."
             exit 1
@@ -945,7 +1011,7 @@ jobs:
     env:
       RELEASE_SHA: ${{ needs.preflight.outputs.release_sha }}
     outputs:
-      promoted: ${{ steps.latest-state.outputs.promote_latest }}
+      promoted: ${{ steps.promote-updater.outputs.promoted }}
     permissions:
       contents: write
     needs: [preflight, publish]
@@ -981,12 +1047,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I .github/scripts/release.py latest
 
-      - name: Mark GitHub Release as latest
+      - name: Install Minisign for updater verification
+        if: steps.latest-state.outputs.promote_latest == 'true'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Verify published updater and mark GitHub Release as latest
+        id: promote-updater
         if: steps.latest-state.outputs.promote_latest == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.latest-state.outputs.release_tag }}
-        run: gh release edit "$TAG" --latest
+          ZIP_PREFIX: ${{ needs.preflight.outputs.zip_prefix }}
+        run: |
+          set -euo pipefail
+          python -I .github/scripts/tauri-updater.py promote "$TAG" >> "$GITHUB_OUTPUT"
 
   notify-homebrew:
     needs: [preflight, promote-latest]
