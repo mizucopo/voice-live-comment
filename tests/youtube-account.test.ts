@@ -4,13 +4,23 @@ import { describe, expect, it, vi } from "vitest";
 
 const source = readFileSync("src-tauri/src/youtube_account.js", "utf8");
 const accountUrl = "https://www.youtube.com/feed/you";
+const channelId = `UC${"1".repeat(22)}`;
+const otherChannelId = `UC${"2".repeat(22)}`;
+
+function signedIn(handle: string | null, identity: string | null = null, channelPending = false) {
+  return { status: "signedIn", handle, identity, channelPending };
+}
+
+const pendingChannel = signedIn(null, null, true);
 
 function accountPage(url = accountUrl, topLevel = true) {
   const window = {
     location: new URL(url),
     top: null as object | null,
-    ytcfg: { get: vi.fn<(key: string) => boolean | undefined>() },
+    ytcfg: { get: (key: string) => config.get(key) },
+    ytInitialData: { responseContext: { mainAppWebResponseContext: { datasyncId: "" } } },
   };
+  const config = new Map<string, boolean | string | undefined>();
   if (topLevel) window.top = window;
   let now = 0;
   document.body.innerHTML = "<ytd-masthead></ytd-masthead>";
@@ -35,12 +45,22 @@ function accountPage(url = accountUrl, topLevel = true) {
         parent,
         `<ytd-active-account-header-renderer><span id="channel-handle">${handle}</span></ytd-active-account-header-renderer>`,
       ),
-    loggedIn: (value: boolean | undefined) => window.ytcfg.get.mockReturnValue(value),
+    loggedIn: (value: boolean | undefined) => config.set("LOGGED_IN", value),
+    account: (value?: string) => config.set("DATASYNC_ID", value),
+    pageAccount: (value: string) => {
+      window.ytInitialData.responseContext.mainAppWebResponseContext.datasyncId = value;
+    },
     tick: (milliseconds: number) => {
       now += milliseconds;
     },
-    read: (): unknown =>
-      runInNewContext(source, { document, window, URL, performance: { now: () => now } }),
+    read: (includeHandle = true): unknown =>
+      runInNewContext(source, {
+        includeHandle,
+        document,
+        window,
+        URL,
+        performance: { now: () => now },
+      }),
   };
 }
 
@@ -64,17 +84,17 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     const clicked = vi.fn();
     page.avatar().addEventListener("click", clicked);
 
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(pendingChannel);
+    expect(page.read()).toEqual(pendingChannel);
     expect(clicked).toHaveBeenCalledTimes(1);
     const menu = page.menu();
     page.tick(1500);
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(pendingChannel);
     expect(clicked).toHaveBeenCalledTimes(1);
     menu.hidden = true;
     for (let poll = 0; poll < 6; poll += 1) {
       page.tick(1500);
-      expect(page.read()).toEqual({ status: "signedIn", handle: null });
+      expect(page.read()).toEqual(pendingChannel);
     }
     expect(clicked).toHaveBeenCalledTimes(3);
   });
@@ -89,15 +109,15 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       '<ytd-account-item-renderer><span id="channel-handle">@別チャンネル</span></ytd-account-item-renderer>',
     );
     page.header("@別の場所", document.body);
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(pendingChannel);
     const previous = page.header("@最初", menu);
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@最初" });
+    expect(page.read()).toEqual(signedIn("@最初"));
     page.header("@次の·チャンネル", menu);
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(signedIn(null));
     previous.hidden = true;
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@次の·チャンネル" });
+    expect(page.read()).toEqual(signedIn("@次の·チャンネル"));
     menu.hidden = true;
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(pendingChannel);
   });
 
   it("選択チャンネルのデータを読み、描画中の古いハンドルが残っていれば保留する", () => {
@@ -109,15 +129,15 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       channelHandle: { simpleText: "@最初" },
     };
     Object.assign(header, { polymerController: { data } });
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@最初" });
+    expect(page.read()).toEqual(signedIn("@最初"));
     header.querySelector("#channel-handle")!.textContent = "@最初";
     data.channelHandle = { simpleText: "@次のチャンネル" };
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(signedIn(null));
     delete data.channelHandle;
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(signedIn(null));
     data.channelHandle = { simpleText: "@次のチャンネル" };
     header.querySelector("#channel-handle")!.textContent = "@次のチャンネル";
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@次のチャンネル" });
+    expect(page.read()).toEqual(signedIn("@次のチャンネル"));
   });
 
   it("選択チャンネルのリンクから同一オリジンの正しいハンドルだけを読む", () => {
@@ -130,7 +150,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       '<span id="manage-account"><a href="/@%E8%A6%96%E8%81%B4%E8%80%85">チャンネルを表示</a></span>',
     );
     const link = header.querySelector("a")!;
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@視聴者" });
+    expect(page.read()).toEqual(signedIn("@視聴者"));
     for (const href of [
       "https://example.net/@example",
       "https://[invalid",
@@ -140,7 +160,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       "/@viewer@example.net",
     ]) {
       link.setAttribute("href", href);
-      expect(page.read()).toEqual({ status: "signedIn", handle: null });
+      expect(page.read()).toEqual(signedIn(null));
     }
     link.setAttribute("href", "/channel/UCexample");
     const navigationEndpoint = {
@@ -148,9 +168,9 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       commandMetadata: { webCommandMetadata: { url: "/channel/UCexample" } },
     };
     Object.assign(header, { data: { manageAccountTitle: { runs: [{ navigationEndpoint }] } } });
-    expect(page.read()).toEqual({ status: "signedIn", handle: "@視聴者" });
+    expect(page.read()).toEqual(signedIn("@視聴者"));
     navigationEndpoint.commandMetadata.webCommandMetadata.url = "/@other";
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(signedIn(null));
   });
 
   it("メールアドレスや別ページをアカウント表示に使わない", () => {
@@ -158,7 +178,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     page.loggedIn(true);
     page.avatar();
     page.header("viewer@example.net");
-    expect(page.read()).toEqual({ status: "signedIn", handle: null });
+    expect(page.read()).toEqual(signedIn(null));
 
     for (const url of [
       "https://consent.youtube.com/",
@@ -173,5 +193,68 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     iframe.loggedIn(false);
     iframe.signIn();
     expect(iframe.read()).toEqual({ status: "checking" });
+  });
+
+  it("通常の確認ではハンドルを読まず、選択中のチャンネルとアカウントを照合する", () => {
+    const page = accountPage();
+    page.loggedIn(true);
+    page.account("101||");
+    page.avatar();
+    const header = page.header("@選択中");
+    const readHandle = vi.fn(() => ({ simpleText: "@選択中" }));
+    const navigationEndpoint = { browseEndpoint: { browseId: channelId } };
+    Object.assign(header, {
+      data: {
+        manageAccountTitle: { runs: [{ navigationEndpoint }] },
+        get channelHandle() {
+          return readHandle();
+        },
+      },
+    });
+
+    expect(page.read(false)).toEqual(signedIn(null, `${channelId}/101||`));
+    expect(readHandle).not.toHaveBeenCalled();
+    expect(page.read()).toEqual(signedIn("@選択中", `${channelId}/101||`));
+    page.account("101||202");
+    expect(page.read(false)).toEqual(signedIn(null, `${channelId}/101||202`));
+
+    const staleLink = page.show(
+      header,
+      `<span id="manage-account"><a href="/channel/${otherChannelId}">チャンネルを表示</a></span>`,
+    );
+    expect(page.read(false)).toEqual(signedIn(null));
+    expect(page.read()).toEqual(signedIn(null));
+    staleLink.remove();
+    navigationEndpoint.browseEndpoint.browseId = otherChannelId;
+    expect(page.read(false)).toEqual(signedIn(null, `${otherChannelId}/101||202`));
+    page.account("viewer@example.com");
+    expect(page.read(false)).toEqual(signedIn(null));
+    page.account();
+    page.pageAccount("101||202");
+    expect(page.read(false)).toEqual(signedIn(null, `${otherChannelId}/101||202`));
+    page.account("101||303");
+    expect(page.read(false)).toEqual(signedIn(null));
+  });
+
+  it("アカウント切り替え候補や別オリジンのリンクでキャッシュを照合しない", () => {
+    const page = accountPage();
+    page.loggedIn(true);
+    page.account("101||");
+    page.avatar();
+    const menu = page.menu();
+    const header = page.header("", menu);
+    page.show(
+      menu,
+      `<ytd-account-item-renderer><a href="/channel/${otherChannelId}">別チャンネル</a></ytd-account-item-renderer>`,
+    );
+    const manage = page.show(
+      header,
+      `<span id="manage-account"><a href="https://example.net/channel/${channelId}">チャンネルを表示</a></span>`,
+    );
+    expect(page.read(false)).toEqual(signedIn(null));
+    manage.querySelector("a")!.setAttribute("href", `/channel/${channelId}`);
+    expect(page.read(false)).toEqual(signedIn(null, `${channelId}/101||`));
+    page.header("@別チャンネル", menu);
+    expect(page.read(false)).toEqual(signedIn(null));
   });
 });
