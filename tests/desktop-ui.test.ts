@@ -898,8 +898,10 @@ describe("メイン画面の設定", () => {
     const status = find("#microphone-status");
     const recognitionStatus = find("#recognition-status");
     const start = find<HTMLButtonElement>("#toggle-recognition");
-    expect(status.hidden).toBe(true);
-    expect(recognitionStatus.hidden).toBe(true);
+    expect(status.hidden).toBe(false);
+    expect(recognitionStatus.hidden).toBe(false);
+    expect(status.textContent).toBe("");
+    expect(recognitionStatus.textContent).toBe("");
     expect(start.textContent?.trim()).toBe("認識を開始");
     expect(threshold.hidden).toBe(false);
 
@@ -915,13 +917,15 @@ describe("メイン画面の設定", () => {
     expect(recognitionLevel.value).toBeLessThan(sameLevel);
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
+    mocks.recognitionState("starting");
+    expect(recognitionStatus.textContent).toBe("マイクを開いています");
     mocks.recognitionState("listening");
-    expect(status.hidden).toBe(true);
-    expect(recognitionStatus.hidden).toBe(false);
+    expect(status.textContent).toBe("");
+    expect(recognitionStatus.textContent).toBe("認識中");
     const measuredLevel = recognitionLevel.value;
     mocks.recognitionState("idle");
-    expect(status.hidden).toBe(true);
-    expect(recognitionStatus.hidden).toBe(true);
+    expect(status.textContent).toBe("");
+    expect(recognitionStatus.textContent).toBe("");
     expect(start.textContent).toBe("認識を開始");
     expect(recognitionLevel.value).toBe(measuredLevel);
     mocks.microphoneLevels({ microphone: 0, recognition: 0 });
@@ -1009,7 +1013,7 @@ describe("メイン画面の設定", () => {
     expect(slider.valueAsNumber).toBe(0.01);
     expect(settings.recognition.threshold).toBe("0.01");
     expect(mocks.startRecognition).not.toHaveBeenCalled();
-    expect(find("#recognition-status").hidden).toBe(true);
+    expect(find("#recognition-status").textContent).toBe("");
   });
 
   it("起動時の許可拒否を示し、更新で保存済みのマイクを復元できる", async () => {
@@ -1029,7 +1033,7 @@ describe("メイン画面の設定", () => {
 
     const refresh = find<HTMLButtonElement>("#refresh-mics");
     refresh.click();
-    await vi.waitFor(() => expect(status.hidden).toBe(true));
+    await vi.waitFor(() => expect(status.textContent).toBe(""));
     expect(microphone.value).toBe("");
     expect(localStorage.getItem("microphone")).toBe("usb");
 
@@ -1093,7 +1097,7 @@ describe("メイン画面の設定", () => {
     expect(mocks.stopRecognition).toHaveBeenCalledOnce();
     expect(mocks.invoke).toHaveBeenCalledWith("cancel_speech", { revision: expect.any(Number) });
     expect(mocks.invoke).toHaveBeenCalledWith("set_recognition_active", { active: false });
-    expect(find("#recognition-status").hidden).toBe(true);
+    expect(find("#recognition-status").textContent).toBe("");
     mocks.toggleRecognition?.();
     mocks.recognize("誤認識");
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("");

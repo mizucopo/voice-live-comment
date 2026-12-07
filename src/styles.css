@@ -519,7 +519,13 @@ button.icon-button {
   max-width: min(19rem, 100%);
 }
 
-#recognition-status::before {
+/* Keep empty live regions available without reserving layout space. */
+#microphone-status:empty,
+#recognition-status:empty {
+  position: absolute;
+}
+
+#recognition-status:not(:empty)::before {
   content: "";
   display: inline-block;
   width: 0.58rem;

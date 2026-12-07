@@ -218,15 +218,12 @@ const speechQueue = new ReadoutQueue(
 const recognition = new DesktopRecognition(
   {
     onStateChange: (state) => {
-      showMessage(
-        recognitionStatus,
-        {
-          idle: "",
-          starting: "マイクを開いています",
-          listening: "認識中",
-          stopping: "停止しています",
-        }[state],
-      );
+      recognitionStatus.textContent = {
+        idle: "",
+        starting: "マイクを開いています",
+        listening: "認識中",
+        stopping: "停止しています",
+      }[state];
       recognitionStatus.dataset.active = String(state === "listening");
       recognitionButton.textContent =
         state === "idle" || state === "stopping" ? "認識を開始" : "認識を停止";
@@ -306,7 +303,7 @@ function updateMicrophoneStatus(): void {
     unavailable: "マイクを利用できません",
   };
   microphoneStatus.dataset.state = microphoneState;
-  showMessage(microphoneStatus, messages[microphoneState]);
+  microphoneStatus.textContent = messages[microphoneState];
 }
 
 function scoringEnabled(): boolean {
