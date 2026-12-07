@@ -46,7 +46,8 @@ it("uses the selected microphone without a key and forwards only audible final r
     cloud,
   );
 
-  await recognition.start(settings);
+  let threshold = 0.05;
+  await recognition.start({ ...settings, readVolumeThreshold: () => threshold });
   expect(recognition.state).toBe("listening");
   expect(mockGetUserMedia).toHaveBeenCalledWith({
     audio: {
@@ -68,13 +69,34 @@ it("uses the selected microphone without a key and forwards only audible final r
     });
   };
   emitFrame(0.001);
+  threshold = 0;
   channel?.notify({ type: "final", text: "小さい声", from: 0, to: 0.08 });
+  expect(onResult).not.toHaveBeenCalled();
+  threshold = 0.05;
   emitFrame(0.4);
   emitFrame(0.4);
   emitFrame(0.4);
   channel?.notify({ type: "partial", text: "暫定結果", from: 0.08, to: 0.34 });
   channel?.notify({ type: "final", text: "確定結果", from: 0.08, to: 0.34 });
   expect(onResult.mock.calls).toEqual([["確定結果"]]);
+
+  threshold = 0.2;
+  emitFrame(0.18);
+  emitFrame(0.18);
+  emitFrame(0.18);
+  threshold = 0.05;
+  channel?.notify({ type: "final", text: "変更前の小さい声", from: 0.35, to: 0.59 });
+  expect(onResult).toHaveBeenCalledTimes(1);
+  emitFrame(0.18);
+  emitFrame(0.18);
+  emitFrame(0.18);
+  threshold = 0.2;
+  channel?.notify({ type: "final", text: "低いしきい値での発話", from: 0.6, to: 0.84 });
+  threshold = 0;
+  emitFrame(0.001);
+  threshold = 0.2;
+  channel?.notify({ type: "final", text: "無効の間の発話", from: 0.86, to: 0.93 });
+  expect(onResult.mock.calls).toEqual([["確定結果"], ["低いしきい値での発話"], ["無効の間の発話"]]);
   expect(mocks.invoke).toHaveBeenCalledWith("apple_feed", {
     revision: 41,
     samples: expect.any(Array),
@@ -95,7 +117,7 @@ it("uses the selected microphone without a key and forwards only audible final r
   await recognition.start(settings);
   expect(mockGetUserMedia).toHaveBeenCalledOnce();
   first?.notify({ type: "final", text: "停止後の結果", from: 0.08, to: 0.34 });
-  expect(onResult).toHaveBeenCalledTimes(1);
+  expect(onResult).toHaveBeenCalledTimes(3);
   expect(onError).not.toHaveBeenCalled();
   await recognition.close();
 });

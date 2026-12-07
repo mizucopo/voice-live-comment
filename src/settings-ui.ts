@@ -21,6 +21,7 @@ import {
   type TestResult,
 } from "./app-settings.js";
 import { scoreCriteriaError, scoreEndpointError, scoreModelError } from "./jev-score.js";
+import { formatRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
 import { isValidDictionary } from "./utils/text.js";
 
 type Service = TestConfig["service"];
@@ -409,7 +410,7 @@ export function initializeSettingsDialog({
         let error: string | undefined;
         if (name === "language") error = languageError(value);
         if (name === "threshold" && (!value || !field.validity.valid)) {
-          error = "認識音量しきい値は 0〜1 の範囲で 0.01 刻みで入力してください。";
+          error = "認識音量しきい値は 0〜0.20 の範囲で 0.01 刻みで入力してください。";
         }
         if (name === "dictionary" && !isValidDictionary(value)) {
           error = "カスタム辞書は 1 行ずつ「誤認識→正しい表記」の形式で入力してください。";
@@ -803,7 +804,9 @@ export function initializeSettingsDialog({
       onBansChanged?.(settings);
       renderBannedUsers(settings.bannedUsers);
       for (const name of Object.keys(detailFields) as RecognitionDetail[]) {
-        detailFields[name].value = settings.recognition[name];
+        const value = settings.recognition[name];
+        detailFields[name].value =
+          name === "threshold" ? formatRecognitionVolumeThreshold(Number.parseFloat(value)) : value;
       }
       api.google.key.value = settings.recognition.googleKey;
       api.grok.key.value = settings.recognition.grokKey;

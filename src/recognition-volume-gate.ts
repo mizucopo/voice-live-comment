@@ -68,10 +68,9 @@ type ProcessFrameOptions = {
 };
 
 export class RecognitionVolumeGate {
-  readonly threshold: number;
-  readonly isDisabled: boolean;
   readonly targetDurationMs: number;
   private readonly now: () => number;
+  private currentThreshold: number;
   private aboveThresholdMs: number;
   private lastTargetSpeechAtMs: number | null;
 
@@ -80,12 +79,27 @@ export class RecognitionVolumeGate {
     recognitionTargetDurationMs = DEFAULT_RECOGNITION_TARGET_DURATION_MS,
     now = () => Date.now(),
   }: RecognitionVolumeGateOptions = {}) {
-    this.threshold = normalizeRecognitionVolumeThreshold(recognitionVolumeThreshold);
-    this.isDisabled = this.threshold === DISABLED_RECOGNITION_VOLUME_THRESHOLD;
+    this.currentThreshold = normalizeRecognitionVolumeThreshold(recognitionVolumeThreshold);
     this.targetDurationMs = recognitionTargetDurationMs;
     this.now = now;
     this.aboveThresholdMs = 0;
     this.lastTargetSpeechAtMs = null;
+  }
+
+  get threshold(): number {
+    return this.currentThreshold;
+  }
+
+  get isDisabled(): boolean {
+    return this.threshold === DISABLED_RECOGNITION_VOLUME_THRESHOLD;
+  }
+
+  setThreshold(value: number): void {
+    const threshold = normalizeRecognitionVolumeThreshold(value);
+    if (threshold === this.currentThreshold) return;
+    this.currentThreshold = threshold;
+    // A partial streak measured against the previous threshold cannot qualify future frames.
+    this.aboveThresholdMs = 0;
   }
 
   processFrame(

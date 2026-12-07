@@ -22,7 +22,7 @@ import { DesktopRecognition } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
-import { normalizeRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
+import { meterLevel, RecognitionThresholdSlider } from "./recognition-threshold-slider.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
@@ -41,7 +41,6 @@ const ACCOUNT_RETRY_MS = 1000;
 const ACCOUNT_CHECK_LIMIT = 12;
 const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
 const COMMENT_LENGTH = 200;
-const METER_DISPLAY_GAIN = 100;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
 const DESTINATION_FINGERPRINT = /^[a-f0-9]{64}$/u;
 
@@ -95,7 +94,17 @@ let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
 
 const microphoneLevel = element<HTMLMeterElement>("#microphone-level");
 const recognitionLevel = element<HTMLMeterElement>("#recognition-level");
-const recognitionThreshold = element("#recognition-threshold");
+const recognitionThresholdInput = element<HTMLInputElement>("#recognition-threshold");
+const recognitionThreshold = new RecognitionThresholdSlider(
+  recognitionThresholdInput,
+  element("#recognition-threshold-marker"),
+  element("#recognition-threshold-status"),
+  async (threshold) => {
+    if (isTauri()) {
+      await invoke("save_recognition_threshold", { hundredths: Math.round(threshold * 100) });
+    }
+  },
+);
 const microphoneStatus = element("#microphone-status");
 const recognitionStatus = element("#recognition-status");
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
@@ -224,21 +233,6 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function meterLevel(rms: number): number {
-  if (!Number.isFinite(rms) || rms <= 0) return 0;
-  return Math.log1p(Math.min(rms, 1) * METER_DISPLAY_GAIN) / Math.log1p(METER_DISPLAY_GAIN);
-}
-
-function recognitionThresholdValue(settings: Settings["recognition"]): number {
-  return normalizeRecognitionVolumeThreshold(Number.parseFloat(settings.threshold));
-}
-
-function updateRecognitionThreshold(): void {
-  const threshold = recognitionThresholdValue(appSettings.recognition);
-  recognitionThreshold.hidden = threshold === 0;
-  recognitionThreshold.style.insetInlineStart = `${String(meterLevel(threshold) * 100)}%`;
-}
-
 function setMicrophoneState(state: MicrophoneState): void {
   microphoneState = state;
   if (state !== "active") {
@@ -295,7 +289,6 @@ function applySettings(next: Settings): void {
   }
   updateScoreLamp();
   updateRecognitionControls();
-  updateRecognitionThreshold();
   showMessage(
     settingsError,
     next.credentialError ? "OS の認証情報保管にアクセスできません。設定を確認してください。" : "",
@@ -305,6 +298,7 @@ function applySettings(next: Settings): void {
 async function initializeSettings(): Promise<void> {
   try {
     const settings = await loadSettings(true);
+    recognitionThreshold.setValue(settings.recognition.threshold);
     applyBans(settings);
     applySettings(settings);
     restoreProvider();
@@ -1051,7 +1045,7 @@ async function startRecognition(): Promise<void> {
       provider: selectedProvider,
       apiKey: key,
       language: language.trim() || "ja-JP",
-      recognitionVolumeThreshold: recognitionThresholdValue(current),
+      readVolumeThreshold: () => recognitionThreshold.value,
       boostPhrases: wordBoost
         .split("\n")
         .map((word) => word.trim())
@@ -1068,6 +1062,7 @@ async function startRecognition(): Promise<void> {
 }
 
 async function pauseForSettings(): Promise<void> {
+  const savedThreshold = recognitionThreshold.finishPendingSave();
   settingsActivity = {
     resumeRecognition: recognition.state === "listening",
   };
@@ -1083,11 +1078,15 @@ async function pauseForSettings(): Promise<void> {
   await pendingRecognitionStart;
   await releasingRecognitionSettings;
   await settingsReady;
+  await savedThreshold;
 }
 
 function resumeAfterSettings(next: Settings | undefined): void {
   const paused = settingsActivity;
-  if (next) applySettings(next);
+  if (next) {
+    recognitionThreshold.setValue(next.recognition.threshold);
+    applySettings(next);
+  }
   settingsActivity = undefined;
   // Chrome may have seen rows during settings that will only reach the UI on the next poll.
   chat.skipReadoutThrough(Date.now());
@@ -1201,7 +1200,9 @@ updateControls();
 const automaticDestinationReady = loadAutomaticDestination();
 const settingsReady = isTauri() ? initializeSettings() : Promise.resolve();
 updateScoreLamp();
-updateRecognitionThreshold();
 updateMicrophoneStatus();
 void populateMicrophones();
 void refreshAppleModel();
+void settingsReady.then(() => {
+  recognitionThresholdInput.disabled = false;
+});
