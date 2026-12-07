@@ -153,6 +153,11 @@ fn google_sign_in(url: &Url) -> bool {
         && (url.path().starts_with("/v3/signin/") || url.path().starts_with("/signin/v2/"))
 }
 
+fn google_session_redirect(url: &Url) -> bool {
+    (at_host(url, GOOGLE) || at_host(url, "accounts.youtube.com"))
+        && matches!(url.path(), "/SetSID" | "/accounts/SetSID")
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Frame {
@@ -211,13 +216,11 @@ impl LoginFlow {
         match self {
             Self::Google
                 if destination.callback(&url)
-                    && from
-                        .as_ref()
-                        .is_some_and(|url| at_host(url, GOOGLE) && url.path() == "/SetSID") =>
+                    && from.as_ref().is_some_and(google_session_redirect) =>
             {
                 *self = request.map_or(Self::Waiting, |id| Self::Callback(id.to_owned()));
             }
-            Self::Google if at_host(&url, GOOGLE) => {}
+            Self::Google if at_host(&url, GOOGLE) || google_session_redirect(&url) => {}
             Self::Callback(id)
                 if request == Some(id.as_str())
                     && destination.returned(&url)
@@ -446,13 +449,14 @@ mod tests {
             );
         }
 
-        fn redirected(&self, flow: &mut LoginFlow) {
+        fn redirected(&self, flow: &mut LoginFlow, session_setter: &str) {
             self.navigate(
                 flow,
                 "return-request",
-                "https://accounts.google.com/SetSID",
-                &self.callback,
+                "https://accounts.google.com/CheckCookie",
+                session_setter,
             );
+            self.navigate(flow, "return-request", session_setter, &self.callback);
             self.navigate(flow, "return-request", &self.callback, &self.returned.url);
         }
     }
@@ -471,7 +475,7 @@ mod tests {
         flow.document(&attempt.destination, &challenge);
         assert!(!flow.returned(&attempt.destination, &challenge));
 
-        attempt.redirected(&mut flow);
+        attempt.redirected(&mut flow, "https://accounts.youtube.com/accounts/SetSID");
         flow.document(&attempt.destination, &attempt.returned);
         assert!(flow.returned(&attempt.destination, &attempt.returned));
 
@@ -484,7 +488,7 @@ mod tests {
     fn saved_session_and_cancellation_cannot_close_the_browser() {
         let attempt = Attempt::new();
         let mut flow = LoginFlow::Waiting;
-        attempt.redirected(&mut flow);
+        attempt.redirected(&mut flow, "https://accounts.youtube.com/SetSID");
         assert!(!flow.returned(&attempt.destination, &attempt.returned));
 
         flow.document(&attempt.destination, &attempt.google);
@@ -513,7 +517,7 @@ mod tests {
         let other = Attempt::new();
         let mut flow = LoginFlow::Waiting;
         flow.document(&attempt.destination, &other.google);
-        attempt.redirected(&mut flow);
+        attempt.redirected(&mut flow, "https://accounts.google.com/SetSID");
         assert!(!flow.returned(&attempt.destination, &attempt.returned));
 
         flow.document(&attempt.destination, &attempt.google);
@@ -571,7 +575,7 @@ mod tests {
         });
         let mut flow = LoginFlow::Waiting;
         flow.document(&attempt.destination, &attempt.google);
-        attempt.redirected(&mut flow);
+        attempt.redirected(&mut flow, "https://accounts.google.com/SetSID");
         let mut page = LoginPage {
             cdp: Cdp::connect((port, "/devtools/browser/abcdef".into())).unwrap(),
             attached: "login-session".into(),
