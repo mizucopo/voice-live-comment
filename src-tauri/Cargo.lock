@@ -4442,9 +4442,9 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-fs"
-version = "2.7.1"
+version = "2.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d58eb1d4984e535f47a642ffec09a2da6f5c18a12b5902d12126cb7626d628b"
+checksum = "4a1649dc7e9429b2f32164fb6614abff8bc10ed8802fa186cef72df4276eed20"
 dependencies = [
  "anyhow",
  "dunce",
@@ -4481,9 +4481,9 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-http"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c278945f30912c8c32728265c66d16ca1b139509c4874d00579f5c8c5276605a"
+checksum = "7620ee481cef3c8a9a2ca25b30c430439e725b849bb6085fcb883ff7ed577136"
 dependencies = [
  "bytes",
  "cookie_store",
