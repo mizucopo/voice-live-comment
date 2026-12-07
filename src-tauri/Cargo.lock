@@ -4873,6 +4873,7 @@ dependencies = [
  "tungstenite",
  "unicode-segmentation",
  "url",
+ "uuid",
 ]
 
 [[package]]

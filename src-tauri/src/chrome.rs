@@ -14,6 +14,9 @@ use std::{
 use tungstenite::{Message, WebSocket};
 use url::Url;
 
+mod login;
+use login::LoginWindow;
+
 const BRIDGE: &str = include_str!("youtube_chat.js");
 const ACCOUNT_PROBE: &str = include_str!("youtube_account.js");
 const ACCOUNT_URL: &str = "https://www.youtube.com/feed/you";
@@ -124,11 +127,15 @@ enum DraftStatus {
 
 impl Chrome {
     pub fn open_login(&mut self, profile: &Path) -> Result<(), String> {
-        if self.login_running()? {
+        let previous_lock = self.take_exited_login()?;
+        if self.login.is_some() {
             return Ok(());
         }
         self.disconnect();
-        let profile_lock = lock_profile(profile)?;
+        let profile_lock = match previous_lock {
+            Some(lock) => lock,
+            None => lock_profile(profile)?,
+        };
         if let Some(endpoint) = fs::read_to_string(profile.join("DevToolsActivePort"))
             .ok()
             .as_deref()
@@ -138,14 +145,10 @@ impl Chrome {
             return Err("以前の専用 Chrome を終了してから、ログイン画面を開いてください。".into());
         }
 
-        let process = start_chrome(profile, &["--new-window", "https://www.youtube.com/signin"])?;
-        self.login = Some(LoginWindow {
-            process,
-            _profile_lock: profile_lock,
-        });
+        self.login = Some(LoginWindow::start(profile, profile_lock)?);
         // A launch forwarded to an already running Chrome process exits immediately.
         thread::sleep(Duration::from_millis(300));
-        if !self.login_running()? {
+        if self.take_exited_login()?.is_some() {
             return Err("ログイン用の専用 Chrome を確認できません。以前の専用ウィンドウを終了してから開き直してください。".into());
         }
         Ok(())
@@ -153,7 +156,8 @@ impl Chrome {
 
     pub fn connect(&mut self, profile: &Path, url: &str) -> Result<String, String> {
         let video_id = video_id(url)?;
-        if self.login_running()? {
+        let previous_lock = self.take_exited_login()?;
+        if self.login.is_some() {
             return Err(if cfg!(target_os = "macos") {
                 "ログイン用の専用 Chrome を選び、⌘Q で終了してから接続してください。".into()
             } else {
@@ -162,7 +166,7 @@ impl Chrome {
         }
         let target = youtube_watch_url(&video_id);
         self.disconnect();
-        let mut session = Session::start(profile, video_id)?;
+        let mut session = Session::start(profile, previous_lock, video_id)?;
         session.open(&target)?;
         self.session = Some(session);
         Ok(target)
@@ -174,7 +178,9 @@ impl Chrome {
     }
 
     pub fn account(&mut self, profile: &Path, request_id: u32) -> Result<AccountStatus, String> {
-        if self.login_running()? {
+        let previous_lock = self.take_exited_login()?;
+        if let Some(login) = &mut self.login {
+            login.poll();
             return Ok(AccountStatus::LoginWindowOpen);
         }
         if let Some(session) = &mut self.session {
@@ -182,7 +188,7 @@ impl Chrome {
         }
         let mut browser = match self.account_browser.take() {
             Some(browser) => browser,
-            None => HeadlessChrome::start(profile)?,
+            None => HeadlessChrome::start(profile, previous_lock)?,
         };
         let result = browser.account(request_id);
         if result.is_ok() {
@@ -191,15 +197,13 @@ impl Chrome {
         result
     }
 
-    fn login_running(&mut self) -> Result<bool, String> {
-        let Some(login) = self.login.as_mut() else {
-            return Ok(false);
-        };
-        if login.process.try_wait().map_err(chrome_error)?.is_none() {
-            return Ok(true);
+    fn take_exited_login(&mut self) -> Result<Option<File>, String> {
+        if let Some(login) = &mut self.login
+            && login.has_exited()?
+        {
+            return Ok(self.login.take().map(LoginWindow::into_profile_lock));
         }
-        self.login = None;
-        Ok(false)
+        Ok(None)
     }
 
     pub fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
@@ -334,11 +338,6 @@ fn start_chrome(profile: &Path, args: &[&str]) -> Result<Child, String> {
         .map_err(chrome_error)
 }
 
-struct LoginWindow {
-    process: Child,
-    _profile_lock: File,
-}
-
 struct HeadlessChrome {
     process: Child,
     cdp: Option<Cdp>,
@@ -347,8 +346,11 @@ struct HeadlessChrome {
 }
 
 impl HeadlessChrome {
-    fn start(profile: &Path) -> Result<Self, String> {
-        let profile_lock = lock_profile(profile)?;
+    fn start(profile: &Path, previous_lock: Option<File>) -> Result<Self, String> {
+        let profile_lock = match previous_lock {
+            Some(lock) => lock,
+            None => lock_profile(profile)?,
+        };
         let port_file = profile.join("DevToolsActivePort");
         let previous = fs::read_to_string(&port_file).ok();
         let process = start_chrome(
@@ -524,8 +526,12 @@ struct Session {
 }
 
 impl Session {
-    fn start(profile: &Path, video_id: String) -> Result<Self, String> {
-        let mut browser = HeadlessChrome::start(profile)?;
+    fn start(
+        profile: &Path,
+        previous_lock: Option<File>,
+        video_id: String,
+    ) -> Result<Self, String> {
+        let mut browser = HeadlessChrome::start(profile, previous_lock)?;
         let page = attach_page(browser.cdp()?, false).map_err(chrome_error)?;
         Ok(Self {
             browser,
@@ -737,6 +743,16 @@ impl Cdp {
         parameters: Value,
         session: Option<&str>,
     ) -> Result<T, String> {
+        self.call_with_events(method, parameters, session, |_| {})
+    }
+
+    fn call_with_events<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        parameters: Value,
+        session: Option<&str>,
+        mut event: impl FnMut(&Value),
+    ) -> Result<T, String> {
         let id = self.dispatch(method, parameters, session)?;
         let deadline = Instant::now() + CDP_TIMEOUT;
         while Instant::now() < deadline {
@@ -745,6 +761,9 @@ impl Cdp {
                 let mut response: Value =
                     serde_json::from_str(message.as_str()).map_err(|error| error.to_string())?;
                 if response["id"].as_u64() != Some(id) {
+                    if response["sessionId"].as_str() == session {
+                        event(&response);
+                    }
                     continue;
                 }
                 if let Some(error) = response["error"]["message"].as_str() {

@@ -420,7 +420,10 @@ function renderAccount(account: AccountStatus): void {
     indicator.dataset.status = status;
   }
   if (account.status === "loginWindowOpen" && !wasLoginWindowOpen) {
-    showMessage(loginFeedback, "アカウントの操作が終わったら、専用 Chrome を終了してください。");
+    showMessage(
+      loginFeedback,
+      "ログインが確認できると専用 Chrome が閉じます。閉じないときは手動で終了してください。",
+    );
   } else if (account.status !== "loginWindowOpen" && wasLoginWindowOpen) {
     showMessage(loginFeedback);
   }

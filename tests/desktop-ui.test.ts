@@ -1403,7 +1403,7 @@ describe("YouTube アカウントの状態表示", () => {
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログイン用 Chrome を使用中");
-    expect(find("#login-feedback").textContent).toContain("専用 Chrome を終了してください");
+    expect(find("#login-feedback").textContent).toContain("閉じないときは手動で終了");
     focusWindow();
     expectStatus("ログイン用 Chrome を使用中");
     finishCheck({ status: "signedIn", handle: "@original" });
