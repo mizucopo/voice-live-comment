@@ -24,13 +24,19 @@ const ACCOUNT_LOAD_TIMEOUT: Duration = Duration::from_secs(8);
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const CDP_TIMEOUT: Duration = Duration::from_secs(2);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+const WATCH_EVALUATION_FAILURE_LIMIT: u8 = 3;
 
 #[derive(Default)]
 pub struct Chrome {
     session: Option<Session>,
-    pending_watch: Option<(Session, Instant)>,
+    pending_watch: Option<PendingWatch>,
     account_browser: Option<HeadlessChrome>,
     login: Option<LoginWindow>,
+}
+
+struct PendingWatch {
+    session: Session,
+    evaluation_failures: u8,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -197,8 +203,8 @@ impl Chrome {
                 .browser
                 .into_profile_lock());
         }
-        if let Some((watch, _)) = self.pending_watch.take() {
-            return Ok(watch.browser.into_profile_lock());
+        if let Some(watch) = self.pending_watch.take() {
+            return Ok(watch.session.browser.into_profile_lock());
         }
         match (self.account_browser.take(), previous_lock) {
             (Some(browser), _) => Ok(browser.into_profile_lock()),
@@ -240,9 +246,9 @@ impl Chrome {
         {
             return session.browser.account(request_id, include_handle);
         }
-        if let Some((watch, _)) = &mut self.pending_watch {
-            let result = watch.browser.account(request_id, include_handle);
-            if matches!(result, Ok(AccountStatus::SignedOut) | Err(_)) {
+        if let Some(watch) = &mut self.pending_watch {
+            let result = watch.session.browser.account(request_id, include_handle);
+            if matches!(result, Ok(AccountStatus::SignedOut)) {
                 self.pending_watch = None;
             }
             return result;
@@ -259,7 +265,10 @@ impl Chrome {
             if let Ok(mut watch) = Session::start(browser, guest.video_id.clone())
                 && watch.resume_watch(&guest.last_title).is_ok()
             {
-                self.pending_watch = Some((watch, Instant::now() + ACCOUNT_LOAD_TIMEOUT));
+                self.pending_watch = Some(PendingWatch {
+                    session: watch,
+                    evaluation_failures: 0,
+                });
             }
             return result;
         }
@@ -279,15 +288,21 @@ impl Chrome {
     }
 
     pub fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
-        if let Some((mut watch, expires)) = self.pending_watch.take()
-            && Instant::now() < expires
-            && let Ok(snapshot) = watch.snapshot()
-        {
-            if snapshot.ready && !snapshot.signed_out {
-                self.session = Some(watch);
-                return Ok(snapshot);
+        if let Some(watch) = &mut self.pending_watch {
+            match watch.session.snapshot() {
+                Ok(snapshot) if snapshot.ready && !snapshot.signed_out => {
+                    self.session = self.pending_watch.take().map(|watch| watch.session);
+                    return Ok(snapshot);
+                }
+                Ok(_) => watch.evaluation_failures = 0,
+                Err(_) => {
+                    // A navigation can replace the execution context between polls.
+                    watch.evaluation_failures += 1;
+                    if watch.evaluation_failures >= WATCH_EVALUATION_FAILURE_LIMIT {
+                        self.pending_watch = None;
+                    }
+                }
             }
-            self.pending_watch = Some((watch, expires));
         }
         let Some(session) = self.session.as_mut() else {
             return Ok(ChatSnapshot::default());
@@ -993,11 +1008,17 @@ fn expression(action: &str, video_id: &str, data: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCOUNT_LOAD_TIMEOUT, AccountPage, AccountStatus, Cdp, Chrome, Page, lock_profile,
-        read_endpoint, video_id,
+        ACCOUNT_LOAD_TIMEOUT, AccountPage, AccountStatus, Cdp, ChatSnapshot, Chrome,
+        HeadlessChrome, Page, PendingWatch, Session, lock_profile, read_endpoint, video_id,
     };
     use serde_json::{Value, json};
-    use std::{fs, net::TcpListener, thread, time::Instant};
+    use std::{
+        fs,
+        net::TcpListener,
+        process::{Command, Stdio},
+        thread,
+        time::Instant,
+    };
     use tungstenite::{Message, accept};
 
     #[test]
@@ -1084,6 +1105,79 @@ mod tests {
         assert!(Chrome::default().logout(&profile).is_err());
         assert!(profile.is_symlink());
         assert!(normal_chrome.is_dir());
+    }
+
+    #[test]
+    fn keeps_pending_watch_until_its_chat_is_ready_and_signed_in() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let mut socket = accept(listener.accept().unwrap().0).unwrap();
+            for state in [
+                Some((false, false)),
+                None,
+                Some((true, true)),
+                Some((true, false)),
+            ] {
+                let request: Value =
+                    serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], "Runtime.evaluate");
+                assert_eq!(request["sessionId"], "pending-watch");
+                let response = if let Some((ready, signed_out)) = state {
+                    let snapshot = ChatSnapshot {
+                        ready,
+                        signed_out,
+                        can_post: ready && !signed_out,
+                        epoch: "signed-in-epoch".into(),
+                        ..ChatSnapshot::default()
+                    };
+                    json!({ "id": request["id"], "result": { "result": { "value": snapshot } } })
+                } else {
+                    json!({ "id": request["id"], "error": { "message": "Execution context was destroyed." } })
+                };
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .unwrap();
+            }
+        });
+        let process = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let cdp = Cdp::connect((port, "/devtools/browser/abcdef".into())).unwrap();
+        let mut chrome = Chrome {
+            pending_watch: Some(PendingWatch {
+                session: Session {
+                    browser: HeadlessChrome {
+                        process,
+                        cdp: Some(cdp),
+                        account: None,
+                        profile_lock: None,
+                    },
+                    guest_profile: None,
+                    attached: "pending-watch".into(),
+                    video_id: "abcdefghijk".into(),
+                    last_title: "配信タイトル".into(),
+                    loading_watch_until: Some(Instant::now() - ACCOUNT_LOAD_TIMEOUT),
+                    last_posting_epoch: String::new(),
+                    next_draft: 0,
+                },
+                evaluation_failures: 0,
+            }),
+            ..Chrome::default()
+        };
+
+        assert!(!chrome.snapshot().unwrap().ready);
+        assert!(!chrome.snapshot().unwrap().ready);
+        assert!(!chrome.snapshot().unwrap().ready);
+        assert!(chrome.snapshot().unwrap().can_post);
+        assert!(chrome.pending_watch.is_none());
+        assert_eq!(
+            chrome.session.as_ref().unwrap().last_posting_epoch,
+            "signed-in-epoch"
+        );
+        server.join().unwrap();
     }
 
     #[test]

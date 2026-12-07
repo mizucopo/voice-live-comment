@@ -1814,8 +1814,11 @@ describe("YouTube アカウントの状態表示", () => {
     expect(find("#settings-account-status").textContent).toBe(label);
   }
 
-  function expectAccountAction(action?: "login" | "logout"): void {
-    expect(find<HTMLButtonElement>("#open-login").hidden).toBe(action !== "login");
+  function expectAccountAction(action?: "login" | "logout" | "recover"): void {
+    const loginButton = find<HTMLButtonElement>("#open-login");
+    expect(loginButton.hidden).toBe(action !== "login" && action !== "recover");
+    if (action === "login") expect(loginButton.textContent).toBe("Googleログイン");
+    if (action === "recover") expect(loginButton.textContent).toBe("専用 Chrome を開く");
     expect(find<HTMLButtonElement>("#logout").hidden).toBe(action !== "logout");
   }
 
@@ -1851,6 +1854,34 @@ describe("YouTube アカウントの状態表示", () => {
     provideHandle(signedIn("@sample-channel"));
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログイン中：@sample-channel");
+    expectAccountAction("logout");
+  });
+
+  it("アカウントを確認できない場合は専用 Chrome を開いて確認を再開できる", async () => {
+    let finishCheck!: (value: unknown) => void;
+    account = new Promise((resolve) => {
+      finishCheck = resolve;
+    });
+    await openOnDesktop("Macintosh");
+    await openOptions();
+    expectStatus("アカウント確認中");
+    expectAccountAction();
+
+    finishCheck({ status: "unavailable" });
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("アカウントを確認できません");
+    expectAccountAction("recover");
+
+    account = { status: "loginWindowOpen" };
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("open_login");
+    expectStatus("ログイン用 Chrome を使用中");
+    expectAccountAction();
+
+    account = signedIn("@recovered");
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@recovered");
     expectAccountAction("logout");
   });
 

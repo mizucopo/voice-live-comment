@@ -629,8 +629,14 @@ function canLogout(): boolean {
   return accountState === "signedIn" || allowLogoutRetry;
 }
 
+function canOpenLoginBrowser(): boolean {
+  return accountState === "signedOut" || (accountState === "unavailable" && !allowLogoutRetry);
+}
+
 function updateAccountControls(): void {
-  loginButton.hidden = accountState !== "signedOut";
+  const loginLabel = accountState === "unavailable" ? "専用 Chrome を開く" : "Googleログイン";
+  if (loginButton.textContent !== loginLabel) loginButton.textContent = loginLabel;
+  loginButton.hidden = !canOpenLoginBrowser();
   logoutButton.hidden = !canLogout();
   loginButton.disabled = logoutButton.disabled = connecting || changingAccount;
 }
@@ -740,7 +746,7 @@ async function openStream(): Promise<void> {
 }
 
 async function openLogin(): Promise<void> {
-  if (connecting || changingAccount || accountState !== "signedOut") return;
+  if (connecting || changingAccount || !canOpenLoginBrowser()) return;
   changingAccount = true;
   cancelAccountCheck();
   updateControls();
