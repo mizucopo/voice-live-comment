@@ -611,6 +611,27 @@ footer {
   gap: 0.55rem 1rem;
 }
 
+.readout-volume {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+#speech-volume {
+  inline-size: 7rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--primary);
+}
+
+#speech-volume-value {
+  min-inline-size: 4ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
 #score-lamp {
   inline-size: 0.65rem;
   block-size: 0.65rem;
