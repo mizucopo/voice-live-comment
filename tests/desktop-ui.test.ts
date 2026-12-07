@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings, type RecognitionSettings, type Settings } from "../src/app-settings.js";
 import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
-import type { RecognitionState } from "../src/desktop-recognition.js";
+import type { DesktopRecognitionSettings, RecognitionState } from "../src/desktop-recognition.js";
 import type { MicrophoneLevels, MicrophoneState } from "../src/microphone-monitor.js";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   isTauri: false,
-  startRecognition: vi.fn<() => Promise<void>>(),
+  startRecognition: vi.fn<(settings: DesktopRecognitionSettings) => Promise<void>>(),
   stopRecognition: vi.fn<() => Promise<void>>(),
   refreshMicrophones: vi.fn<
     (preferredDeviceId: string) => Promise<{
@@ -85,7 +85,9 @@ let confirmSend: boolean;
 let enableRequest: Promise<void> | undefined;
 let scoreReply: number;
 let settings: Settings;
-let account: { status: string; handle?: string | null } | Promise<unknown>;
+let account:
+  | { status: string; handle?: string | null; accountKey?: string | null; channelPending?: boolean }
+  | Promise<unknown>;
 
 function fingerprint(target: string): string {
   return createHash("sha256").update(target).digest("hex");
@@ -104,6 +106,9 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
     case "load_settings":
     case "set_recognition_active":
       return structuredClone(settings);
+    case "save_recognition_threshold":
+      settings.recognition.threshold = (Number(args?.hundredths) / 100).toFixed(2);
+      return undefined;
     case "save_recognition_settings":
       settings.recognition = {
         ...settings.recognition,
@@ -158,7 +163,7 @@ async function openDesktop(): Promise<void> {
   vi.resetModules();
   const html = readFileSync("index.html", "utf8");
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
-  for (const selector of ["#settings-dialog", "#ban-user-dialog"]) {
+  for (const selector of ["#settings-dialog", "#ban-user-dialog", "#app-update-dialog"]) {
     const dialog = find<HTMLDialogElement>(selector);
     dialog.showModal = () => {
       dialog.open = true;
@@ -237,6 +242,226 @@ afterEach(() => {
   mocks.focusWindow = undefined;
   mocks.toggleRecognition = undefined;
   mocks.microphones = [];
+});
+
+describe("アプリのアップデート", () => {
+  const newRelease = { currentVersion: "3.13.1", version: "3.14.0" };
+
+  it.each([null, new Error("offline")])(
+    "起動時の確認を一度だけ行い、新版がなければ表示しない (%s)",
+    async (result) => {
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command !== "check_app_update") return desktopCommand(command, args);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (result instanceof Error) throw result;
+        return result;
+      });
+      await openOnDesktop("Windows");
+
+      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      await connect();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      expect(
+        mocks.invoke.mock.calls.filter(([command]) => command === "check_app_update"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("配信の切断と進行中の送信が終わるまでダイアログを表示しない", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return newRelease;
+      }
+      if (command === "disconnect_chat") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (command === "submit_comment") {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    await connect();
+    await vi.advanceTimersByTimeAsync(100);
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    expect(dialog.open).toBe(false);
+
+    const draft = find<HTMLTextAreaElement>("#comment");
+    draft.value = "テストコメント";
+    draft.dispatchEvent(new Event("input"));
+    find<HTMLButtonElement>("#send").click();
+    find<HTMLButtonElement>("#disconnect").click();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(find("#connection-status").textContent).toBe("未接続");
+    expect(dialog.open).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dialog.open).toBe(true);
+    expect(find("#app-update-current-version").textContent).toBe(newRelease.currentVersion);
+    expect(find("#app-update-new-version").textContent).toBe(newRelease.version);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+  });
+
+  it("音声認識の停止と設定ロックの解除が終わるまで待つ", async () => {
+    settings.recognition.googleKey = "test-key";
+    settings.recognition.googleVerification = "connected";
+    localStorage.setItem("provider", "google");
+    mocks.startRecognition.mockImplementation(async () => mocks.recognitionState("listening"));
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return newRelease;
+      }
+      if (command === "set_recognition_active" && args?.active === false) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    find<HTMLButtonElement>("#toggle-recognition").click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mocks.startRecognition).toHaveBeenCalledOnce();
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    expect(dialog.open).toBe(false);
+
+    find<HTMLButtonElement>("#toggle-recognition").click();
+    await vi.advanceTimersByTimeAsync(199);
+    expect(dialog.open).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dialog.open).toBe(true);
+
+    mocks.toggleRecognition?.();
+    expect(mocks.startRecognition).toHaveBeenCalledOnce();
+  });
+
+  it.each(["#app-update-later", "#app-update-close", "Escape"])(
+    "あとで・閉じる・Esc は同じ版を次回起動時に再表示する (%s)",
+    async (control) => {
+      mocks.invoke.mockImplementation(async (command, args) =>
+        command === "check_app_update" ? newRelease : desktopCommand(command, args),
+      );
+      await openOnDesktop("Macintosh");
+      const dialog = find<HTMLDialogElement>("#app-update-dialog");
+      expect(dialog.open).toBe(true);
+      if (control === "Escape") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      else find<HTMLButtonElement>(control).click();
+
+      expect(dialog.open).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(dialog.open).toBe(false);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("skip_app_update", expect.anything());
+      expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+      await restartDesktop();
+      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
+    },
+  );
+
+  it("スキップは表示中の版だけを保存し、その後の新版を表示する", async () => {
+    let latest = newRelease.version;
+    let skipped: unknown;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        return latest === skipped ? null : { ...newRelease, version: latest };
+      }
+      if (command === "skip_app_update") skipped = args?.version;
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    find<HTMLButtonElement>("#app-update-skip").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("skip_app_update", { version: latest });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+
+    await restartDesktop();
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+    latest = "3.14.1";
+    await restartDesktop();
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
+    expect(find("#app-update-new-version").textContent).toBe(latest);
+  });
+
+  it("適用直前に状態を再確認し、署名検証に失敗した場合はダイアログ内で知らせる", async () => {
+    const install = vi.fn(async (_args: Record<string, unknown> | undefined) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return Promise.reject(
+        "アップデートを取得または検証できませんでした。現在のバージョンを引き続き使用できます。",
+      );
+    });
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") return newRelease;
+      if (command === "install_app_update") return install(args);
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    const button = find<HTMLButtonElement>("#app-update-install");
+    const status = find("#app-update-feedback");
+    mocks.recognitionState("listening");
+    button.click();
+    expect(install).not.toHaveBeenCalled();
+    expect(status.textContent).toContain("音声認識");
+
+    mocks.recognitionState("idle");
+    button.click();
+    button.dispatchEvent(new Event("click"));
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(button.disabled).toBe(true);
+    expect(dialog.open).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(install).toHaveBeenCalledExactlyOnceWith({ version: newRelease.version });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dialog.open).toBe(true);
+    expect(button.disabled).toBe(false);
+    expect(status.textContent).toContain("現在のバージョンを引き続き使用できます");
+  });
+
+  it("macOSの起動許可を事前に案内し、起動を要求できなくても適用済みとして扱う", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") return { ...newRelease, macosLaunchApproval: true };
+      if (command === "install_app_update") return false;
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Macintosh");
+
+    expect(find("#app-update-launch-approval").hidden).toBe(false);
+    const button = find<HTMLButtonElement>("#app-update-install");
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(find("#app-update-feedback").textContent).toContain("更新が完了しました");
+    expect(button.disabled).toBe(true);
+    expect(find<HTMLButtonElement>("#app-update-close").disabled).toBe(false);
+  });
+
+  it("認識しきい値の保存が終わってから更新を適用する", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return newRelease;
+      }
+      if (command === "save_recognition_threshold") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    const threshold = find<HTMLInputElement>("#recognition-threshold");
+    threshold.valueAsNumber = 0.08;
+    threshold.dispatchEvent(new Event("change"));
+    await vi.advanceTimersByTimeAsync(50);
+    const install = find<HTMLButtonElement>("#app-update-install");
+    install.click();
+    expect(install.disabled).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+    await vi.advanceTimersByTimeAsync(50);
+    expect(mocks.invoke).toHaveBeenCalledWith("install_app_update", {
+      version: newRelease.version,
+    });
+  });
 });
 
 describe("音声認識サービスの選択", () => {
@@ -617,7 +842,7 @@ describe("メイン画面の設定", () => {
   it("認識停止中も両方の音量を共通の尺度で表示し、しきい値未満の実測値が見える", async () => {
     const microphoneLevel = find<HTMLMeterElement>("#microphone-level");
     const recognitionLevel = find<HTMLMeterElement>("#recognition-level");
-    const threshold = find("#recognition-threshold");
+    const threshold = find("#recognition-threshold-marker");
     const status = find("#microphone-status");
     expect(status.textContent).toBe("音声プレビューのみ");
     expect(find("#recognition-status").textContent).toBe("停止中");
@@ -647,7 +872,86 @@ describe("メイン画面の設定", () => {
 
     settings.recognition.threshold = "0";
     await openOnDesktop("X11; Linux x86_64");
-    expect(find("#recognition-threshold").hidden).toBe(true);
+    expect(find("#recognition-threshold").getAttribute("aria-valuetext")).toBe("0.00（無効）");
+    expect(find("#recognition-threshold-marker").style.insetInlineStart).toBe("0%");
+  });
+
+  it("ドラッグ中も認識を続け、対数目盛りで選んだ値を確定時に保存して復元する", async () => {
+    settings.recognition.grokKey = "sample-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows NT 10.0");
+    const slider = find<HTMLInputElement>("#recognition-threshold");
+    const meter = find<HTMLMeterElement>("#recognition-level");
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 400, 20));
+    slider.setPointerCapture = vi.fn();
+    slider.hasPointerCapture = () => true;
+    slider.releasePointerCapture = vi.fn();
+    const pointAt = (type: string, rms: number) => {
+      mocks.microphoneLevels({ microphone: rms, recognition: rms });
+      slider.dispatchEvent(
+        new PointerEvent(type, { pointerId: 1, clientX: 100 + meter.value * 400 }),
+      );
+    };
+
+    find("#toggle-recognition").click();
+    await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledOnce());
+    const readThreshold = mocks.startRecognition.mock.calls[0]?.[0].readVolumeThreshold;
+    mocks.recognitionState("listening");
+    pointAt("pointerdown", 0.05);
+    pointAt("pointermove", 0.08);
+    expect(slider.dataset.dragging).toBe("true");
+    expect(slider.valueAsNumber).toBe(0.08);
+    expect(readThreshold?.()).toBe(0.08);
+    expect(
+      Number.parseFloat(find("#recognition-threshold-marker").style.insetInlineStart) / 100,
+    ).toBeCloseTo(meter.value);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_threshold", expect.anything());
+    // A release can arrive after a layout change. Save the last displayed preview.
+    pointAt("pointerup", 0.16);
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_threshold", { hundredths: 8 });
+    });
+    expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    expect(find("#recognition-status").textContent).toBe("認識中");
+
+    pointAt("pointerdown", 0.08);
+    pointAt("pointermove", 0.02);
+    expect(readThreshold?.()).toBe(0.02);
+    pointAt("pointercancel", 0.02);
+    expect(readThreshold?.()).toBe(0.08);
+    expect(
+      mocks.invoke.mock.calls.filter(([command]) => command === "save_recognition_threshold"),
+    ).toHaveLength(1);
+
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#recognition-threshold").valueAsNumber).toBe(0.08);
+    await openOptions();
+    expect(find<HTMLInputElement>("#threshold").valueAsNumber).toBe(0.08);
+  });
+
+  it("停止中にキーボードで無効から戻し、保存できなければ直前の保存値に戻す", async () => {
+    settings.recognition.threshold = "0";
+    await openOnDesktop("Windows NT 10.0");
+    const slider = find<HTMLInputElement>("#recognition-threshold");
+    // jsdom does not perform a range input's native key action.
+    const change = (value: number) => {
+      slider.valueAsNumber = value;
+      slider.dispatchEvent(new Event("input"));
+      slider.dispatchEvent(new Event("change"));
+    };
+    change(0.01);
+    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0.01"));
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "save_recognition_threshold") throw new Error("disk unavailable");
+      return desktopCommand(command, args);
+    });
+    change(0.02);
+    await vi.waitFor(() => expect(find("#recognition-threshold-status").hidden).toBe(false));
+    expect(slider.valueAsNumber).toBe(0.01);
+    expect(settings.recognition.threshold).toBe("0.01");
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+    expect(find("#recognition-status").textContent).toBe("停止中");
   });
 
   it("起動時の許可拒否を示し、更新で保存済みのマイクを復元できる", async () => {
@@ -722,6 +1026,7 @@ describe("メイン画面の設定", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
       revision: expect.any(Number),
       text: "読み上げ中のコメント",
+      volume: 100,
     });
 
     await openOptions();
@@ -828,6 +1133,84 @@ describe("メイン画面の設定", () => {
   });
 });
 
+describe("デスクトップの読み上げ音量", () => {
+  it("読み上げ中に音量を調整しても中断せず、待機中のコメントから反映する", async () => {
+    await openOnDesktop("Macintosh");
+    let finishSpeech: (() => void) | undefined;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "speak_comment" && args?.text === "一件目") {
+        return new Promise<void>((resolve) => {
+          finishSpeech = resolve;
+        });
+      }
+      return desktopCommand(command, args);
+    });
+    await connect();
+    const messages = ["一件目", "二件目"].map((text) => ({
+      id: text,
+      text,
+      author: "視聴者",
+      firstSeenAt: Date.now(),
+      own: false,
+      ownershipKnown: true,
+    }));
+    snapshot = { ...snapshot, messages };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: "一件目",
+      volume: 100,
+    });
+
+    const slider = find<HTMLInputElement>("#speech-volume");
+    slider.value = "37";
+    slider.dispatchEvent(new Event("input"));
+    expect(find("#speech-volume-value").textContent).toBe("37%");
+    expect(slider.getAttribute("aria-valuetext")).toBe("37パーセント");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("cancel_speech", expect.anything());
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toHaveLength(1);
+    finishSpeech?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: "二件目",
+      volume: 37,
+    });
+  });
+
+  it("消音を保存し、OFF のまま再起動しても名前付き読み上げに引き継ぐ", async () => {
+    await openOnDesktop("X11; Linux x86_64");
+    const slider = find<HTMLInputElement>("#speech-volume");
+    slider.value = "0";
+    slider.dispatchEvent(new Event("input"));
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    await restartDesktop();
+    expect(find<HTMLInputElement>('#readout input[value="off"]').checked).toBe(true);
+    expect(find<HTMLInputElement>("#speech-volume").valueAsNumber).toBe(0);
+    expect(find("#speech-volume-value").textContent).toBe("0%");
+
+    await connect();
+    find<HTMLInputElement>('#readout input[value="author-body"]').click();
+    snapshot = {
+      ...snapshot,
+      messages: [
+        {
+          id: "muted",
+          text: "新着コメント",
+          author: "視聴者",
+          firstSeenAt: Date.now(),
+          own: false,
+          ownershipKnown: true,
+        },
+      ],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toEqual([
+      ["speak_comment", { revision: 0, text: "視聴者。新着コメント", volume: 0 }],
+    ]);
+  });
+});
+
 describe("デスクトップの混雑時採点", () => {
   function chatMessage(id: string, text: string, own = false): ChatMessage {
     return { id, text, author: "投稿者名", firstSeenAt: Date.now(), own, ownershipKnown: true };
@@ -867,6 +1250,7 @@ describe("デスクトップの混雑時採点", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
         revision: 0,
         text: "投稿者名。通常の新着",
+        volume: 100,
       });
       expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
 
@@ -881,7 +1265,7 @@ describe("デスクトップの混雑時採点", () => {
       expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment").slice(1)).toEqual(
         [first, second].map((message) => [
           "speak_comment",
-          { revision: 0, text: `投稿者名。${message.text}` },
+          { revision: 0, text: `投稿者名。${message.text}`, volume: 100 },
         ]),
       );
       expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(5);
@@ -919,7 +1303,11 @@ describe("デスクトップの混雑時採点", () => {
     snapshot = { ...snapshot, messages: [first, second] };
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", expect.anything());
-    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: first.text });
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: first.text,
+      volume: 100,
+    });
   });
 });
 
@@ -1279,7 +1667,11 @@ describe("アプリ内BAN", () => {
     await vi.advanceTimersByTimeAsync(750);
     expect(find("#chat-messages").children).toHaveLength(2);
     expect(find("#chat-messages").textContent).toContain(fresh.text);
-    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: fresh.text });
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: fresh.text,
+      volume: 100,
+    });
 
     await restartDesktop();
     snapshot.messages = snapshot.messages.map((row) => ({ ...row, firstSeenAt: Date.now() }));
@@ -1350,15 +1742,34 @@ describe("アプリ内BAN", () => {
 });
 
 describe("YouTube アカウントの状態表示", () => {
+  const cacheSetting = "youtube-account-display";
+  const originalKey = "1".repeat(64);
+  const selectedKey = "2".repeat(64);
+
+  function signedIn(
+    handle: string | null = null,
+    accountKey: string | null = originalKey,
+    channelPending = false,
+  ) {
+    return { status: "signedIn", handle, accountKey, channelPending };
+  }
+
+  function remember(handle: string | null = null): void {
+    localStorage.setItem(
+      cacheSetting,
+      JSON.stringify(handle && { handle, accountKey: originalKey }),
+    );
+  }
+
   function expectStatus(label: string): void {
     expect(find("#youtube-account-status").textContent).toBe(label);
     expect(find("#settings-account-status").textContent).toBe(label);
   }
 
-  function requestIds(): unknown[] {
+  function requests() {
     return mocks.invoke.mock.calls
       .filter(([command]) => command === "youtube_account")
-      .map(([, args]) => args?.requestId);
+      .map(([, args]) => args);
   }
 
   function focusWindow(): void {
@@ -1366,28 +1777,29 @@ describe("YouTube アカウントの状態表示", () => {
     mocks.focusWindow();
   }
 
-  it("配信に未接続でも起動時にログイン状態を表示し、操作は設定にだけ置く", async () => {
-    account = { status: "signedIn", handle: "@sample-channel" };
+  it("旧版からの更新後は専用 Chrome に残ったログインを確認し、両画面に表示する", async () => {
+    account = signedIn("@sample-channel");
     await openOnDesktop("Macintosh");
-
+    expectStatus("ログイン中：@sample-channel");
+    expect(requests().map((request) => request?.includeHandle)).toEqual([false, true]);
     const status = find("#youtube-account-status");
-    expect(status.textContent).toBe("ログイン中：@sample-channel");
     expect(status.matches("button, a, [tabindex]")).toBe(false);
     expect(document.querySelector("main #open-login")).toBeNull();
-    find<HTMLButtonElement>("#open-settings").click();
-    await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
-    expect(find("#settings-account-status").textContent).toBe(status.textContent);
+    const count = requests().length;
+    await openOptions();
+    expectStatus("ログイン中：@sample-channel");
+    expect(requests()).toHaveLength(count);
 
     const commands = mocks.invoke.mock.calls.map(([command]) => command);
-    expect(commands).toContain("youtube_account");
     for (const command of ["open_login", "connect_chat", "submit_comment", "set_automatic"]) {
       expect(commands).not.toContain(command);
     }
     expect(mocks.startRecognition).not.toHaveBeenCalled();
   });
 
-  it("ログイン用 Chrome が開いたままでも確認表示を残さず、終了後に選択中のハンドルを表示する", async () => {
-    account = { status: "signedIn", handle: "@original" };
+  it("ログイン用 Chrome の終了後にログインを確認してから、新しいハンドルを取得する", async () => {
+    remember("@original");
+    account = signedIn("@original");
     await openOnDesktop("Macintosh");
     expectStatus("ログイン中：@original");
 
@@ -1404,63 +1816,93 @@ describe("YouTube アカウントの状態表示", () => {
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログイン用 Chrome を使用中");
     expect(find("#login-feedback").textContent).toContain("閉じないときは手動で終了");
+    const loginStarted = requests().length - 1;
     focusWindow();
-    expectStatus("ログイン用 Chrome を使用中");
-    finishCheck({ status: "signedIn", handle: "@original" });
+    finishCheck(signedIn("@late"));
     await vi.advanceTimersByTimeAsync(60_000);
     expectStatus("ログイン用 Chrome を使用中");
+    expect(
+      requests()
+        .slice(loginStarted)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
+
     account = { status: "checking" };
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("アカウント確認中");
     expect(find("#login-feedback").hidden).toBe(true);
-    account = { status: "signedIn", handle: "@selected" };
+    account = signedIn("@selected", selectedKey);
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@selected");
+    expect(
+      requests()
+        .slice(-2)
+        .map((request) => request?.includeHandle),
+    ).toEqual([false, true]);
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!)).toEqual({
+      accountKey: selectedKey,
+      handle: "@selected",
+    });
     expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain("connect_chat");
   });
 
+  it("ログイン確認前にアプリを再起動しても、完了したログインからハンドルを取得できる", async () => {
+    await openOnDesktop("Macintosh");
+    expectStatus("ログアウト中");
+    await openOptions();
+    account = { status: "loginWindowOpen" };
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン用 Chrome を使用中");
+
+    account = { status: "unavailable" };
+    await restartDesktop();
+    expectStatus("アカウントを確認できません");
+    account = signedIn("@selected", selectedKey);
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@selected");
+    expect(requests().map((request) => request?.includeHandle)).toEqual([false, false, true]);
+  });
+
+  it("ログイン確認とハンドルの取得で同じ再試行回数の上限を使う", async () => {
+    account = { status: "checking" };
+    await openOnDesktop("Macintosh");
+    await vi.advanceTimersByTimeAsync(7000);
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(5000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(requests()).toHaveLength(12);
+    expect(requests().some((request) => request?.includeHandle === true)).toBe(true);
+  });
+
   it.each([
-    [{ status: "signedIn", handle: null }, "ログイン中（チャンネル取得不可）"],
+    [signedIn(), "ログイン中（チャンネル取得不可）"],
     [{ status: "busy" }, "アカウントを確認できません"],
     [{ status: "checking" }, "アカウントを確認できません"],
   ] as const)("確認が未完了の場合に再試行を打ち切る (%o)", async (reading, fallback) => {
+    remember();
     account = reading;
     await openOnDesktop("Macintosh");
     expectStatus("アカウント確認中");
     await vi.advanceTimersByTimeAsync(60_000);
     expectStatus(fallback);
-    const firstRequest = requestIds();
+    const firstRequest = requests();
     expect(firstRequest).toHaveLength(12);
-    expect(new Set(firstRequest).size).toBe(1);
+    expect(new Set(firstRequest.map((request) => request?.requestId)).size).toBe(1);
+    expect(firstRequest.every((request) => request?.includeHandle === true)).toBe(true);
 
     account = { status: "signedOut" };
     focusWindow();
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログアウト中");
-    expect(requestIds().at(-1)).not.toBe(firstRequest[0]);
+    expect(requests().at(-1)?.includeHandle).toBe(false);
+    expect(requests().at(-1)?.requestId).not.toBe(firstRequest[0]?.requestId);
   });
 
-  it("応答が戻らないリクエストを打ち切り、遅いハンドルで新しい結果を上書きしない", async () => {
-    let finishCheck: (value: unknown) => void = vi.fn();
-    account = new Promise((resolve) => {
-      finishCheck = resolve;
-    });
-    await openOnDesktop("Macintosh");
-    expectStatus("アカウント確認中");
-    await vi.advanceTimersByTimeAsync(15_000);
-    expectStatus("アカウントを確認できません");
-    expect(requestIds()).toHaveLength(1);
-
-    account = { status: "signedIn", handle: "@current" };
-    focusWindow();
-    await vi.advanceTimersByTimeAsync(0);
-    finishCheck({ status: "signedIn", handle: "@late" });
-    await vi.advanceTimersByTimeAsync(0);
-    expectStatus("ログイン中：@current");
-  });
-
-  it("定期確認の途中で表示を点滅させず、通信エラー時に以前のハンドルを消す", async () => {
-    account = { status: "signedIn", handle: "@original" };
+  it("通信失敗後に同じ選択を確認できれば、通常のポーリングは保存した表示を再利用する", async () => {
+    remember("@original");
+    account = signedIn("@original");
     await openOnDesktop("Macintosh");
     account = { status: "checking" };
     await vi.advanceTimersByTimeAsync(30_000);
@@ -1472,19 +1914,134 @@ describe("YouTube アカウントの状態表示", () => {
     });
     await vi.advanceTimersByTimeAsync(11_000);
     expectStatus("アカウントを確認できません");
-    expect(requestIds()).toHaveLength(13);
+    expect(requests()).toHaveLength(13);
 
     mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
-    account = { status: "signedIn", handle: "@current" };
+    account = signedIn("@ignored");
     await vi.advanceTimersByTimeAsync(59_000);
     expectStatus("アカウントを確認できません");
     await vi.advanceTimersByTimeAsync(1000);
-    expectStatus("ログイン中：@current");
-    expect(requestIds()).toHaveLength(14);
+    expectStatus("ログイン中：@original");
+    expect(requests()).toHaveLength(14);
+    expect(
+      requests()
+        .slice(1)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
   });
 
-  it("接続処理を待ってから確認し、チャットのチャンネル変更で新しい確認を始める", async () => {
-    account = { status: "signedIn", handle: "@original" };
+  it("再起動時の取得失敗では照合できたキャッシュだけを表示し、取得できれば更新する", async () => {
+    remember("@original");
+    account = signedIn();
+    await openOnDesktop("Windows");
+    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expectStatus("ログイン中：@original");
+
+    account = signedIn(null, null);
+    await restartDesktop();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
+
+    account = signedIn("@renamed");
+    await restartDesktop();
+    expectStatus("ログイン中：@renamed");
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@renamed");
+  });
+
+  it("通常はアカウントメニューの読み込みを待つが、照合できないと判明したら表示を外す", async () => {
+    remember("@original");
+    account = signedIn("@original");
+    await openOnDesktop("Macintosh");
+    account = signedIn(null, null, true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStatus("ログイン中：@original");
+    account = signedIn(null, null);
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(
+      requests()
+        .slice(1)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@original");
+  });
+
+  it("アプリに戻ったときは直前の定期確認を破棄し、新しい選択を確認する", async () => {
+    remember("@original");
+    account = signedIn("@original");
+    await openOnDesktop("Macintosh");
+    let finishPrevious: (value: unknown) => void = vi.fn();
+    account = new Promise((resolve) => {
+      finishPrevious = resolve;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const previousRequest = requests().at(-1)?.requestId;
+    account = signedIn(null, selectedKey);
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    finishPrevious(signedIn());
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(requests().at(-1)?.requestId).not.toBe(previousRequest);
+    expect(requests().at(-1)?.includeHandle).toBe(false);
+    expect(localStorage.getItem(cacheSetting)).toBe("null");
+  });
+
+  it("ログアウト後の起動では取得せず、打ち切った確認の遅い応答でも復元しない", async () => {
+    remember("@original");
+    let finishCheck: (value: unknown) => void = vi.fn();
+    account = new Promise((resolve) => {
+      finishCheck = resolve;
+    });
+    await openOnDesktop("Macintosh");
+    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expectStatus("アカウントを確認できません");
+    expect(requests()).toHaveLength(1);
+
+    account = { status: "signedOut" };
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    finishCheck(signedIn("@late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログアウト中");
+    expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
+    account = signedIn("@ignored");
+    await restartDesktop();
+    expect(requests().at(-1)?.includeHandle).toBe(false);
+    expectStatus("ログイン中（チャンネル取得不可）");
+  });
+
+  it("接続中のチャットでログアウトを確認した時点で保存したハンドルを消す", async () => {
+    remember("@original");
+    account = signedIn("@original");
+    await openOnDesktop("Macintosh");
+    await connect();
+    account = { status: "unavailable" };
+    snapshot = {
+      ...initialSnapshot,
+      account: "",
+      signedOut: true,
+      identityKnown: false,
+      canPost: false,
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("アカウントを確認できません");
+    expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
+    account = signedIn();
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル取得不可）");
+  });
+
+  it("接続とチャンネル変更は照合だけを行い、別チャンネルの表示を再利用しない", async () => {
+    remember("@original");
+    account = signedIn("@original");
     await openOnDesktop("Macintosh");
     let finishConnect = () => {};
     const pendingConnect = new Promise<void>((resolve) => {
@@ -1500,25 +2057,35 @@ describe("YouTube アカウントの状態表示", () => {
     );
     focusWindow();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(requestIds()).toHaveLength(1);
+    expect(requests()).toHaveLength(1);
     expectStatus("ログイン中：@original");
 
     account = { status: "busy" };
     finishConnect();
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("アカウント確認中");
-    account = { status: "signedIn", handle: "@original" };
+    account = signedIn();
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@original");
-    const previousRequest = requestIds().at(-1);
+    const previousRequest = requests().at(-1)?.requestId;
 
     snapshot = { ...initialSnapshot, account: "@selected", canPost: false };
-    account = { status: "signedIn", handle: "@selected" };
+    account = signedIn("@selected", selectedKey);
     await vi.advanceTimersByTimeAsync(750);
-    expectStatus("ログイン中：@selected");
-    expect(requestIds().at(-1)).not.toBe(previousRequest);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(localStorage.getItem(cacheSetting)).toBe("null");
+    expect(requests().at(-1)?.requestId).not.toBe(previousRequest);
+    expect(
+      requests()
+        .slice(1)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
     expect(find<HTMLButtonElement>("#send").disabled).toBe(true);
     expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+
+    await restartDesktop();
+    expectStatus("ログイン中：@selected");
+    expect(requests().at(-1)?.includeHandle).toBe(true);
   });
 });
 
@@ -1557,8 +2124,8 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
     snapshot = { ...snapshot, messages: [existing, first, second] };
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toEqual([
-      ["speak_comment", { text: first.text, revision: 0 }],
-      ["speak_comment", { text: second.text, revision: 0 }],
+      ["speak_comment", { text: first.text, revision: 0, volume: 100 }],
+      ["speak_comment", { text: second.text, revision: 0, volume: 100 }],
     ]);
   });
 
@@ -1604,8 +2171,8 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
     snapshot = { ...snapshot, messages: [guestMessage, unknown, own, viewer] };
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toEqual([
-      ["speak_comment", { text: guestMessage.text, revision: 0 }],
-      ["speak_comment", { text: viewer.text, revision: 1 }],
+      ["speak_comment", { text: guestMessage.text, revision: 0, volume: 100 }],
+      ["speak_comment", { text: viewer.text, revision: 1, volume: 100 }],
     ]);
   });
 });

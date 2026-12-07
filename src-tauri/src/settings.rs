@@ -1,4 +1,5 @@
 use crate::{
+    Desktop,
     api_test::{self, Auth, Config, Service, TestResult, Verification},
     chat_avatar::{MAX_IMAGE_BYTES, valid_saved_avatar},
     jev::{self, Engine},
@@ -496,6 +497,12 @@ pub struct Settings {
     data: Mutex<SettingsData>,
 }
 
+impl Settings {
+    pub fn recognition_active(&self) -> Result<bool, String> {
+        Ok(lock(&self.data)?.recognition_active)
+    }
+}
+
 #[derive(Default)]
 struct SettingsData {
     preferences: Option<Preferences>,
@@ -770,6 +777,20 @@ impl SettingsData {
         if self.accepted(config).is_some() {
             self.slot(config.service()).accepted = None;
         }
+    }
+
+    fn save_recognition_threshold(
+        &mut self,
+        path: &Path,
+        vault: &impl Vault,
+        hundredths: u8,
+    ) -> Result<Snapshot, String> {
+        if hundredths > 20 {
+            return Err("認識音量しきい値の範囲は 0〜0.20 です。".into());
+        }
+        let mut preferences = self.preferences()?.clone();
+        preferences.recognition.threshold = format!("0.{hundredths:02}");
+        self.commit(path, vault, preferences, self.credential_values())
     }
 
     fn save_recognition(
@@ -1071,6 +1092,19 @@ pub async fn save_recognition_settings(
 }
 
 #[tauri::command]
+pub async fn save_recognition_threshold(
+    window: WebviewWindow,
+    state: State<'_, Arc<Settings>>,
+    hundredths: u8,
+) -> Result<(), String> {
+    update(window, state, move |data, path, vault| {
+        data.save_recognition_threshold(path, vault, hundredths)
+    })
+    .await
+    .map(|_| ())
+}
+
+#[tauri::command]
 pub async fn save_score_settings(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
@@ -1166,15 +1200,18 @@ pub async fn unban_user(
 pub async fn set_recognition_active(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
+    desktop: State<'_, Arc<Desktop>>,
     active: bool,
 ) -> Result<Snapshot, String> {
     require_main(&window)?;
+    let activity = active.then(|| desktop.begin_activity()).transpose()?;
     with_data(
         Arc::clone(&state),
         window.app_handle().clone(),
         None,
         false,
         move |data, _, _| {
+            let _activity = activity;
             data.recognition_active = active;
             data.snapshot()
         },
@@ -1871,6 +1908,41 @@ mod tests {
             saved.recognition.grok_verification,
             Some(Verification::Authenticated)
         );
+    }
+
+    #[test]
+    fn saves_only_the_threshold_during_recognition_and_restores_it() {
+        let mut fixture = Fixture::new();
+        let mut initial = recognition("google-key", "grok-key");
+        initial.values.language = "en-US".into();
+        fixture
+            .data
+            .save_recognition(&fixture.path, &fixture.vault, initial, true)
+            .unwrap();
+        fixture.data.recognition_active = true;
+        let saved = fixture
+            .data
+            .save_recognition_threshold(&fixture.path, &fixture.vault, 0)
+            .unwrap();
+        assert!(saved.recognition_active);
+        assert_eq!(saved.recognition.values.threshold, "0.00");
+        assert_eq!(saved.recognition.values.language, "en-US");
+        assert_eq!(saved.recognition.google_key, "google-key");
+        assert!(
+            fixture
+                .data
+                .save_recognition_threshold(&fixture.path, &fixture.vault, 21)
+                .is_err()
+        );
+        let mut changed = recognition("google-key", "grok-key");
+        changed.values.threshold = "0.00".into();
+        assert!(
+            fixture
+                .data
+                .save_recognition(&fixture.path, &fixture.vault, changed, true)
+                .is_err()
+        );
+        assert_eq!(fixture.restart().recognition.values.threshold, "0.00");
     }
 
     #[test]

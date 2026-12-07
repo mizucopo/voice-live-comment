@@ -9,6 +9,7 @@ import {
   type BanSettings,
   type Settings,
 } from "./app-settings.js";
+import { initializeAppUpdateDialog } from "./app-update.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
 import { ChatAvatars } from "./chat-avatars.js";
 import {
@@ -22,7 +23,7 @@ import { DesktopRecognition } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
-import { normalizeRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
+import { meterLevel, RecognitionThresholdSlider } from "./recognition-threshold-slider.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
@@ -32,7 +33,17 @@ type AutomaticDestination = { fingerprint: string; account: string; accountPhoto
 type AccountStatus =
   | { status: "checking" | "signedOut" | "unavailable" | "loginWindowOpen" }
   | { status: "signedIn"; handle: string | null };
-type AccountReading = AccountStatus | { status: "busy" };
+type AccountReading =
+  | Exclude<AccountStatus, { status: "signedIn" }>
+  | { status: "busy" }
+  | {
+      status: "signedIn";
+      handle: string | null;
+      accountKey: string | null;
+      channelPending: boolean;
+    };
+type AccountCache = { accountKey: string; handle: string };
+type AccountHistory = AccountCache | null | "signedOut";
 
 const POLL_MS = 750;
 const ACCOUNT_POLL_MS = 30_000;
@@ -40,8 +51,9 @@ const ACCOUNT_UNAVAILABLE_POLL_MS = 60_000;
 const ACCOUNT_RETRY_MS = 1000;
 const ACCOUNT_CHECK_LIMIT = 12;
 const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
+const ACCOUNT_CACHE_SETTING = "youtube-account-display";
+const ACCOUNT_LOGIN_PENDING_SETTING = "youtube-login-pending";
 const COMMENT_LENGTH = 200;
-const METER_DISPLAY_GAIN = 100;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
 const DESTINATION_FINGERPRINT = /^[a-f0-9]{64}$/u;
 
@@ -67,6 +79,7 @@ const chatEmpty = element("#chat-empty");
 const chatMessages = element<HTMLOListElement>("#chat-messages");
 const chatAvatars = new ChatAvatars(chatMessages);
 const banDialog = element<HTMLDialogElement>("#ban-user-dialog");
+const appUpdateDialog = element<HTMLDialogElement>("#app-update-dialog");
 const banQuestion = element("#ban-user-question");
 const banError = element("#ban-user-error");
 const confirmBan = element<HTMLButtonElement>("#confirm-ban");
@@ -95,7 +108,17 @@ let appleModelTimer: ReturnType<typeof setTimeout> | undefined;
 
 const microphoneLevel = element<HTMLMeterElement>("#microphone-level");
 const recognitionLevel = element<HTMLMeterElement>("#recognition-level");
-const recognitionThreshold = element("#recognition-threshold");
+const recognitionThresholdInput = element<HTMLInputElement>("#recognition-threshold");
+const recognitionThreshold = new RecognitionThresholdSlider(
+  recognitionThresholdInput,
+  element("#recognition-threshold-marker"),
+  element("#recognition-threshold-status"),
+  async (threshold) => {
+    if (isTauri()) {
+      await invoke("save_recognition_threshold", { hundredths: Math.round(threshold * 100) });
+    }
+  },
+);
 const microphoneStatus = element("#microphone-status");
 const recognitionStatus = element("#recognition-status");
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
@@ -110,6 +133,8 @@ const sendStatus = element("#send-status");
 const autoToggle = element<HTMLInputElement>("#automatic");
 const autoStatus = element("#automatic-status");
 const readout = element<HTMLFieldSetElement>("#readout");
+const speechVolume = element<HTMLInputElement>("#speech-volume");
+const speechVolumeValue = element("#speech-volume-value");
 const speechError = element("#speech-error");
 const scoreLamp = element("#score-lamp");
 const scoreStatus = element("#score-status");
@@ -119,6 +144,13 @@ let connecting = false;
 let accountRequestId = 0;
 let accountTimer: ReturnType<typeof setTimeout> | undefined;
 let accountDeadline: ReturnType<typeof setTimeout> | undefined;
+// A null record marks a previous sign-in whose handle could not be cached.
+let accountHistory = isTauri() ? loadAccountHistory() : undefined;
+let accountHandleRequest: "awaitingStartup" | "awaitingLogin" | "readHandle" | undefined;
+if (isTauri() && localStorage.getItem(ACCOUNT_LOGIN_PENDING_SETTING) === "true") {
+  accountHandleRequest = "awaitingLogin";
+} else if (accountHistory === undefined) accountHandleRequest = "awaitingStartup";
+else if (accountHistory !== "signedOut") accountHandleRequest = "readHandle";
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
@@ -140,6 +172,11 @@ const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
   savedMode === "author-body" || savedMode === "off" ? savedMode : "body";
 element<HTMLInputElement>(`#readout input[value="${speechMode}"]`).checked = true;
+const savedSpeechVolume = localStorage.getItem(speechVolume.id);
+if (savedSpeechVolume && /^(?:100|[1-9]?\d)$/u.test(savedSpeechVolume)) {
+  speechVolume.value = savedSpeechVolume;
+}
+updateSpeechVolumeValue();
 let settingsActivity: { resumeRecognition: boolean } | undefined;
 
 if (macDesktop) appleOption.hidden = false;
@@ -149,12 +186,13 @@ else windowsOption.remove();
 provider.value = "";
 let unavailableProviderMessage = "";
 let appSettings = defaultSettings();
+let initializingSettings = isTauri();
 let dialogRecognitionSettings: Settings["recognition"] | undefined;
 let providerEditingBlocked = true;
 let acquiringRecognitionSettings = false;
 let pendingRecognitionStart: Promise<void> | undefined;
 let recognitionSettingsLocked = false;
-let releasingRecognitionSettings = Promise.resolve();
+let releasingRecognitionSettings: Promise<void> | undefined;
 let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
 let microphoneState: MicrophoneState = "opening";
 let refreshingMicrophones = false;
@@ -220,23 +258,25 @@ const recognition = new DesktopRecognition(
   (url, init) => tauriFetch(url, { ...init, maxRedirections: 0 }),
 );
 
+const offerAppUpdate = isTauri()
+  ? initializeAppUpdateDialog(
+      appUpdateDialog,
+      () =>
+        !connecting &&
+        !connection &&
+        !pendingSend &&
+        !initializingSettings &&
+        !acquiringRecognitionSettings &&
+        !recognitionSettingsLocked &&
+        recognition.state === "idle" &&
+        !settingsActivity &&
+        !banDialog.open,
+      () => recognitionThreshold.finishPendingSave(),
+    )
+  : () => undefined;
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function meterLevel(rms: number): number {
-  if (!Number.isFinite(rms) || rms <= 0) return 0;
-  return Math.log1p(Math.min(rms, 1) * METER_DISPLAY_GAIN) / Math.log1p(METER_DISPLAY_GAIN);
-}
-
-function recognitionThresholdValue(settings: Settings["recognition"]): number {
-  return normalizeRecognitionVolumeThreshold(Number.parseFloat(settings.threshold));
-}
-
-function updateRecognitionThreshold(): void {
-  const threshold = recognitionThresholdValue(appSettings.recognition);
-  recognitionThreshold.hidden = threshold === 0;
-  recognitionThreshold.style.insetInlineStart = `${String(meterLevel(threshold) * 100)}%`;
 }
 
 function setMicrophoneState(state: MicrophoneState): void {
@@ -295,7 +335,6 @@ function applySettings(next: Settings): void {
   }
   updateScoreLamp();
   updateRecognitionControls();
-  updateRecognitionThreshold();
   showMessage(
     settingsError,
     next.credentialError ? "OS の認証情報保管にアクセスできません。設定を確認してください。" : "",
@@ -305,6 +344,7 @@ function applySettings(next: Settings): void {
 async function initializeSettings(): Promise<void> {
   try {
     const settings = await loadSettings(true);
+    recognitionThreshold.setValue(settings.recognition.threshold);
     applyBans(settings);
     applySettings(settings);
     restoreProvider();
@@ -393,6 +433,39 @@ function setConnectionStatus(message: string, active = false): void {
   connectionStatus.dataset.active = String(active);
 }
 
+function loadAccountHistory(): AccountHistory | undefined {
+  const saved = localStorage.getItem(ACCOUNT_CACHE_SETTING);
+  if (saved === null) return undefined;
+  try {
+    const cache = JSON.parse(saved) as Partial<AccountCache> | null | "signedOut";
+    if (cache === null || cache === "signedOut") return cache;
+    if (
+      typeof cache.accountKey === "string" &&
+      /^[a-f0-9]{64}$/u.test(cache.accountKey) &&
+      typeof cache.handle === "string" &&
+      /^@[\p{L}\p{M}\p{N}_.·-]+$/u.test(cache.handle)
+    ) {
+      return { accountKey: cache.accountKey, handle: cache.handle };
+    }
+  } catch {
+    // Invalid stored display data has no effect on the next account check.
+  }
+  return undefined;
+}
+
+function rememberAccount(record: AccountHistory): void {
+  if (record === accountHistory) return;
+  accountHistory = record;
+  localStorage.setItem(ACCOUNT_CACHE_SETTING, JSON.stringify(record));
+}
+
+function clearAccountAfterLogout(): void {
+  rememberAccount("signedOut");
+  if (accountHandleRequest === "awaitingLogin")
+    localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
+  accountHandleRequest = undefined;
+}
+
 function renderAccount(account: AccountStatus): void {
   let label: string;
   switch (account.status) {
@@ -440,12 +513,14 @@ function pauseAccountCheck(): void {
   if (accountStatus.dataset.status === "checking") renderAccount({ status: "unavailable" });
 }
 
-function refreshAccount(trigger: "explicit" | "periodic" | "login" = "explicit"): void {
+function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
   if (!isTauri() || connecting) return;
   cancelAccountCheck();
   const requestId = accountRequestId;
   let fallback: AccountStatus = { status: "unavailable" };
-  if (trigger === "explicit") renderAccount({ status: "checking" });
+  if (trigger === "explicit" && accountStatus.dataset.status !== "loginWindowOpen") {
+    renderAccount({ status: "checking" });
+  }
   accountDeadline = setTimeout(() => finish(fallback), ACCOUNT_CHECK_TIMEOUT_MS);
   void probe(1);
 
@@ -454,8 +529,9 @@ function refreshAccount(trigger: "explicit" | "periodic" | "login" = "explicit")
     cancelAccountCheck();
     renderAccount(account);
     if (account.status === "loginWindowOpen") {
-      accountTimer = setTimeout(() => refreshAccount("login"), ACCOUNT_RETRY_MS);
+      accountTimer = setTimeout(() => refreshAccount("periodic"), ACCOUNT_RETRY_MS);
     } else {
+      if (accountHandleRequest !== "awaitingLogin") accountHandleRequest = undefined;
       const confirmed =
         account.status === "signedOut" || (account.status === "signedIn" && account.handle);
       const delay = confirmed ? ACCOUNT_POLL_MS : ACCOUNT_UNAVAILABLE_POLL_MS;
@@ -464,17 +540,65 @@ function refreshAccount(trigger: "explicit" | "periodic" | "login" = "explicit")
   }
 
   async function probe(attempt: number): Promise<void> {
+    const includeHandle = accountHandleRequest === "readHandle";
     try {
-      const account = await invoke<AccountReading>("youtube_account", { requestId });
+      const account = await invoke<AccountReading>("youtube_account", { requestId, includeHandle });
       if (requestId !== accountRequestId) return;
 
-      if (account.status === "signedIn" && !account.handle) {
-        fallback = account;
+      if (account.status === "signedIn") {
+        const { accountKey, channelPending } = account;
+        const handle = includeHandle ? account.handle : null;
+        const cache = typeof accountHistory === "object" ? accountHistory : null;
+        const matchingCache = cache && accountKey === cache.accountKey ? cache : null;
+        if (
+          accountHistory === undefined ||
+          accountHistory === "signedOut" ||
+          (cache &&
+            ((accountKey && !matchingCache) || (handle && !accountKey && handle !== cache.handle)))
+        ) {
+          rememberAccount(null);
+        }
+        // A pre-cache installation can confirm a saved Chrome sign-in on its first startup.
+        if (
+          accountHandleRequest === "awaitingLogin" ||
+          accountHandleRequest === "awaitingStartup"
+        ) {
+          if (accountHandleRequest === "awaitingLogin") {
+            localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
+          }
+          accountHandleRequest = "readHandle";
+          fallback = { status: "signedIn", handle: matchingCache?.handle ?? null };
+          if (attempt < ACCOUNT_CHECK_LIMIT) {
+            renderAccount({ status: "checking" });
+            void probe(attempt + 1);
+          } else {
+            finish(fallback);
+          }
+          return;
+        }
+        if (handle && accountKey) {
+          rememberAccount({ accountKey, handle });
+          finish({ status: "signedIn", handle });
+          return;
+        }
+        fallback = { status: "signedIn", handle: handle ?? matchingCache?.handle ?? null };
+        if (!channelPending && !fallback.handle && accountStatus.dataset.status === "signedIn") {
+          renderAccount(fallback);
+        }
+        if (!includeHandle && (!cache || accountKey)) {
+          finish(fallback);
+          return;
+        }
       } else if (account.status !== "busy" && account.status !== "checking") {
+        if (account.status === "signedOut") clearAccountAfterLogout();
         finish(account);
         return;
+      } else if (account.status === "checking") {
+        fallback = { status: "unavailable" };
       }
-      if (trigger === "login" && account.status !== "busy") renderAccount({ status: "checking" });
+      if (accountStatus.dataset.status === "loginWindowOpen" && account.status !== "busy") {
+        renderAccount({ status: "checking" });
+      }
     } catch {
       if (requestId !== accountRequestId) return;
       fallback = { status: "unavailable" };
@@ -500,6 +624,7 @@ function updateControls(): void {
   autoStatus.dataset.active = String(automatic);
   if (automatic) autoStatus.textContent = `ON · ${snapshot?.title || connection?.target || ""}`;
   else autoStatus.textContent = restoreAutomaticFor ? "ON · 投稿先の確認待ち" : "OFF";
+  offerAppUpdate();
 }
 
 async function stopAutomatic(message = ""): Promise<void> {
@@ -602,13 +727,15 @@ async function openLogin(): Promise<void> {
   showMessage(loginFeedback, "ログイン用 Chrome を開いています");
   try {
     await invoke("open_login");
+    accountHandleRequest = "awaitingLogin";
+    localStorage.setItem(ACCOUNT_LOGIN_PENDING_SETTING, "true");
     showMessage(loginFeedback);
   } catch (error) {
     showMessage(loginFeedback, errorMessage(error));
   } finally {
     connecting = false;
     updateControls();
-    refreshAccount("login");
+    refreshAccount();
   }
 }
 
@@ -643,9 +770,11 @@ async function pollChat(active: Connection): Promise<void> {
     const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
     const accountChanged = snapshot?.account !== next.account;
     const loginChanged = snapshot?.signedOut !== next.signedOut;
+    const signedOutNow = next.signedOut && loginChanged;
+    if (signedOutNow) clearAccountAfterLogout();
     if (
-      snapshot &&
-      (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
+      signedOutNow ||
+      (snapshot && (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto))
     ) {
       refreshAccount();
     }
@@ -727,6 +856,7 @@ function cancelBanDialog(): void {
 }
 
 cancelBan.addEventListener("click", cancelBanDialog);
+banDialog.addEventListener("close", offerAppUpdate);
 banDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   cancelBanDialog();
@@ -766,11 +896,16 @@ function stopSpeech(): void {
 async function speak(text: string): Promise<void> {
   const revision = speechRevision;
   try {
-    await invoke("speak_comment", { revision, text });
+    await invoke("speak_comment", { revision, text, volume: speechVolume.valueAsNumber });
     if (revision === speechRevision) showMessage(speechError);
   } catch (error) {
     if (revision === speechRevision) showMessage(speechError, errorMessage(error));
   }
+}
+
+function updateSpeechVolumeValue(): void {
+  speechVolumeValue.textContent = `${speechVolume.value}%`;
+  speechVolume.setAttribute("aria-valuetext", `${speechVolume.value}パーセント`);
 }
 
 function appendDraft(text: string): void {
@@ -972,6 +1107,7 @@ function updateRecognitionControls(): void {
     };
     appleStatus.textContent = appleModel ? labels[appleModel.type] : "日本語モデルを確認中…";
   }
+  offerAppUpdate();
 }
 
 async function refreshAppleModel(install = false): Promise<void> {
@@ -994,15 +1130,27 @@ async function refreshAppleModel(install = false): Promise<void> {
 }
 
 function releaseRecognitionSettings(): void {
-  if (!recognitionSettingsLocked) return;
-  recognitionSettingsLocked = false;
-  releasingRecognitionSettings = invoke<void>("set_recognition_active", { active: false }).catch(
-    () => showMessage(settingsError, "音声認識の設定ロックを解除できませんでした。"),
-  );
+  if (!recognitionSettingsLocked || releasingRecognitionSettings) return;
+  releasingRecognitionSettings = invoke<void>("set_recognition_active", { active: false })
+    .then(() => {
+      recognitionSettingsLocked = false;
+      offerAppUpdate();
+    })
+    .catch(() => showMessage(settingsError, "音声認識の設定ロックを解除できませんでした。"))
+    .finally(() => {
+      releasingRecognitionSettings = undefined;
+    });
 }
 
 async function toggleRecognition(): Promise<void> {
-  if (settingsActivity || recognition.state === "stopping" || acquiringRecognitionSettings) return;
+  if (
+    appUpdateDialog.open ||
+    settingsActivity ||
+    recognition.state === "stopping" ||
+    acquiringRecognitionSettings
+  ) {
+    return;
+  }
   if (recognition.state !== "idle") {
     void stopAutomatic("認識を停止しました。");
     try {
@@ -1054,7 +1202,7 @@ async function startRecognition(): Promise<void> {
       provider: selectedProvider,
       apiKey: key,
       language: language.trim() || "ja-JP",
-      recognitionVolumeThreshold: recognitionThresholdValue(current),
+      readVolumeThreshold: () => recognitionThreshold.value,
       boostPhrases: wordBoost
         .split("\n")
         .map((word) => word.trim())
@@ -1071,6 +1219,7 @@ async function startRecognition(): Promise<void> {
 }
 
 async function pauseForSettings(): Promise<void> {
+  const savedThreshold = recognitionThreshold.finishPendingSave();
   settingsActivity = {
     resumeRecognition: recognition.state === "listening",
   };
@@ -1086,16 +1235,21 @@ async function pauseForSettings(): Promise<void> {
   await pendingRecognitionStart;
   await releasingRecognitionSettings;
   await settingsReady;
+  await savedThreshold;
 }
 
 function resumeAfterSettings(next: Settings | undefined): void {
   const paused = settingsActivity;
-  if (next) applySettings(next);
+  if (next) {
+    recognitionThreshold.setValue(next.recognition.threshold);
+    applySettings(next);
+  }
   settingsActivity = undefined;
   // Chrome may have seen rows during settings that will only reach the UI on the next poll.
   chat.skipReadoutThrough(Date.now());
   speechQueue.configure(scoringEnabled() && activeSpeechMode() !== "off");
   if (paused?.resumeRecognition) void toggleRecognition();
+  offerAppUpdate();
 }
 
 const shortcutLabel = navigator.userAgent.includes("Mac") ? "⌘ + Shift + 9" : "Ctrl + Shift + 9";
@@ -1157,6 +1311,10 @@ readout.addEventListener("change", (event) => {
   stopSpeech();
   showMessage(speechError);
 });
+speechVolume.addEventListener("input", () => {
+  updateSpeechVolumeValue();
+  localStorage.setItem(speechVolume.id, speechVolume.value);
+});
 window.addEventListener("keydown", (event) => {
   if (
     !hasGlobalShortcut &&
@@ -1170,12 +1328,9 @@ window.addEventListener("keydown", (event) => {
   }
 });
 const accountFocusListener = isTauri()
-  ? listen(
-      "tauri://focus",
-      () =>
-        refreshAccount(accountStatus.dataset.status === "loginWindowOpen" ? "login" : "explicit"),
-      { target: { kind: "Window", label: "main" } },
-    ).catch(() => undefined)
+  ? listen("tauri://focus", () => refreshAccount(), {
+      target: { kind: "Window", label: "main" },
+    }).catch(() => undefined)
   : undefined;
 window.addEventListener(
   "pagehide",
@@ -1202,9 +1357,16 @@ if (isTauri()) {
 
 updateControls();
 const automaticDestinationReady = loadAutomaticDestination();
-const settingsReady = isTauri() ? initializeSettings() : Promise.resolve();
+const settingsReady = initializingSettings
+  ? initializeSettings().finally(() => {
+      initializingSettings = false;
+      offerAppUpdate();
+    })
+  : Promise.resolve();
 updateScoreLamp();
-updateRecognitionThreshold();
 updateMicrophoneStatus();
 void populateMicrophones();
 void refreshAppleModel();
+void settingsReady.then(() => {
+  recognitionThresholdInput.disabled = false;
+});

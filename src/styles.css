@@ -422,34 +422,63 @@ button.icon-button {
 
 .recognition-meter {
   position: relative;
+  margin-block: 0.25rem 1.35rem;
 }
 
 #recognition-level {
   --meter-fill: var(--positive);
 }
 
-.recognition-meter:has(#recognition-threshold:not([hidden])) {
-  padding-bottom: 1.32rem;
-}
-
 #recognition-threshold {
   position: absolute;
-  inset-block-start: 0.86rem;
+  inset: -0.45rem 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+#recognition-threshold-marker {
+  position: absolute;
+  top: 50%;
+  width: 0.5rem;
+  height: 1.15rem;
+  transform: translate(-50%, -50%);
+  border: 1px solid #fff;
+  border-radius: 999px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+#recognition-threshold:focus-visible + #recognition-threshold-marker {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+#recognition-threshold[data-dragging] + #recognition-threshold-marker,
+#recognition-threshold:focus-visible + #recognition-threshold-marker {
+  z-index: 1;
+}
+
+#recognition-threshold[data-dragging] + #recognition-threshold-marker::after,
+#recognition-threshold:focus-visible + #recognition-threshold-marker::after {
+  content: attr(data-value);
+  position: absolute;
+  inset-block-start: calc(100% + 0.12rem);
+  inset-inline-start: 50%;
   transform: translateX(-50%);
-  color: var(--muted);
+  padding-inline: 0.3rem;
+  border-radius: 0.25rem;
+  background: var(--primary);
+  color: #fff;
   font-size: 0.75rem;
   white-space: nowrap;
 }
 
-#recognition-threshold::before {
-  content: "";
-  position: absolute;
-  inset: -1rem auto auto 50%;
-  width: 2px;
-  height: 1rem;
-  transform: translateX(-50%);
-  background: #17253a;
-  box-shadow: 0 0 0 1px #fff;
+#recognition-threshold + #recognition-threshold-marker[data-disabled="true"]::after {
+  transform: none;
 }
 
 #microphone-status {
@@ -609,6 +638,27 @@ footer {
 .readout-controls {
   flex-wrap: wrap;
   gap: 0.55rem 1rem;
+}
+
+.readout-volume {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+#speech-volume {
+  inline-size: 7rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--primary);
+}
+
+#speech-volume-value {
+  min-inline-size: 4ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
 }
 
 #score-lamp {
@@ -877,6 +927,75 @@ dialog::backdrop {
   justify-content: flex-end;
   gap: 0.55rem;
   margin-block-start: 1rem;
+}
+
+#app-update-dialog {
+  width: 39rem;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-update-header,
+.app-update-content,
+.app-update-actions {
+  padding-inline: 1.5rem;
+}
+
+.app-update-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 650;
+}
+
+#app-update-close {
+  border-color: transparent;
+  background: transparent;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+#app-update-close:hover:not(:disabled) {
+  background: var(--surface);
+}
+
+.app-update-content {
+  padding-block: 1.5rem;
+}
+
+.app-update-versions,
+.app-update-versions div {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.app-update-versions {
+  gap: 0.4rem 1.5rem;
+  margin: 0.65rem 0 0;
+  color: var(--muted);
+}
+
+.app-update-versions div {
+  gap: 0.4rem;
+}
+
+.app-update-versions dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-actions {
+  flex-wrap: wrap;
+  margin: 0;
+  padding-block: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+#app-update-skip {
+  margin-inline-end: auto;
 }
 
 #ban-user-dialog {

@@ -33,13 +33,22 @@ pub struct Chrome {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AccountStatus {
     Checking,
     Busy,
     LoginWindowOpen,
     SignedOut,
-    SignedIn { handle: Option<String> },
+    SignedIn {
+        handle: Option<String>,
+        #[serde(skip_deserializing)]
+        account_key: Option<String>,
+        channel_pending: bool,
+    },
     Unavailable,
 }
 
@@ -177,20 +186,36 @@ impl Chrome {
         drop(self.account_browser.take());
     }
 
-    pub fn account(&mut self, profile: &Path, request_id: u32) -> Result<AccountStatus, String> {
+    pub fn ready_for_restart(&mut self) -> Result<bool, String> {
+        if self.session.is_some() {
+            return Ok(false);
+        }
+        // Leave the profile lock available for the next account check if the update is cancelled.
+        match &mut self.login {
+            Some(login) => login.has_exited(),
+            None => Ok(true),
+        }
+    }
+
+    pub fn account(
+        &mut self,
+        profile: &Path,
+        request_id: u32,
+        include_handle: bool,
+    ) -> Result<AccountStatus, String> {
         let previous_lock = self.take_exited_login()?;
         if let Some(login) = &mut self.login {
             login.poll();
             return Ok(AccountStatus::LoginWindowOpen);
         }
         if let Some(session) = &mut self.session {
-            return session.browser.account(request_id);
+            return session.browser.account(request_id, include_handle);
         }
         let mut browser = match self.account_browser.take() {
             Some(browser) => browser,
             None => HeadlessChrome::start(profile, previous_lock)?,
         };
-        let result = browser.account(request_id);
+        let result = browser.account(request_id, include_handle);
         if result.is_ok() {
             self.account_browser = Some(browser);
         }
@@ -397,12 +422,12 @@ impl HeadlessChrome {
             .ok_or("Chrome の接続がありません。".into())
     }
 
-    fn account(&mut self, request_id: u32) -> Result<AccountStatus, String> {
+    fn account(&mut self, request_id: u32, include_handle: bool) -> Result<AccountStatus, String> {
         let previous = self.account.take();
         let cdp = self.cdp()?;
         if let Some(account) = previous {
             if account.request_id == request_id {
-                let result = account.read(cdp);
+                let result = account.read(cdp, include_handle);
                 if result.is_ok() {
                     self.account = Some(account);
                 } else {
@@ -486,7 +511,7 @@ struct AccountPage {
 }
 
 impl AccountPage {
-    fn read(&self, cdp: &mut Cdp) -> Result<AccountStatus, String> {
+    fn read(&self, cdp: &mut Cdp, include_handle: bool) -> Result<AccountStatus, String> {
         let attached = Some(self.page.attached.as_str());
         let tree: Value = cdp.call("Page.getFrameTree", json!({}), attached)?;
         let url = tree["frameTree"]["frame"]["url"]
@@ -495,15 +520,32 @@ impl AccountPage {
         if url.split(['?', '#']).next() != Some(ACCOUNT_URL) {
             return Ok(self.pending());
         }
+        let probe = ACCOUNT_PROBE.trim_end().trim_end_matches(';');
         let result: Value = cdp.call(
             "Runtime.evaluate",
-            json!({ "expression": ACCOUNT_PROBE, "returnByValue": true, "timeout": 1500 }),
+            json!({
+                "expression": format!("((includeHandle) => ({probe}))({include_handle})"),
+                "returnByValue": true,
+                "timeout": 1500,
+            }),
             attached,
         )?;
-        let status = serde_json::from_value(result["result"]["value"].clone())
+        let value = &result["result"]["value"];
+        let mut status = serde_json::from_value::<AccountStatus>(value.clone())
             .map_err(|error| error.to_string())?;
-        if matches!(status, AccountStatus::Checking) {
-            return Ok(self.pending());
+        match &mut status {
+            AccountStatus::Checking => return Ok(self.pending()),
+            AccountStatus::SignedIn {
+                handle,
+                account_key,
+                ..
+            } => {
+                if !include_handle {
+                    *handle = None;
+                }
+                *account_key = value["identity"].as_str().map(crate::settings::fingerprint);
+            }
+            _ => {}
         }
         Ok(status)
     }
@@ -869,13 +911,24 @@ mod tests {
                 ),
                 (
                     "Runtime.evaluate",
-                    json!({ "result": { "value": { "status": "signedIn", "handle": "@選択中" } } }),
+                    json!({ "result": { "value": {
+                        "status": "signedIn", "handle": "@選択中",
+                        "identity": "mock-account", "channelPending": false,
+                    } } }),
                 ),
             ] {
                 let request: Value =
                     serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
                 assert_eq!(request["method"], method);
                 assert_eq!(request["sessionId"], "account-session");
+                if method == "Runtime.evaluate" {
+                    assert!(
+                        request["params"]["expression"]
+                            .as_str()
+                            .unwrap()
+                            .ends_with("(false)")
+                    );
+                }
                 socket
                     .send(Message::Text(
                         json!({ "id": request["id"], "result": result })
@@ -895,19 +948,24 @@ mod tests {
             started: Instant::now(),
         };
         assert!(matches!(
-            account.read(&mut cdp),
+            account.read(&mut cdp, false),
             Ok(AccountStatus::Checking)
         ));
         account.started -= ACCOUNT_LOAD_TIMEOUT;
         assert!(matches!(
-            account.read(&mut cdp),
+            account.read(&mut cdp, false),
             Ok(AccountStatus::Unavailable)
         ));
         account.started = Instant::now();
-        assert!(matches!(
-            account.read(&mut cdp),
-            Ok(AccountStatus::SignedIn { handle: Some(handle) }) if handle == "@選択中"
-        ));
+        assert_eq!(
+            serde_json::to_value(account.read(&mut cdp, false).unwrap()).unwrap(),
+            json!({
+                "status": "signedIn",
+                "handle": null,
+                "channelPending": false,
+                "accountKey": crate::settings::fingerprint("mock-account"),
+            }),
+        );
         server.join().unwrap();
     }
 }

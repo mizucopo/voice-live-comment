@@ -25,7 +25,7 @@ export type VadPort = {
   init: () => Promise<void>;
   onSpeechStart: (callback: () => void) => void;
   onSpeechEnd: (callback: () => void) => void;
-  processFrame: (frame: Float32Array<ArrayBuffer>) => void;
+  processFrame: (frame: Float32Array<ArrayBuffer>, threshold?: number) => void;
   destroy: () => void;
 };
 
@@ -35,6 +35,7 @@ export type ExternalPipelineOptions = {
   ) => AudioCapturePort;
   VadClass?: new (options: { recognitionVolumeThreshold: number }) => VadPort;
   recognitionVolumeThreshold?: number;
+  readVolumeThreshold?: () => number;
   signal?: AbortSignal;
   openInput?: AudioCaptureOptions["openInput"];
 };
@@ -45,6 +46,7 @@ export async function createExternalPipeline(
     AudioCaptureClass = AudioCapture,
     VadClass = Vad,
     recognitionVolumeThreshold = DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
+    readVolumeThreshold,
     signal,
     openInput,
   }: ExternalPipelineOptions = {},
@@ -102,7 +104,7 @@ export async function createExternalPipeline(
           segmentDurationMs = 0;
         }
       }
-      vad.processFrame(frame);
+      vad.processFrame(frame, readVolumeThreshold?.());
     });
     vad.onSpeechStart(() => {
       if (!isStopped && !signal?.aborted) {

@@ -3,6 +3,7 @@ import { createExternalPipeline } from "./external-pipeline.js";
 import { MicrophoneMonitor, isPermissionDenied } from "./microphone-monitor.js";
 import type { OpenMicrophoneInput } from "./microphone-input.js";
 import type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
+import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
 import { GoogleSttProvider } from "./stt/google-stt-provider.js";
 import { GrokSttProvider } from "./stt/grok-stt-provider.js";
 
@@ -16,7 +17,7 @@ export type DesktopRecognitionSettings = {
   language: string;
   deviceId: string;
   boostPhrases?: string[];
-  recognitionVolumeThreshold?: number;
+  readVolumeThreshold?: () => number;
 };
 
 type RecognitionCallbacks = {
@@ -163,7 +164,7 @@ export class DesktopRecognition {
   ): Promise<RecognitionPipeline | null> {
     if (signal.aborted) return null;
 
-    const { provider: name, deviceId, recognitionVolumeThreshold } = settings;
+    const { provider: name, deviceId, readVolumeThreshold } = settings;
     const openInput: OpenMicrophoneInput = () => this.microphone.getInput(deviceId, signal);
 
     try {
@@ -173,7 +174,8 @@ export class DesktopRecognition {
         name === "apple"
           ? await openAppleRecognition({
               openInput,
-              threshold: recognitionVolumeThreshold,
+              readVolumeThreshold:
+                readVolumeThreshold ?? (() => DEFAULT_RECOGNITION_VOLUME_THRESHOLD),
               signal,
               onResult: (text) => this.callbacks.onResult(text),
               onError: (error) => {
@@ -202,7 +204,7 @@ export class DesktopRecognition {
       apiKey,
       language,
       boostPhrases,
-      recognitionVolumeThreshold,
+      readVolumeThreshold,
     }: DesktopRecognitionSettings,
     signal: AbortSignal,
     openInput: OpenMicrophoneInput,
@@ -222,7 +224,7 @@ export class DesktopRecognition {
     return createExternalPipeline(provider, {
       openInput,
       signal,
-      ...(recognitionVolumeThreshold === undefined ? {} : { recognitionVolumeThreshold }),
+      ...(readVolumeThreshold ? { readVolumeThreshold } : {}),
     });
   }
 }

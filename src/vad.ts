@@ -3,9 +3,8 @@ import {
   DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
   MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD,
   RecognitionVolumeGate,
+  calculateFrameDurationMs,
   calculateRms,
-  isRecognitionVolumeGateDisabled,
-  normalizeRecognitionVolumeThreshold,
 } from "./recognition-volume-gate.js";
 
 type VadOptions = {
@@ -18,9 +17,6 @@ export class Vad {
   private silenceTimer: ReturnType<typeof setTimeout> | null;
   private speechStartCallbacks: (() => void)[];
   private speechEndCallbacks: (() => void)[];
-  readonly THRESHOLD: number;
-  private readonly isRecognitionVolumeGateDisabled: boolean;
-  readonly SPEECH_BOUNDARY_THRESHOLD: number;
   readonly RECOGNITION_TARGET_DURATION_MS: number;
   private readonly recognitionVolumeGate: RecognitionVolumeGate;
   readonly SPEECH_END_GRACE_MS: number;
@@ -34,14 +30,9 @@ export class Vad {
     this.silenceTimer = null;
     this.speechStartCallbacks = [];
     this.speechEndCallbacks = [];
-    this.THRESHOLD = normalizeRecognitionVolumeThreshold(recognitionVolumeThreshold);
-    this.isRecognitionVolumeGateDisabled = isRecognitionVolumeGateDisabled(this.THRESHOLD);
-    this.SPEECH_BOUNDARY_THRESHOLD = this.isRecognitionVolumeGateDisabled
-      ? MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD
-      : this.THRESHOLD;
     this.RECOGNITION_TARGET_DURATION_MS = recognitionTargetDurationMs;
     this.recognitionVolumeGate = new RecognitionVolumeGate({
-      recognitionVolumeThreshold: this.THRESHOLD,
+      recognitionVolumeThreshold,
       recognitionTargetDurationMs,
     });
     this.SPEECH_END_GRACE_MS = 3000;
@@ -60,24 +51,27 @@ export class Vad {
     this.speechEndCallbacks.push(callback);
   }
 
-  processFrame(pcmData: ArrayLike<number>): void {
+  processFrame(pcmData: ArrayLike<number>, threshold?: number): void {
+    const gate = this.recognitionVolumeGate;
+    if (threshold !== undefined) gate.setThreshold(threshold);
     const rms = calculateRms(pcmData);
-    const isRecognitionTarget = this.isRecognitionVolumeGateDisabled
-      ? rms >= this.SPEECH_BOUNDARY_THRESHOLD
-      : this.recognitionVolumeGate.processFrame(pcmData);
-    this.updateState(rms, isRecognitionTarget);
+    const boundary = gate.isDisabled ? MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD : gate.threshold;
+    const isRecognitionTarget = gate.isDisabled
+      ? rms >= boundary
+      : gate.processRms(rms, calculateFrameDurationMs(pcmData));
+    this.updateState(rms, boundary, isRecognitionTarget);
   }
 
-  private updateState(energy: number, isRecognitionTarget: boolean): void {
+  private updateState(energy: number, boundary: number, isRecognitionTarget: boolean): void {
     if (isRecognitionTarget && !this.isSpeech) {
       this.isSpeech = true;
       if (this.silenceTimer !== null) clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
       for (const cb of this.speechStartCallbacks) cb();
-    } else if (energy >= this.SPEECH_BOUNDARY_THRESHOLD && this.isSpeech) {
+    } else if (energy >= boundary && this.isSpeech) {
       if (this.silenceTimer !== null) clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
-    } else if (energy < this.SPEECH_BOUNDARY_THRESHOLD && this.isSpeech) {
+    } else if (energy < boundary && this.isSpeech) {
       this.silenceTimer ??= setTimeout(() => {
         this.isSpeech = false;
         this.silenceTimer = null;

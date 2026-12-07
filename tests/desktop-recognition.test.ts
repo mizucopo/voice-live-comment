@@ -70,7 +70,7 @@ describe("DesktopRecognition", () => {
       response: (text: string) => ({ results: [{ alternatives: [{ transcript: text }] }] }),
     },
     { provider: "grok" as const, response: (text: string) => ({ text }) },
-  ])("$provider で同じマイクを共有し、停止後の音声を送信しない", async ({ provider, response }) => {
+  ])("$provider で稼働中のしきい値を変更する", async ({ provider, response }) => {
     vi.useFakeTimers();
     const { recognition, callbacks, fetchClient, track } = createSession();
     const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
@@ -83,8 +83,9 @@ describe("DesktopRecognition", () => {
         }),
     );
 
+    let threshold = 0.2;
     await recognition.selectMicrophone(settings.deviceId);
-    await recognition.start({ ...settings, provider });
+    await recognition.start({ ...settings, provider, readVolumeThreshold: () => threshold });
 
     expect(mockGetUserMedia).toHaveBeenCalledExactlyOnceWith({
       audio: {
@@ -104,17 +105,25 @@ describe("DesktopRecognition", () => {
     };
     const speak = async () => {
       for (let index = 0; index < 5; index++) processFrame(0.2);
-      processFrame(0);
+      for (let index = 0; index < 3; index++) processFrame(0);
       await vi.advanceTimersByTimeAsync(3000);
     };
 
+    await speak();
+    expect(fetchClient).not.toHaveBeenCalled();
+    threshold = 0.05;
     await speak();
     expect(callbacks.onLevel.mock.calls.some(([levels]) => levels.recognition > 0.1)).toBe(true);
     expect(callbacks.onResult).toHaveBeenCalledExactlyOnceWith("こんにちは");
     expect(recognition.state).toBe("listening");
 
+    threshold = 0.2;
+    await speak();
+    expect(fetchClient).toHaveBeenCalledTimes(1);
+    threshold = 0;
     await speak();
     expect(fetchClient).toHaveBeenCalledTimes(2);
+    expect(mockGetUserMedia).toHaveBeenCalledOnce();
     const pendingSignal = fetchClient.mock.calls[1]?.[1]?.signal;
     await recognition.stop();
 
