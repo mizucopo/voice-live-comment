@@ -51,6 +51,7 @@ const ACCOUNT_RETRY_MS = 1000;
 const ACCOUNT_CHECK_LIMIT = 12;
 const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
 const ACCOUNT_CACHE_SETTING = "youtube-account-display";
+const ACCOUNT_LOGIN_PENDING_SETTING = "youtube-login-pending";
 const COMMENT_LENGTH = 200;
 const METER_DISPLAY_GAIN = 100;
 const AUTOMATIC_DESTINATION_SETTING = "automatic-destination";
@@ -133,7 +134,9 @@ let accountDeadline: ReturnType<typeof setTimeout> | undefined;
 // A null record marks a previous sign-in whose handle could not be cached.
 let accountHistory = isTauri() ? loadAccountHistory() : undefined;
 let accountHandleRequest: "awaitingStartup" | "awaitingLogin" | "readHandle" | undefined;
-if (accountHistory === undefined) accountHandleRequest = "awaitingStartup";
+if (isTauri() && localStorage.getItem(ACCOUNT_LOGIN_PENDING_SETTING) === "true") {
+  accountHandleRequest = "awaitingLogin";
+} else if (accountHistory === undefined) accountHandleRequest = "awaitingStartup";
 else if (accountHistory !== "signedOut") accountHandleRequest = "readHandle";
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
@@ -435,6 +438,13 @@ function rememberAccount(record: AccountHistory): void {
   localStorage.setItem(ACCOUNT_CACHE_SETTING, JSON.stringify(record));
 }
 
+function clearAccountAfterLogout(): void {
+  rememberAccount("signedOut");
+  if (accountHandleRequest === "awaitingLogin")
+    localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
+  accountHandleRequest = undefined;
+}
+
 function renderAccount(account: AccountStatus): void {
   let label: string;
   switch (account.status) {
@@ -529,12 +539,17 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
           accountHandleRequest === "awaitingLogin" ||
           accountHandleRequest === "awaitingStartup"
         ) {
+          if (accountHandleRequest === "awaitingLogin") {
+            localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
+          }
           accountHandleRequest = "readHandle";
-          fallback = { status: "signedIn", handle: null };
-          renderAccount({ status: "checking" });
-          clearTimeout(accountDeadline);
-          accountDeadline = setTimeout(() => finish(fallback), ACCOUNT_CHECK_TIMEOUT_MS);
-          void probe(1);
+          fallback = { status: "signedIn", handle: matchingCache?.handle ?? null };
+          if (attempt < ACCOUNT_CHECK_LIMIT) {
+            renderAccount({ status: "checking" });
+            void probe(attempt + 1);
+          } else {
+            finish(fallback);
+          }
           return;
         }
         if (handle && accountKey) {
@@ -551,10 +566,7 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
           return;
         }
       } else if (account.status !== "busy" && account.status !== "checking") {
-        if (account.status === "signedOut") {
-          accountHandleRequest = undefined;
-          rememberAccount("signedOut");
-        }
+        if (account.status === "signedOut") clearAccountAfterLogout();
         finish(account);
         return;
       } else if (account.status === "checking") {
@@ -691,6 +703,7 @@ async function openLogin(): Promise<void> {
   try {
     await invoke("open_login");
     accountHandleRequest = "awaitingLogin";
+    localStorage.setItem(ACCOUNT_LOGIN_PENDING_SETTING, "true");
     showMessage(loginFeedback);
   } catch (error) {
     showMessage(loginFeedback, errorMessage(error));
@@ -733,10 +746,7 @@ async function pollChat(active: Connection): Promise<void> {
     const accountChanged = snapshot?.account !== next.account;
     const loginChanged = snapshot?.signedOut !== next.signedOut;
     const signedOutNow = next.signedOut && loginChanged;
-    if (signedOutNow) {
-      rememberAccount("signedOut");
-      accountHandleRequest = undefined;
-    }
+    if (signedOutNow) clearAccountAfterLogout();
     if (
       signedOutNow ||
       (snapshot && (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto))

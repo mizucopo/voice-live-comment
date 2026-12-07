@@ -1456,6 +1456,36 @@ describe("YouTube アカウントの状態表示", () => {
     expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain("connect_chat");
   });
 
+  it("ログイン確認前にアプリを再起動しても、完了したログインからハンドルを取得できる", async () => {
+    await openOnDesktop("Macintosh");
+    expectStatus("ログアウト中");
+    await openOptions();
+    account = { status: "loginWindowOpen" };
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン用 Chrome を使用中");
+
+    account = { status: "unavailable" };
+    await restartDesktop();
+    expectStatus("アカウントを確認できません");
+    account = signedIn("@selected", selectedKey);
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@selected");
+    expect(requests().map((request) => request?.includeHandle)).toEqual([false, false, true]);
+  });
+
+  it("ログイン確認とハンドルの取得で同じ再試行回数の上限を使う", async () => {
+    account = { status: "checking" };
+    await openOnDesktop("Macintosh");
+    await vi.advanceTimersByTimeAsync(7000);
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(5000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(requests()).toHaveLength(12);
+    expect(requests().some((request) => request?.includeHandle === true)).toBe(true);
+  });
+
   it.each([
     [signedIn(), "ログイン中（チャンネル取得不可）"],
     [{ status: "busy" }, "アカウントを確認できません"],
