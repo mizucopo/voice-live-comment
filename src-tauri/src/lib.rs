@@ -1,4 +1,5 @@
 mod api_test;
+mod app_update;
 mod apple_speech;
 mod chat_avatar;
 mod chrome;
@@ -13,6 +14,7 @@ use std::sync::{
     Arc, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
+use tauri::async_runtime::RwLock;
 #[cfg(target_os = "linux")]
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
@@ -24,6 +26,15 @@ struct Desktop {
     posting: Mutex<Posting>,
     speech: speech::Speech,
     shortcut_available: AtomicBool,
+    update_activity: Arc<RwLock<()>>,
+}
+
+impl Desktop {
+    fn begin_activity(&self) -> Result<impl Send + use<>, String> {
+        Arc::clone(&self.update_activity)
+            .try_read_owned()
+            .map_err(|_| "アップデート中です。".into())
+    }
 }
 
 #[derive(Default)]
@@ -90,10 +101,12 @@ fn chrome_profile(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
+    let activity = state.begin_activity()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     let session = lock(&state.posting)?.replace_session();
     worker(move || {
+        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         lock(&state.posting)?.check(session)?;
         browser.open_login(&profile)
@@ -110,7 +123,12 @@ async fn youtube_account(
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     worker(move || match state.browser.try_lock() {
-        Ok(mut browser) => browser.account(&profile, request_id),
+        Ok(mut browser) => {
+            if state.update_activity.try_read().is_err() {
+                return Ok(AccountStatus::Busy);
+            }
+            browser.account(&profile, request_id)
+        }
         Err(TryLockError::WouldBlock) => Ok(AccountStatus::Busy),
         Err(TryLockError::Poisoned(_)) => Err("専用 Chrome の状態を確認できません。".into()),
     })
@@ -123,10 +141,12 @@ async fn connect_chat(
     state: State<'_, Arc<Desktop>>,
     url: String,
 ) -> Result<Connection, String> {
+    let activity = state.begin_activity()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     let session = lock(&state.posting)?.replace_session();
     worker(move || {
+        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         lock(&state.posting)?.check(session)?;
         browser.disconnect();
@@ -147,6 +167,7 @@ fn posting_destination_fingerprint(target: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn disconnect_chat(state: State<'_, Arc<Desktop>>, session: u32) -> Result<(), String> {
+    let activity = state.begin_activity()?;
     let state = Arc::clone(&state);
     let next_session = {
         let mut posting = lock(&state.posting)?;
@@ -154,6 +175,7 @@ async fn disconnect_chat(state: State<'_, Arc<Desktop>>, session: u32) -> Result
         posting.replace_session()
     };
     worker(move || {
+        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         if lock(&state.posting)?.session == next_session {
             browser.disconnect();
@@ -196,6 +218,7 @@ async fn submit_comment(
     expected_epoch: String,
     text: String,
 ) -> Result<SendOutcome, String> {
+    let activity = state.begin_activity()?;
     let state = Arc::clone(&state);
     let text = text.trim().to_owned();
     if text.is_empty() || text.encode_utf16().count() > 200 {
@@ -203,6 +226,7 @@ async fn submit_comment(
     }
 
     worker(move || {
+        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         browser.send(&text, &expected_epoch, || {
             state.posting.lock().is_ok_and(|posting| {
@@ -253,7 +277,8 @@ fn microphone_permission(
 
 pub fn run() {
     let state = Arc::new(Desktop::default());
-    let builder = tauri::Builder::default();
+    let context = tauri::generate_context!();
+    let builder = app_update::with_updater(tauri::Builder::default(), context.config());
     #[cfg(target_os = "linux")]
     let builder = builder.on_permission_request(|webview, kind| {
         let Ok(url) = webview.url() else {
@@ -268,6 +293,7 @@ pub fn run() {
     });
     builder
         .manage(Arc::clone(&state))
+        .manage(app_update::AppUpdate::default())
         .manage(Arc::new(settings::Settings::default()))
         .manage(apple_speech::Native::default())
         .plugin(tauri_plugin_http::init())
@@ -291,6 +317,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_update::check_app_update,
+            app_update::install_app_update,
+            app_update::skip_app_update,
             apple_speech::apple_model,
             apple_speech::apple_start,
             apple_speech::apple_feed,
@@ -322,7 +351,7 @@ pub fn run() {
             settings::discard_api_test,
             global_shortcut_available
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("could not initialize Voice Live Comment")
         .run(move |_app, event| {
             if let RunEvent::Exit = event {

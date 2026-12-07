@@ -173,6 +173,10 @@ impl Chrome {
         drop(self.account_browser.take());
     }
 
+    pub fn ready_for_restart(&mut self) -> Result<bool, String> {
+        Ok(self.session.is_none() && !self.login_running()?)
+    }
+
     pub fn account(&mut self, profile: &Path, request_id: u32) -> Result<AccountStatus, String> {
         if self.login_running()? {
             return Ok(AccountStatus::LoginWindowOpen);
