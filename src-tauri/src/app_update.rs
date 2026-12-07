@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Builder, Manager, State, WebviewWindow, Wry};
-use tauri_plugin_updater::{Config, Error, Update, UpdaterExt};
+#[cfg(not(target_os = "macos"))]
+use tauri_plugin_updater::Error;
+use tauri_plugin_updater::{Config, Update, UpdaterExt};
 
 const UNAVAILABLE: &str = "このバージョンのアップデートは利用できません。";
 const BUSY: &str = "配信への接続や音声認識、送信、ログインが終了してから更新してください。";
@@ -46,6 +48,7 @@ impl CheckState {
 pub struct AvailableUpdate {
     current_version: String,
     version: String,
+    macos_launch_approval: bool,
 }
 
 fn has_signed_endpoint(config: Option<&Value>) -> bool {
@@ -165,6 +168,7 @@ async fn available_update(window: WebviewWindow, updater: &AppUpdate) -> Option<
     let available = AvailableUpdate {
         current_version: update.current_version.clone(),
         version: update.version.clone(),
+        macos_launch_approval: cfg!(target_os = "macos"),
     };
     updater.state.lock().ok()?.available = Some(update);
     Some(available)
@@ -201,7 +205,7 @@ pub async fn install_app_update(
     desktop: State<'_, Arc<Desktop>>,
     settings: State<'_, Arc<Settings>>,
     version: String,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if window.label() != "main" {
         return Err(UNAVAILABLE.into());
     }
@@ -225,20 +229,37 @@ pub async fn install_app_update(
         .map_err(|_| DOWNLOAD_FAILED)?;
 
     let app = window.app_handle().clone();
+    #[cfg(target_os = "macos")]
+    let update_state = Arc::clone(&updater.state);
     worker(move || {
         let _activity = activity;
         ready_to_restart(&desktop, &settings)?;
-        update.install(bytes).map_err(|error| match error {
-            Error::PreviousAppNotRestored(path) => {
-                format!(
-                    "{INSTALL_FAILED} 更新前のアプリの保存先は {} です。",
-                    path.display()
-                )
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = crate::macos_app_update::install(&app, &update, &bytes)
+                .map_err(|error| format!("{INSTALL_FAILED} {error}"))?;
+            if let Ok(mut state) = update_state.lock() {
+                state.available = None;
             }
-            _ => INSTALL_FAILED.into(),
-        })?;
-        // NSIS exits the app and restarts it after installation. The macOS updater returns here.
-        app.restart()
+            if crate::macos_app_update::schedule_relaunch(&bundle).is_err() {
+                return Ok(false);
+            }
+            app.exit(0);
+            Ok(true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            update.install(bytes).map_err(|error| match error {
+                Error::PreviousAppNotRestored(path) => {
+                    format!(
+                        "{INSTALL_FAILED} 更新前のアプリの保存先は {} です。",
+                        path.display()
+                    )
+                }
+                _ => INSTALL_FAILED.into(),
+            })?;
+            app.restart()
+        }
     })
     .await
 }

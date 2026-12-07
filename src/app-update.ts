@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-type AppUpdate = { currentVersion: string; version: string };
+type AppUpdate = { currentVersion: string; version: string; macosLaunchApproval: boolean };
 
 export function initializeAppUpdateDialog(
   dialog: HTMLDialogElement,
@@ -9,6 +9,7 @@ export function initializeAppUpdateDialog(
 ): () => void {
   const currentVersion = dialog.querySelector<HTMLElement>("#app-update-current-version")!;
   const newVersion = dialog.querySelector<HTMLElement>("#app-update-new-version")!;
+  const approvalNotice = dialog.querySelector<HTMLElement>("#app-update-launch-approval")!;
   const feedback = dialog.querySelector<HTMLElement>("#app-update-feedback")!;
   const close = dialog.querySelector<HTMLButtonElement>("#app-update-close")!;
   const later = dialog.querySelector<HTMLButtonElement>("#app-update-later")!;
@@ -23,6 +24,7 @@ export function initializeAppUpdateDialog(
     if (!update || offered || !dialog.isConnected || !canOfferUpdate()) return;
     currentVersion.textContent = update.currentVersion;
     newVersion.textContent = update.version;
+    approvalNotice.hidden = !update.macosLaunchApproval;
     offered = true;
     dialog.showModal();
   }
@@ -74,7 +76,18 @@ export function initializeAppUpdateDialog(
     try {
       await finishPendingSettings();
       showFeedback("アップデートを取得しています…");
-      await invoke("install_app_update", { version: update.version });
+      const relaunchScheduled = await invoke<boolean>("install_app_update", {
+        version: update.version,
+      });
+      if (relaunchScheduled === false) {
+        showFeedback(
+          "更新が完了しました。アプリを終了し、アプリケーションから開き直してください。",
+        );
+        setWorking(false);
+        install.disabled = skip.disabled = true;
+        close.focus();
+        return;
+      }
       showFeedback("再起動しています…");
     } catch (error) {
       showFeedback(

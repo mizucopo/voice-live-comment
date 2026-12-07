@@ -4,6 +4,8 @@ mod apple_speech;
 mod chat_avatar;
 mod chrome;
 mod jev;
+#[cfg(target_os = "macos")]
+mod macos_app_update;
 mod settings;
 mod speech;
 
