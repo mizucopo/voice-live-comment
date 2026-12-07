@@ -687,7 +687,8 @@ describe("メイン画面の設定", () => {
       Number.parseFloat(find("#recognition-threshold-marker").style.insetInlineStart) / 100,
     ).toBeCloseTo(meter.value);
     expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_threshold", expect.anything());
-    pointAt("pointerup", 0.08);
+    // A release can arrive after a layout change. Save the last displayed preview.
+    pointAt("pointerup", 0.16);
     await vi.waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_threshold", { hundredths: 8 });
     });

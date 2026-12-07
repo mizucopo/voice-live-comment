@@ -34,7 +34,6 @@ export class RecognitionThresholdSlider {
     input.addEventListener("pointermove", (event) => this.moveDrag(event));
     input.addEventListener("pointerup", (event) => {
       if (event.pointerId !== this.drag?.pointerId) return;
-      this.moveDrag(event);
       this.endDrag();
       this.commit();
     });

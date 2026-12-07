@@ -57,14 +57,11 @@ it("uses the selected microphone without a key and forwards only audible final r
       autoGainControl: { exact: false },
     },
   });
-  const emitFrame = (amplitude: number) => {
+  const emitFrame = (amplitude: number, length = 4096) => {
     processor.onaudioprocess?.({
       inputBuffer: {
         getChannelData: () =>
-          Float32Array.from(
-            { length: 4096 },
-            (_, i) => amplitude * Math.sin((2 * Math.PI * i) / 64),
-          ),
+          Float32Array.from({ length }, (_, i) => amplitude * Math.sin((2 * Math.PI * i) / 64)),
       },
     });
   };
@@ -97,6 +94,12 @@ it("uses the selected microphone without a key and forwards only audible final r
   threshold = 0.2;
   channel?.notify({ type: "final", text: "無効の間の発話", from: 0.86, to: 0.93 });
   expect(onResult.mock.calls).toEqual([["確定結果"], ["低いしきい値での発話"], ["無効の間の発話"]]);
+  for (let block = 0; block < 45; block++) {
+    emitFrame(0.001, 65536);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  channel?.notify({ type: "final", text: "遅れて届いた無効の間の発話", from: 0.88, to: 0.92 });
+  expect(onResult).toHaveBeenLastCalledWith("遅れて届いた無効の間の発話");
   expect(mocks.invoke).toHaveBeenCalledWith("apple_feed", {
     revision: 41,
     samples: expect.any(Array),
@@ -117,7 +120,7 @@ it("uses the selected microphone without a key and forwards only audible final r
   await recognition.start(settings);
   expect(mockGetUserMedia).toHaveBeenCalledOnce();
   first?.notify({ type: "final", text: "停止後の結果", from: 0.08, to: 0.34 });
-  expect(onResult).toHaveBeenCalledTimes(3);
+  expect(onResult).toHaveBeenCalledTimes(4);
   expect(onError).not.toHaveBeenCalled();
   await recognition.close();
 });
