@@ -2510,34 +2510,29 @@ describe.each(["google", "grok"] as const)("%s のクラウド認識と自動投
       try {
         const processor = createProcessor.mock.results[0];
         if (processor?.type !== "return") throw new Error("音声入力が初期化されていません");
-        const process = (frame: Float32Array<ArrayBuffer>) => {
-          processor.value.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
+        const play = async (frame: Float32Array<ArrayBuffer>, durationMs: number) => {
+          for (let elapsed = 0; elapsed < durationMs; elapsed += 30) {
+            processor.value.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
+            await vi.advanceTimersByTimeAsync(Math.min(30, durationMs - elapsed));
+          }
         };
         const voice = Float32Array.from(
           { length: 1440 },
           (_, index) => 0.2 * Math.sin((2 * Math.PI * index) / 48),
         );
         const silence = new Float32Array(1440);
-        const speak = () => {
-          for (let index = 0; index < 12; index++) {
-            process(voice);
-            vi.advanceTimersByTime(30);
-          }
-        };
         const postedTexts = () =>
           mocks.invoke.mock.calls
             .filter(([command, args]) => command === "submit_comment" && args?.automatic === true)
             .map(([, args]) => args?.text);
 
-        speak();
-        process(silence);
-        await vi.advanceTimersByTimeAsync(pauseMs);
+        await play(voice, 360);
+        await play(silence, pauseMs);
         expect(fetchClient).toHaveBeenCalledTimes(beforeEnd.length);
         expect(postedTexts()).toEqual(beforeEnd);
 
-        speak();
-        process(silence);
-        await vi.advanceTimersByTimeAsync(waitMs - 1);
+        await play(voice, 360);
+        await play(silence, waitMs - 1);
         expect(fetchClient).toHaveBeenCalledTimes(beforeEnd.length);
         await vi.advanceTimersByTimeAsync(1);
         expect(fetchClient).toHaveBeenCalledTimes(afterEnd.length);
@@ -2546,7 +2541,7 @@ describe.each(["google", "grok"] as const)("%s のクラウド認識と自動投
         await vi.advanceTimersByTimeAsync(1);
         expect(postedTexts()).toEqual(afterEnd);
 
-        await vi.advanceTimersByTimeAsync(3000);
+        await play(silence, 3000);
         expect(fetchClient).toHaveBeenCalledTimes(afterEnd.length);
         expect(postedTexts()).toEqual(afterEnd);
       } finally {
