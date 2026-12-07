@@ -20,7 +20,7 @@
     "lh3.googleusercontent.com",
   ]);
   const loginMessage =
-    "投稿するには設定の「Googleログイン」を押し、ログイン後に接続し直してください。";
+    "投稿するには設定の「Googleログイン」を押して専用 Chrome でログインしてください。";
 
   function matchesWatchUrl(url, videoId) {
     return (

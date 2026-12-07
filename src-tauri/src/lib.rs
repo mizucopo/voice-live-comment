@@ -106,12 +106,23 @@ async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<()
     let activity = state.begin_activity()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
-    let session = lock(&state.posting)?.replace_session();
+    lock(&state.posting)?.automatic = false;
     worker(move || {
         let _activity = activity;
-        let mut browser = lock(&state.browser)?;
-        lock(&state.posting)?.check(session)?;
-        browser.open_login(&profile)
+        lock(&state.browser)?.open_login(&profile)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn logout_youtube(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
+    let activity = state.begin_activity()?;
+    let profile = chrome_profile(&app)?;
+    let state = Arc::clone(&state);
+    lock(&state.posting)?.automatic = false;
+    worker(move || {
+        let _activity = activity;
+        lock(&state.browser)?.logout(&profile)
     })
     .await
 }
@@ -331,6 +342,7 @@ pub fn run() {
             connect_chat,
             posting_destination_fingerprint,
             open_login,
+            logout_youtube,
             youtube_account,
             disconnect_chat,
             chat_snapshot,
