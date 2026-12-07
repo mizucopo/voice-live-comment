@@ -5104,6 +5104,10 @@ version = "3.15.0"
 dependencies = [
  "base64 0.22.1",
  "keyring",
+ "libc",
+ "objc2",
+ "objc2-foundation",
+ "plist",
  "png",
  "semver",
  "serde",

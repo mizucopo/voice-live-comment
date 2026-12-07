@@ -419,6 +419,24 @@ describe("アプリのアップデート", () => {
     expect(status.textContent).toContain("現在のバージョンを引き続き使用できます");
   });
 
+  it("macOSの起動許可を事前に案内し、起動を要求できなくても適用済みとして扱う", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") return { ...newRelease, macosLaunchApproval: true };
+      if (command === "install_app_update") return false;
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Macintosh");
+
+    expect(find("#app-update-launch-approval").hidden).toBe(false);
+    const button = find<HTMLButtonElement>("#app-update-install");
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(find("#app-update-feedback").textContent).toContain("更新が完了しました");
+    expect(button.disabled).toBe(true);
+    expect(find<HTMLButtonElement>("#app-update-close").disabled).toBe(false);
+  });
+
   it("認識しきい値の保存が終わってから更新を適用する", async () => {
     mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "check_app_update") {
