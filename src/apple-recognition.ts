@@ -15,9 +15,11 @@ type AppleEvent =
   | { type: "final"; text: string; from: number; to: number }
   | { type: "error"; message: string };
 
+type AudioRange = { from: number; to: number };
+
 type AppleRecognitionOptions = {
   openInput: OpenMicrophoneInput;
-  threshold: number | undefined;
+  readVolumeThreshold: () => number;
   signal: AbortSignal;
   onResult: (text: string) => void;
   onError: (error: Error) => void;
@@ -33,18 +35,17 @@ export function appleModelStatus(install = false): Promise<AppleModelStatus> {
 
 export async function openAppleRecognition({
   openInput,
-  threshold,
+  readVolumeThreshold,
   signal,
   onResult,
   onError,
 }: AppleRecognitionOptions): Promise<{ stop: () => Promise<void> }> {
   signal.throwIfAborted();
   let unsubscribe: (() => void) | undefined;
-  const volumeGate = new RecognitionVolumeGate(
-    threshold === undefined ? {} : { recognitionVolumeThreshold: threshold },
-  );
+  const volumeGate = new RecognitionVolumeGate();
   let capturedSamples = 0;
-  const audible: { from: number; to: number }[] = [];
+  const audible: AudioRange[] = [];
+  const bypassed: AudioRange[] = [];
 
   let resolveReady!: () => void;
   let rejectReady!: (reason: unknown) => void;
@@ -65,10 +66,8 @@ export async function openAppleRecognition({
       if (started) onError(error);
       else rejectReady(error);
     } else if (event.type === "final" && started && event.to > event.from) {
-      if (
-        volumeGate.isDisabled ||
-        audible.some(({ from, to }) => from < event.to && to > event.from)
-      ) {
+      const overlaps = ({ from, to }: AudioRange) => from < event.to && to > event.from;
+      if (audible.some(overlaps) || bypassed.some(overlaps)) {
         onResult(event.text);
       }
     }
@@ -104,12 +103,17 @@ export async function openAppleRecognition({
       return;
     }
 
-    const level = calculateRms(frame);
     // Result ranges share the contiguous PCM timeline that Swift submits to SpeechAnalyzer.
     const from = capturedSamples / DEFAULT_PCM_SAMPLE_RATE;
     capturedSamples += frame.length;
     const to = capturedSamples / DEFAULT_PCM_SAMPLE_RATE;
-    if (!volumeGate.isDisabled && volumeGate.processRms(level, (to - from) * 1000, to * 1000)) {
+    volumeGate.setThreshold(readVolumeThreshold());
+    if (volumeGate.isDisabled) {
+      // A delayed final must retain the bypass that applied when its audio arrived.
+      const previous = bypassed.at(-1);
+      if (previous?.to === from) previous.to = to;
+      else bypassed.push({ from, to });
+    } else if (volumeGate.processRms(calculateRms(frame), (to - from) * 1000, to * 1000)) {
       audible.push({ from, to });
     }
     while (audible[0] && audible[0].to < to - VOLUME_HISTORY_SECONDS) audible.shift();

@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSettings, type RecognitionSettings, type Settings } from "../src/app-settings.js";
 import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
-import type { RecognitionState } from "../src/desktop-recognition.js";
+import type { DesktopRecognitionSettings, RecognitionState } from "../src/desktop-recognition.js";
 import type { MicrophoneLevels, MicrophoneState } from "../src/microphone-monitor.js";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   isTauri: false,
-  startRecognition: vi.fn<() => Promise<void>>(),
+  startRecognition: vi.fn<(settings: DesktopRecognitionSettings) => Promise<void>>(),
   stopRecognition: vi.fn<() => Promise<void>>(),
   refreshMicrophones: vi.fn<
     (preferredDeviceId: string) => Promise<{
@@ -106,6 +106,9 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
     case "load_settings":
     case "set_recognition_active":
       return structuredClone(settings);
+    case "save_recognition_threshold":
+      settings.recognition.threshold = (Number(args?.hundredths) / 100).toFixed(2);
+      return undefined;
     case "save_recognition_settings":
       settings.recognition = {
         ...settings.recognition,
@@ -619,7 +622,7 @@ describe("メイン画面の設定", () => {
   it("認識停止中も両方の音量を共通の尺度で表示し、しきい値未満の実測値が見える", async () => {
     const microphoneLevel = find<HTMLMeterElement>("#microphone-level");
     const recognitionLevel = find<HTMLMeterElement>("#recognition-level");
-    const threshold = find("#recognition-threshold");
+    const threshold = find("#recognition-threshold-marker");
     const status = find("#microphone-status");
     expect(status.textContent).toBe("音声プレビューのみ");
     expect(find("#recognition-status").textContent).toBe("停止中");
@@ -649,7 +652,86 @@ describe("メイン画面の設定", () => {
 
     settings.recognition.threshold = "0";
     await openOnDesktop("X11; Linux x86_64");
-    expect(find("#recognition-threshold").hidden).toBe(true);
+    expect(find("#recognition-threshold").getAttribute("aria-valuetext")).toBe("0.00（無効）");
+    expect(find("#recognition-threshold-marker").style.insetInlineStart).toBe("0%");
+  });
+
+  it("ドラッグ中も認識を続け、対数目盛りで選んだ値を確定時に保存して復元する", async () => {
+    settings.recognition.grokKey = "sample-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows NT 10.0");
+    const slider = find<HTMLInputElement>("#recognition-threshold");
+    const meter = find<HTMLMeterElement>("#recognition-level");
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 0, 400, 20));
+    slider.setPointerCapture = vi.fn();
+    slider.hasPointerCapture = () => true;
+    slider.releasePointerCapture = vi.fn();
+    const pointAt = (type: string, rms: number) => {
+      mocks.microphoneLevels({ microphone: rms, recognition: rms });
+      slider.dispatchEvent(
+        new PointerEvent(type, { pointerId: 1, clientX: 100 + meter.value * 400 }),
+      );
+    };
+
+    find("#toggle-recognition").click();
+    await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledOnce());
+    const readThreshold = mocks.startRecognition.mock.calls[0]?.[0].readVolumeThreshold;
+    mocks.recognitionState("listening");
+    pointAt("pointerdown", 0.05);
+    pointAt("pointermove", 0.08);
+    expect(slider.dataset.dragging).toBe("true");
+    expect(slider.valueAsNumber).toBe(0.08);
+    expect(readThreshold?.()).toBe(0.08);
+    expect(
+      Number.parseFloat(find("#recognition-threshold-marker").style.insetInlineStart) / 100,
+    ).toBeCloseTo(meter.value);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_threshold", expect.anything());
+    // A release can arrive after a layout change. Save the last displayed preview.
+    pointAt("pointerup", 0.16);
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_threshold", { hundredths: 8 });
+    });
+    expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    expect(find("#recognition-status").textContent).toBe("認識中");
+
+    pointAt("pointerdown", 0.08);
+    pointAt("pointermove", 0.02);
+    expect(readThreshold?.()).toBe(0.02);
+    pointAt("pointercancel", 0.02);
+    expect(readThreshold?.()).toBe(0.08);
+    expect(
+      mocks.invoke.mock.calls.filter(([command]) => command === "save_recognition_threshold"),
+    ).toHaveLength(1);
+
+    await restartDesktop();
+    expect(find<HTMLInputElement>("#recognition-threshold").valueAsNumber).toBe(0.08);
+    await openOptions();
+    expect(find<HTMLInputElement>("#threshold").valueAsNumber).toBe(0.08);
+  });
+
+  it("停止中にキーボードで無効から戻し、保存できなければ直前の保存値に戻す", async () => {
+    settings.recognition.threshold = "0";
+    await openOnDesktop("Windows NT 10.0");
+    const slider = find<HTMLInputElement>("#recognition-threshold");
+    // jsdom does not perform a range input's native key action.
+    const change = (value: number) => {
+      slider.valueAsNumber = value;
+      slider.dispatchEvent(new Event("input"));
+      slider.dispatchEvent(new Event("change"));
+    };
+    change(0.01);
+    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0.01"));
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "save_recognition_threshold") throw new Error("disk unavailable");
+      return desktopCommand(command, args);
+    });
+    change(0.02);
+    await vi.waitFor(() => expect(find("#recognition-threshold-status").hidden).toBe(false));
+    expect(slider.valueAsNumber).toBe(0.01);
+    expect(settings.recognition.threshold).toBe("0.01");
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+    expect(find("#recognition-status").textContent).toBe("停止中");
   });
 
   it("起動時の許可拒否を示し、更新で保存済みのマイクを復元できる", async () => {
