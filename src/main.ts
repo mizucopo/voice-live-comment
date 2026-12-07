@@ -9,6 +9,7 @@ import {
   type BanSettings,
   type Settings,
 } from "./app-settings.js";
+import { initializeAppUpdateDialog } from "./app-update.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
 import { ChatAvatars } from "./chat-avatars.js";
 import {
@@ -78,6 +79,7 @@ const chatEmpty = element("#chat-empty");
 const chatMessages = element<HTMLOListElement>("#chat-messages");
 const chatAvatars = new ChatAvatars(chatMessages);
 const banDialog = element<HTMLDialogElement>("#ban-user-dialog");
+const appUpdateDialog = element<HTMLDialogElement>("#app-update-dialog");
 const banQuestion = element("#ban-user-question");
 const banError = element("#ban-user-error");
 const confirmBan = element<HTMLButtonElement>("#confirm-ban");
@@ -184,12 +186,13 @@ else windowsOption.remove();
 provider.value = "";
 let unavailableProviderMessage = "";
 let appSettings = defaultSettings();
+let initializingSettings = isTauri();
 let dialogRecognitionSettings: Settings["recognition"] | undefined;
 let providerEditingBlocked = true;
 let acquiringRecognitionSettings = false;
 let pendingRecognitionStart: Promise<void> | undefined;
 let recognitionSettingsLocked = false;
-let releasingRecognitionSettings = Promise.resolve();
+let releasingRecognitionSettings: Promise<void> | undefined;
 let preferredMicrophone = localStorage.getItem(microphone.id) ?? "";
 let microphoneState: MicrophoneState = "opening";
 let refreshingMicrophones = false;
@@ -254,6 +257,23 @@ const recognition = new DesktopRecognition(
   },
   (url, init) => tauriFetch(url, { ...init, maxRedirections: 0 }),
 );
+
+const offerAppUpdate = isTauri()
+  ? initializeAppUpdateDialog(
+      appUpdateDialog,
+      () =>
+        !connecting &&
+        !connection &&
+        !pendingSend &&
+        !initializingSettings &&
+        !acquiringRecognitionSettings &&
+        !recognitionSettingsLocked &&
+        recognition.state === "idle" &&
+        !settingsActivity &&
+        !banDialog.open,
+      () => recognitionThreshold.finishPendingSave(),
+    )
+  : () => undefined;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -601,6 +621,7 @@ function updateControls(): void {
   autoStatus.dataset.active = String(automatic);
   if (automatic) autoStatus.textContent = `ON · ${snapshot?.title || connection?.target || ""}`;
   else autoStatus.textContent = restoreAutomaticFor ? "ON · 投稿先の確認待ち" : "OFF";
+  offerAppUpdate();
 }
 
 async function stopAutomatic(message = ""): Promise<void> {
@@ -832,6 +853,7 @@ function cancelBanDialog(): void {
 }
 
 cancelBan.addEventListener("click", cancelBanDialog);
+banDialog.addEventListener("close", offerAppUpdate);
 banDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   cancelBanDialog();
@@ -1082,6 +1104,7 @@ function updateRecognitionControls(): void {
     };
     appleStatus.textContent = appleModel ? labels[appleModel.type] : "日本語モデルを確認中…";
   }
+  offerAppUpdate();
 }
 
 async function refreshAppleModel(install = false): Promise<void> {
@@ -1104,15 +1127,27 @@ async function refreshAppleModel(install = false): Promise<void> {
 }
 
 function releaseRecognitionSettings(): void {
-  if (!recognitionSettingsLocked) return;
-  recognitionSettingsLocked = false;
-  releasingRecognitionSettings = invoke<void>("set_recognition_active", { active: false }).catch(
-    () => showMessage(settingsError, "音声認識の設定ロックを解除できませんでした。"),
-  );
+  if (!recognitionSettingsLocked || releasingRecognitionSettings) return;
+  releasingRecognitionSettings = invoke<void>("set_recognition_active", { active: false })
+    .then(() => {
+      recognitionSettingsLocked = false;
+      offerAppUpdate();
+    })
+    .catch(() => showMessage(settingsError, "音声認識の設定ロックを解除できませんでした。"))
+    .finally(() => {
+      releasingRecognitionSettings = undefined;
+    });
 }
 
 async function toggleRecognition(): Promise<void> {
-  if (settingsActivity || recognition.state === "stopping" || acquiringRecognitionSettings) return;
+  if (
+    appUpdateDialog.open ||
+    settingsActivity ||
+    recognition.state === "stopping" ||
+    acquiringRecognitionSettings
+  ) {
+    return;
+  }
   if (recognition.state !== "idle") {
     void stopAutomatic("認識を停止しました。");
     try {
@@ -1211,6 +1246,7 @@ function resumeAfterSettings(next: Settings | undefined): void {
   chat.skipReadoutThrough(Date.now());
   speechQueue.configure(scoringEnabled() && activeSpeechMode() !== "off");
   if (paused?.resumeRecognition) void toggleRecognition();
+  offerAppUpdate();
 }
 
 const shortcutLabel = navigator.userAgent.includes("Mac") ? "⌘ + Shift + 9" : "Ctrl + Shift + 9";
@@ -1318,7 +1354,12 @@ if (isTauri()) {
 
 updateControls();
 const automaticDestinationReady = loadAutomaticDestination();
-const settingsReady = isTauri() ? initializeSettings() : Promise.resolve();
+const settingsReady = initializingSettings
+  ? initializeSettings().finally(() => {
+      initializingSettings = false;
+      offerAppUpdate();
+    })
+  : Promise.resolve();
 updateScoreLamp();
 updateMicrophoneStatus();
 void populateMicrophones();

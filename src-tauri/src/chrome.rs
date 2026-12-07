@@ -182,6 +182,10 @@ impl Chrome {
         drop(self.account_browser.take());
     }
 
+    pub fn ready_for_restart(&mut self) -> Result<bool, String> {
+        Ok(self.session.is_none() && !self.login_running()?)
+    }
+
     pub fn account(
         &mut self,
         profile: &Path,

@@ -929,6 +929,75 @@ dialog::backdrop {
   margin-block-start: 1rem;
 }
 
+#app-update-dialog {
+  width: 39rem;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-update-header,
+.app-update-content,
+.app-update-actions {
+  padding-inline: 1.5rem;
+}
+
+.app-update-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-block: 0.5rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 650;
+}
+
+#app-update-close {
+  border-color: transparent;
+  background: transparent;
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+#app-update-close:hover:not(:disabled) {
+  background: var(--surface);
+}
+
+.app-update-content {
+  padding-block: 1.5rem;
+}
+
+.app-update-versions,
+.app-update-versions div {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.app-update-versions {
+  gap: 0.4rem 1.5rem;
+  margin: 0.65rem 0 0;
+  color: var(--muted);
+}
+
+.app-update-versions div {
+  gap: 0.4rem;
+}
+
+.app-update-versions dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-update-actions {
+  flex-wrap: wrap;
+  margin: 0;
+  padding-block: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+#app-update-skip {
+  margin-inline-end: auto;
+}
+
 #ban-user-dialog {
   width: min(29rem, calc(100vw - 2rem));
   overflow-wrap: anywhere;

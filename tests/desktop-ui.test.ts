@@ -163,7 +163,7 @@ async function openDesktop(): Promise<void> {
   vi.resetModules();
   const html = readFileSync("index.html", "utf8");
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
-  for (const selector of ["#settings-dialog", "#ban-user-dialog"]) {
+  for (const selector of ["#settings-dialog", "#ban-user-dialog", "#app-update-dialog"]) {
     const dialog = find<HTMLDialogElement>(selector);
     dialog.showModal = () => {
       dialog.open = true;
@@ -242,6 +242,208 @@ afterEach(() => {
   mocks.focusWindow = undefined;
   mocks.toggleRecognition = undefined;
   mocks.microphones = [];
+});
+
+describe("アプリのアップデート", () => {
+  const newRelease = { currentVersion: "3.13.1", version: "3.14.0" };
+
+  it.each([null, new Error("offline")])(
+    "起動時の確認を一度だけ行い、新版がなければ表示しない (%s)",
+    async (result) => {
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command !== "check_app_update") return desktopCommand(command, args);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (result instanceof Error) throw result;
+        return result;
+      });
+      await openOnDesktop("Windows");
+
+      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      await connect();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      expect(
+        mocks.invoke.mock.calls.filter(([command]) => command === "check_app_update"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("配信の切断と進行中の送信が終わるまでダイアログを表示しない", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return newRelease;
+      }
+      if (command === "disconnect_chat") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (command === "submit_comment") {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    await connect();
+    await vi.advanceTimersByTimeAsync(100);
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    expect(dialog.open).toBe(false);
+
+    const draft = find<HTMLTextAreaElement>("#comment");
+    draft.value = "テストコメント";
+    draft.dispatchEvent(new Event("input"));
+    find<HTMLButtonElement>("#send").click();
+    find<HTMLButtonElement>("#disconnect").click();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(find("#connection-status").textContent).toBe("未接続");
+    expect(dialog.open).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dialog.open).toBe(true);
+    expect(find("#app-update-current-version").textContent).toBe(newRelease.currentVersion);
+    expect(find("#app-update-new-version").textContent).toBe(newRelease.version);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+  });
+
+  it("音声認識の停止と設定ロックの解除が終わるまで待つ", async () => {
+    settings.recognition.googleKey = "test-key";
+    settings.recognition.googleVerification = "connected";
+    localStorage.setItem("provider", "google");
+    mocks.startRecognition.mockImplementation(async () => mocks.recognitionState("listening"));
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return newRelease;
+      }
+      if (command === "set_recognition_active" && args?.active === false) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    find<HTMLButtonElement>("#toggle-recognition").click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mocks.startRecognition).toHaveBeenCalledOnce();
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    expect(dialog.open).toBe(false);
+
+    find<HTMLButtonElement>("#toggle-recognition").click();
+    await vi.advanceTimersByTimeAsync(199);
+    expect(dialog.open).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dialog.open).toBe(true);
+
+    mocks.toggleRecognition?.();
+    expect(mocks.startRecognition).toHaveBeenCalledOnce();
+  });
+
+  it.each(["#app-update-later", "#app-update-close", "Escape"])(
+    "あとで・閉じる・Esc は同じ版を次回起動時に再表示する (%s)",
+    async (control) => {
+      mocks.invoke.mockImplementation(async (command, args) =>
+        command === "check_app_update" ? newRelease : desktopCommand(command, args),
+      );
+      await openOnDesktop("Macintosh");
+      const dialog = find<HTMLDialogElement>("#app-update-dialog");
+      expect(dialog.open).toBe(true);
+      if (control === "Escape") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+      else find<HTMLButtonElement>(control).click();
+
+      expect(dialog.open).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(dialog.open).toBe(false);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("skip_app_update", expect.anything());
+      expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+      await restartDesktop();
+      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
+    },
+  );
+
+  it("スキップは表示中の版だけを保存し、その後の新版を表示する", async () => {
+    let latest = newRelease.version;
+    let skipped: unknown;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        return latest === skipped ? null : { ...newRelease, version: latest };
+      }
+      if (command === "skip_app_update") skipped = args?.version;
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    find<HTMLButtonElement>("#app-update-skip").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("skip_app_update", { version: latest });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+
+    await restartDesktop();
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+    latest = "3.14.1";
+    await restartDesktop();
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
+    expect(find("#app-update-new-version").textContent).toBe(latest);
+  });
+
+  it("適用直前に状態を再確認し、署名検証に失敗した場合はダイアログ内で知らせる", async () => {
+    const install = vi.fn(async (_args: Record<string, unknown> | undefined) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return Promise.reject(
+        "アップデートを取得または検証できませんでした。現在のバージョンを引き続き使用できます。",
+      );
+    });
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") return newRelease;
+      if (command === "install_app_update") return install(args);
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    const button = find<HTMLButtonElement>("#app-update-install");
+    const status = find("#app-update-feedback");
+    mocks.recognitionState("listening");
+    button.click();
+    expect(install).not.toHaveBeenCalled();
+    expect(status.textContent).toContain("音声認識");
+
+    mocks.recognitionState("idle");
+    button.click();
+    button.dispatchEvent(new Event("click"));
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(button.disabled).toBe(true);
+    expect(dialog.open).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(install).toHaveBeenCalledExactlyOnceWith({ version: newRelease.version });
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dialog.open).toBe(true);
+    expect(button.disabled).toBe(false);
+    expect(status.textContent).toContain("現在のバージョンを引き続き使用できます");
+  });
+
+  it("認識しきい値の保存が終わってから更新を適用する", async () => {
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return newRelease;
+      }
+      if (command === "save_recognition_threshold") {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+    const threshold = find<HTMLInputElement>("#recognition-threshold");
+    threshold.valueAsNumber = 0.08;
+    threshold.dispatchEvent(new Event("change"));
+    await vi.advanceTimersByTimeAsync(50);
+    const install = find<HTMLButtonElement>("#app-update-install");
+    install.click();
+    expect(install.disabled).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+    await vi.advanceTimersByTimeAsync(50);
+    expect(mocks.invoke).toHaveBeenCalledWith("install_app_update", {
+      version: newRelease.version,
+    });
+  });
 });
 
 describe("音声認識サービスの選択", () => {

@@ -16,6 +16,16 @@ npm run tauri -- dev
 
 GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。Windows x64、Windows ARM64、macOS ARM64、Linux x86_64 で配布 ZIP を作成し、展開したアプリを起動します。Linux は Ubuntu 22.04 の Xvfb 上で起動を確認します。公開時は SemVer で採番し、`LICENSE.txt` を含む四つの ZIP を GitHub Releases に配布します。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
 
+## アプリ内アップデートの有効化
+
+署名付き更新成果物と安定版マニフェストは [repo-template の共通配布基盤](https://github.com/mizucopo/repo-template/issues/317)から導入します。アプリは Windows x64 と macOS ARM64 の配布ビルドのうち、署名にバージョンを含める設定と HTTPS の更新先を持つものだけで Tauri Updater を開始します。開発ビルドと通常の Windows ZIP には更新先を設定しません。
+
+Copier 適用時は配布設定を取り込み、アプリ既存のダイアログと Rust の適用コマンドを使用します。Updater プラグインの登録は一箇所にまとめ、WebView にはネイティブ側の作業確認を通るアプリのコマンドだけを公開します。
+
+公開対象を有効にする前に、対応インストーラーの旧版から新版への更新、署名が不正な場合の現在版の維持、再起動後の設定・専用 Chrome のログイン・ローカル BAN の保持を確認します。Windows x64 版は、配信中に同じインストール先のアプリを再度起動しても、既存ウィンドウが表示されて配信が継続することを NSIS インストーラーでも確認します。
+
+Apple シリコンでは既存の ad-hoc 署名版 3.13.1 が Gatekeeper の実行評価で拒否されたため、macOS の更新先は無効です。Developer ID Application 署名と公証を導入し、配布物の Gatekeeper 評価、Homebrew が配置した `.app` の置換と再起動を Apple シリコン実機で確認してから有効化します。[Tap 側の切り替え](https://github.com/mizucopo/homebrew-tap/issues/29)は対応版の公開後に行います。
+
 ## アプリアイコン
 
 原本は [`src-tauri/icons/app-icon.svg`](../src-tauri/icons/app-icon.svg) です。原本を編集したら、リポジトリのルートで次のコマンドを実行し、配布に使う6ファイルを再生成します。
