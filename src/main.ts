@@ -35,8 +35,14 @@ type AccountStatus =
 type AccountReading =
   | Exclude<AccountStatus, { status: "signedIn" }>
   | { status: "busy" }
-  | { status: "signedIn"; handle: string | null; accountKey: string | null };
+  | {
+      status: "signedIn";
+      handle: string | null;
+      accountKey: string | null;
+      channelPending: boolean;
+    };
 type AccountCache = { accountKey: string; handle: string };
+type AccountHistory = AccountCache | null | "signedOut";
 
 const POLL_MS = 750;
 const ACCOUNT_POLL_MS = 30_000;
@@ -125,9 +131,10 @@ let accountRequestId = 0;
 let accountTimer: ReturnType<typeof setTimeout> | undefined;
 let accountDeadline: ReturnType<typeof setTimeout> | undefined;
 // A null record marks a previous sign-in whose handle could not be cached.
-let accountCache = isTauri() ? loadAccountCache() : undefined;
-let accountHandleRequest: "awaitingLogin" | "readHandle" | undefined =
-  accountCache !== undefined ? "readHandle" : undefined;
+let accountHistory = isTauri() ? loadAccountHistory() : undefined;
+let accountHandleRequest: "awaitingStartup" | "awaitingLogin" | "readHandle" | undefined;
+if (accountHistory === undefined) accountHandleRequest = "awaitingStartup";
+else if (accountHistory !== "signedOut") accountHandleRequest = "readHandle";
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
@@ -402,12 +409,12 @@ function setConnectionStatus(message: string, active = false): void {
   connectionStatus.dataset.active = String(active);
 }
 
-function loadAccountCache(): AccountCache | null | undefined {
+function loadAccountHistory(): AccountHistory | undefined {
   const saved = localStorage.getItem(ACCOUNT_CACHE_SETTING);
   if (saved === null) return undefined;
   try {
-    const cache = JSON.parse(saved) as Partial<AccountCache> | null;
-    if (cache === null) return null;
+    const cache = JSON.parse(saved) as Partial<AccountCache> | null | "signedOut";
+    if (cache === null || cache === "signedOut") return cache;
     if (
       typeof cache.accountKey === "string" &&
       /^[a-f0-9]{64}$/u.test(cache.accountKey) &&
@@ -422,11 +429,10 @@ function loadAccountCache(): AccountCache | null | undefined {
   return undefined;
 }
 
-function rememberAccount(cache: AccountCache | null | undefined): void {
-  if (cache === accountCache) return;
-  accountCache = cache;
-  if (cache === undefined) localStorage.removeItem(ACCOUNT_CACHE_SETTING);
-  else localStorage.setItem(ACCOUNT_CACHE_SETTING, JSON.stringify(cache));
+function rememberAccount(record: AccountHistory): void {
+  if (record === accountHistory) return;
+  accountHistory = record;
+  localStorage.setItem(ACCOUNT_CACHE_SETTING, JSON.stringify(record));
 }
 
 function renderAccount(account: AccountStatus): void {
@@ -466,7 +472,6 @@ function cancelAccountCheck(): void {
   accountRequestId += 1;
   clearTimeout(accountTimer);
   clearTimeout(accountDeadline);
-  accountDeadline = undefined;
 }
 
 function pauseAccountCheck(): void {
@@ -475,7 +480,7 @@ function pauseAccountCheck(): void {
 }
 
 function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
-  if (!isTauri() || connecting || accountDeadline !== undefined) return;
+  if (!isTauri() || connecting) return;
   cancelAccountCheck();
   const requestId = accountRequestId;
   let fallback: AccountStatus = { status: "unavailable" };
@@ -492,7 +497,7 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
     if (account.status === "loginWindowOpen") {
       accountTimer = setTimeout(() => refreshAccount("periodic"), ACCOUNT_RETRY_MS);
     } else {
-      if (accountHandleRequest === "readHandle") accountHandleRequest = undefined;
+      if (accountHandleRequest !== "awaitingLogin") accountHandleRequest = undefined;
       const confirmed =
         account.status === "signedOut" || (account.status === "signedIn" && account.handle);
       const delay = confirmed ? ACCOUNT_POLL_MS : ACCOUNT_UNAVAILABLE_POLL_MS;
@@ -507,14 +512,23 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
       if (requestId !== accountRequestId) return;
 
       if (account.status === "signedIn") {
-        const { accountKey } = account;
+        const { accountKey, channelPending } = account;
         const handle = includeHandle ? account.handle : null;
-        if (accountCache && accountKey && accountCache.accountKey !== accountKey) {
+        const cache = typeof accountHistory === "object" ? accountHistory : null;
+        const matchingCache = cache && accountKey === cache.accountKey ? cache : null;
+        if (
+          accountHistory === undefined ||
+          accountHistory === "signedOut" ||
+          (cache &&
+            ((accountKey && !matchingCache) || (handle && !accountKey && handle !== cache.handle)))
+        ) {
           rememberAccount(null);
-          renderAccount({ status: "signedIn", handle: null });
         }
-        if (accountCache === undefined) rememberAccount(null);
-        if (accountHandleRequest === "awaitingLogin") {
+        // A pre-cache installation can confirm a saved Chrome sign-in on its first startup.
+        if (
+          accountHandleRequest === "awaitingLogin" ||
+          accountHandleRequest === "awaitingStartup"
+        ) {
           accountHandleRequest = "readHandle";
           fallback = { status: "signedIn", handle: null };
           renderAccount({ status: "checking" });
@@ -528,18 +542,18 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
           finish({ status: "signedIn", handle });
           return;
         }
-        if (handle && accountCache && handle !== accountCache.handle) rememberAccount(null);
-        const matchingHandle =
-          accountCache && accountCache.accountKey === accountKey ? accountCache.handle : null;
-        fallback = { status: "signedIn", handle: handle ?? matchingHandle };
-        if (!includeHandle && (matchingHandle || !accountCache)) {
+        fallback = { status: "signedIn", handle: handle ?? matchingCache?.handle ?? null };
+        if (!channelPending && !fallback.handle && accountStatus.dataset.status === "signedIn") {
+          renderAccount(fallback);
+        }
+        if (!includeHandle && (!cache || accountKey)) {
           finish(fallback);
           return;
         }
       } else if (account.status !== "busy" && account.status !== "checking") {
         if (account.status === "signedOut") {
           accountHandleRequest = undefined;
-          rememberAccount(undefined);
+          rememberAccount("signedOut");
         }
         finish(account);
         return;
@@ -718,11 +732,15 @@ async function pollChat(active: Connection): Promise<void> {
     const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
     const accountChanged = snapshot?.account !== next.account;
     const loginChanged = snapshot?.signedOut !== next.signedOut;
+    const signedOutNow = next.signedOut && loginChanged;
+    if (signedOutNow) {
+      rememberAccount("signedOut");
+      accountHandleRequest = undefined;
+    }
     if (
-      snapshot &&
-      (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
+      signedOutNow ||
+      (snapshot && (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto))
     ) {
-      cancelAccountCheck();
       refreshAccount();
     }
     if (

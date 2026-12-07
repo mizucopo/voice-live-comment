@@ -44,6 +44,7 @@ pub enum AccountStatus {
         handle: Option<String>,
         #[serde(skip_deserializing)]
         account_key: Option<String>,
+        channel_pending: bool,
     },
     Unavailable,
 }
@@ -524,6 +525,7 @@ impl AccountPage {
             AccountStatus::SignedIn {
                 handle,
                 account_key,
+                ..
             } => {
                 if !include_handle {
                     *handle = None;
@@ -880,7 +882,8 @@ mod tests {
                 (
                     "Runtime.evaluate",
                     json!({ "result": { "value": {
-                        "status": "signedIn", "handle": "@選択中", "identity": "mock-account"
+                        "status": "signedIn", "handle": "@選択中",
+                        "identity": "mock-account", "channelPending": false,
                     } } }),
                 ),
             ] {
@@ -929,6 +932,7 @@ mod tests {
             json!({
                 "status": "signedIn",
                 "handle": null,
+                "channelPending": false,
                 "accountKey": crate::settings::fingerprint("mock-account"),
             }),
         );

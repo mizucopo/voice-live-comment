@@ -29,8 +29,14 @@
   }
   if (signedIn !== true) return { status: "checking" };
 
-  const signedInWithoutChannel = { status: "signedIn", handle: null, identity: null };
-  if (!shown(avatar)) return signedInWithoutChannel;
+  const signedInWithoutChannel = {
+    status: "signedIn",
+    handle: null,
+    identity: null,
+    channelPending: false,
+  };
+  const channelPending = { ...signedInWithoutChannel, channelPending: true };
+  if (!shown(avatar)) return channelPending;
 
   const readHandle = (value) => {
     const text = typeof value === "string" ? value.trim() : "";
@@ -78,7 +84,10 @@
     }
 
     // This page's data-sync identifier ties the active channel to the signed-in account.
-    const dataSyncId = window.ytcfg?.get?.("DATASYNC_ID");
+    const configId = window.ytcfg?.get?.("DATASYNC_ID");
+    const pageId = window.ytInitialData?.responseContext?.mainAppWebResponseContext?.datasyncId;
+    if (configId && pageId && configId !== pageId) return signedInWithoutChannel;
+    const dataSyncId = configId || pageId;
     const identity =
       channelId && typeof dataSyncId === "string" && /^\d+\|\|\d*$/u.test(dataSyncId)
         ? `${channelId}/${dataSyncId}`
@@ -104,7 +113,7 @@
     const consistent = [...fromData, ...fromDom].every(
       (value) => value.toLowerCase() === handle?.toLowerCase(),
     );
-    return { status: "signedIn", handle: consistent ? handle : null, identity };
+    return { ...signedInWithoutChannel, handle: consistent ? handle : null, identity };
   }
 
   // A new page starts a new probe. Space out a limited number of clicks while YouTube loads the
@@ -123,5 +132,5 @@
     attempt.nextClick = now + 1500;
     avatar.click();
   }
-  return signedInWithoutChannel;
+  return headers.length === 0 ? channelPending : signedInWithoutChannel;
 })();

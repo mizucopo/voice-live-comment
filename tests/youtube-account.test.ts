@@ -7,15 +7,18 @@ const accountUrl = "https://www.youtube.com/feed/you";
 const channelId = `UC${"1".repeat(22)}`;
 const otherChannelId = `UC${"2".repeat(22)}`;
 
-function signedIn(handle: string | null, identity: string | null = null) {
-  return { status: "signedIn", handle, identity };
+function signedIn(handle: string | null, identity: string | null = null, channelPending = false) {
+  return { status: "signedIn", handle, identity, channelPending };
 }
+
+const pendingChannel = signedIn(null, null, true);
 
 function accountPage(url = accountUrl, topLevel = true) {
   const window = {
     location: new URL(url),
     top: null as object | null,
     ytcfg: { get: (key: string) => config.get(key) },
+    ytInitialData: { responseContext: { mainAppWebResponseContext: { datasyncId: "" } } },
   };
   const config = new Map<string, boolean | string | undefined>();
   if (topLevel) window.top = window;
@@ -43,7 +46,10 @@ function accountPage(url = accountUrl, topLevel = true) {
         `<ytd-active-account-header-renderer><span id="channel-handle">${handle}</span></ytd-active-account-header-renderer>`,
       ),
     loggedIn: (value: boolean | undefined) => config.set("LOGGED_IN", value),
-    account: (value: string) => config.set("DATASYNC_ID", value),
+    account: (value?: string) => config.set("DATASYNC_ID", value),
+    pageAccount: (value: string) => {
+      window.ytInitialData.responseContext.mainAppWebResponseContext.datasyncId = value;
+    },
     tick: (milliseconds: number) => {
       now += milliseconds;
     },
@@ -78,17 +84,17 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     const clicked = vi.fn();
     page.avatar().addEventListener("click", clicked);
 
-    expect(page.read()).toEqual(signedIn(null));
-    expect(page.read()).toEqual(signedIn(null));
+    expect(page.read()).toEqual(pendingChannel);
+    expect(page.read()).toEqual(pendingChannel);
     expect(clicked).toHaveBeenCalledTimes(1);
     const menu = page.menu();
     page.tick(1500);
-    expect(page.read()).toEqual(signedIn(null));
+    expect(page.read()).toEqual(pendingChannel);
     expect(clicked).toHaveBeenCalledTimes(1);
     menu.hidden = true;
     for (let poll = 0; poll < 6; poll += 1) {
       page.tick(1500);
-      expect(page.read()).toEqual(signedIn(null));
+      expect(page.read()).toEqual(pendingChannel);
     }
     expect(clicked).toHaveBeenCalledTimes(3);
   });
@@ -103,7 +109,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
       '<ytd-account-item-renderer><span id="channel-handle">@別チャンネル</span></ytd-account-item-renderer>',
     );
     page.header("@別の場所", document.body);
-    expect(page.read()).toEqual(signedIn(null));
+    expect(page.read()).toEqual(pendingChannel);
     const previous = page.header("@最初", menu);
     expect(page.read()).toEqual(signedIn("@最初"));
     page.header("@次の·チャンネル", menu);
@@ -111,7 +117,7 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     previous.hidden = true;
     expect(page.read()).toEqual(signedIn("@次の·チャンネル"));
     menu.hidden = true;
-    expect(page.read()).toEqual(signedIn(null));
+    expect(page.read()).toEqual(pendingChannel);
   });
 
   it("選択チャンネルのデータを読み、描画中の古いハンドルが残っていれば保留する", () => {
@@ -222,6 +228,11 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     navigationEndpoint.browseEndpoint.browseId = otherChannelId;
     expect(page.read(false)).toEqual(signedIn(null, `${otherChannelId}/101||202`));
     page.account("viewer@example.com");
+    expect(page.read(false)).toEqual(signedIn(null));
+    page.account();
+    page.pageAccount("101||202");
+    expect(page.read(false)).toEqual(signedIn(null, `${otherChannelId}/101||202`));
+    page.account("101||303");
     expect(page.read(false)).toEqual(signedIn(null));
   });
 
