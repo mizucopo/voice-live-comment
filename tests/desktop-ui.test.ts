@@ -756,23 +756,36 @@ describe("Apple（ローカル）のモデル", () => {
 describe("Voice Live Comment の配信接続", () => {
   it("接続開始から切断完了まで URL を読み取り専用にし、切断後は別の配信に接続できる", async () => {
     const urlInput = find<HTMLInputElement>("#stream-url");
+    const connectButton = find<HTMLButtonElement>("#connect");
+    const disconnectButton = find<HTMLButtonElement>("#disconnect");
     expect(urlInput.readOnly).toBe(false);
+    expect(connectButton.hidden).toBe(false);
+    expect(disconnectButton.hidden).toBe(true);
 
     const connecting = connect();
     expect(urlInput.readOnly).toBe(true);
+    expect(connectButton.hidden).toBe(false);
+    expect(connectButton.disabled).toBe(true);
     await connecting;
     expect(urlInput.readOnly).toBe(true);
     expect(urlInput.disabled).toBe(false);
     expect(urlInput.value).toBe(streamUrl);
+    expect(connectButton.hidden).toBe(true);
+    expect(disconnectButton.hidden).toBe(false);
+    expect(disconnectButton.disabled).toBe(false);
 
     mocks.invoke.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 100)));
-    find<HTMLButtonElement>("#disconnect").click();
+    disconnectButton.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.invoke).toHaveBeenCalledWith("disconnect_chat", { session: 1 });
     expect(urlInput.readOnly).toBe(true);
+    expect(connectButton.hidden).toBe(true);
+    expect(disconnectButton.disabled).toBe(true);
     await vi.advanceTimersByTimeAsync(100);
     expect(urlInput.readOnly).toBe(false);
     expect(find("#target-title").textContent).toBe("");
+    expect(connectButton.hidden).toBe(false);
+    expect(disconnectButton.hidden).toBe(true);
 
     const nextUrl = "https://www.youtube.com/watch?v=lmnopqrstuv";
     snapshot = { ...initialSnapshot, title: "別のテスト配信" };
@@ -781,6 +794,41 @@ describe("Voice Live Comment の配信接続", () => {
     expect(urlInput.value).toBe(nextUrl);
     expect(urlInput.readOnly).toBe(true);
     expect(find("#target-title").textContent).toBe("別のテスト配信");
+  });
+
+  it("処理中と接続済みの送信を無視し、失敗から接続し直せる", async () => {
+    let rejectConnection!: (error: Error) => void;
+    const request = new Promise((_resolve, reject) => {
+      rejectConnection = reject;
+    });
+    mocks.invoke.mockImplementationOnce(() => request);
+    const connectButton = find<HTMLButtonElement>("#connect");
+    const disconnectButton = find<HTMLButtonElement>("#disconnect");
+    const form = find<HTMLFormElement>("#connection-form");
+    const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+    const attempts = () =>
+      mocks.invoke.mock.calls.filter(([command]) => command === "connect_chat");
+    find<HTMLInputElement>("#stream-url").value = streamUrl;
+
+    submit();
+    await vi.advanceTimersByTimeAsync(0);
+    submit();
+    expect(attempts()).toHaveLength(1);
+    expect(connectButton.disabled).toBe(true);
+    expect(disconnectButton.hidden).toBe(true);
+    rejectConnection(new Error("専用 Chrome に接続できません"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(find("#connection-status").textContent).toBe("専用 Chrome に接続できません");
+    expect(connectButton.hidden).toBe(false);
+    expect(connectButton.disabled).toBe(false);
+    expect(disconnectButton.hidden).toBe(true);
+
+    await connect();
+    submit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts()).toHaveLength(2);
+    expect(connectButton.hidden).toBe(true);
+    expect(disconnectButton.hidden).toBe(false);
   });
 
   it("タイトルの取得前は空欄にし、取得後は配信タイトルだけを表示する", async () => {
@@ -1766,6 +1814,11 @@ describe("YouTube アカウントの状態表示", () => {
     expect(find("#settings-account-status").textContent).toBe(label);
   }
 
+  function expectAccountAction(action?: "login" | "logout"): void {
+    expect(find<HTMLButtonElement>("#open-login").hidden).toBe(action !== "login");
+    expect(find<HTMLButtonElement>("#logout").hidden).toBe(action !== "logout");
+  }
+
   function requests() {
     return mocks.invoke.mock.calls
       .filter(([command]) => command === "youtube_account")
@@ -1776,6 +1829,30 @@ describe("YouTube アカウントの状態表示", () => {
     if (!mocks.focusWindow) throw new Error("Missing native window focus listener");
     mocks.focusWindow();
   }
+
+  it("起動時は状態を確認してから操作を表示し、チャンネルの取得中もログイン済みと分かる", async () => {
+    let confirmSignIn!: (value: unknown) => void;
+    account = new Promise((resolve) => {
+      confirmSignIn = resolve;
+    });
+    await openOnDesktop("Macintosh");
+    expectStatus("アカウント確認中");
+    expectAccountAction();
+
+    let provideHandle!: (value: unknown) => void;
+    account = new Promise((resolve) => {
+      provideHandle = resolve;
+    });
+    confirmSignIn(signedIn(null, originalKey, true));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル確認中）");
+    expectAccountAction("logout");
+
+    provideHandle(signedIn("@sample-channel"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@sample-channel");
+    expectAccountAction("logout");
+  });
 
   it("旧版からの更新後は専用 Chrome に残ったログインを確認し、両画面に表示する", async () => {
     account = signedIn("@sample-channel");
@@ -1798,23 +1875,23 @@ describe("YouTube アカウントの状態表示", () => {
   });
 
   it("ログイン用 Chrome の終了後にログインを確認してから、新しいハンドルを取得する", async () => {
-    remember("@original");
-    account = signedIn("@original");
     await openOnDesktop("Macintosh");
-    expectStatus("ログイン中：@original");
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
 
     await openOptions();
     let finishCheck: (value: unknown) => void = vi.fn();
     account = new Promise((resolve) => {
       finishCheck = resolve;
     });
-    focusWindow();
-    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStatus("ログアウト中");
     account = { status: "loginWindowOpen" };
     find<HTMLButtonElement>("#open-login").click();
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログイン用 Chrome を使用中");
+    expectAccountAction();
     expect(find("#login-feedback").textContent).toContain("閉じないときは手動で終了");
     const loginStarted = requests().length - 1;
     focusWindow();
@@ -1834,6 +1911,7 @@ describe("YouTube アカウントの状態表示", () => {
     account = signedIn("@selected", selectedKey);
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@selected");
+    expectAccountAction("logout");
     expect(
       requests()
         .slice(-2)
@@ -1865,6 +1943,175 @@ describe("YouTube アカウントの状態表示", () => {
     expect(requests().map((request) => request?.includeHandle)).toEqual([false, false, true]);
   });
 
+  it("ライブの接続と表示を保ったままログインとログアウトを行い、閲覧と読み上げを続ける", async () => {
+    const existing = {
+      id: "existing",
+      author: "視聴者",
+      text: "接続時のコメント",
+      firstSeenAt: Date.now(),
+      own: false,
+      ownershipKnown: false,
+    };
+    const guestSnapshot = {
+      ...initialSnapshot,
+      signedOut: true,
+      identityKnown: false,
+      canPost: false,
+      account: "",
+      messages: [existing],
+    };
+    snapshot = guestSnapshot;
+    await openOnDesktop("Macintosh");
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
+    await connect();
+    await openOptions();
+
+    function expectConnected(): void {
+      expect(find<HTMLButtonElement>("#connect").hidden).toBe(true);
+      expect(find<HTMLButtonElement>("#disconnect").hidden).toBe(false);
+      expect(find<HTMLInputElement>("#stream-url").readOnly).toBe(true);
+      expect(find("#target-title").textContent).toBe(initialSnapshot.title);
+      expect(find("#chat-messages").textContent).toContain(existing.text);
+    }
+
+    account = { status: "loginWindowOpen" };
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン用 Chrome を使用中");
+    expectConnected();
+
+    account = signedIn("@sample-channel");
+    snapshot = { ...initialSnapshot, messages: [existing] };
+    await vi.advanceTimersByTimeAsync(2000);
+    expectStatus("ログイン中：@sample-channel");
+    expectAccountAction("logout");
+    expectConnected();
+    await closeOptions();
+    await enableAutomatic();
+    const editor = find<HTMLTextAreaElement>("#comment");
+    editor.value = "下書き";
+    editor.dispatchEvent(new Event("input"));
+    const send = find<HTMLButtonElement>("#send");
+    expect(send.disabled).toBe(false);
+    await openOptions();
+
+    const handleCommand = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "logout_youtube") account = { status: "signedOut" };
+      return handleCommand(command, args);
+    });
+    find<HTMLButtonElement>("#logout").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("logout_youtube");
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
+    expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
+    expectConnected();
+
+    await closeOptions();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(send.disabled).toBe(true);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+    send.click();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+
+    snapshot = { ...guestSnapshot, epoch: "guest-after-logout" };
+    await vi.advanceTimersByTimeAsync(750);
+    const afterLogout = {
+      ...existing,
+      id: "guest",
+      text: "ログアウト後の新着",
+      firstSeenAt: Date.now(),
+    };
+    snapshot.messages = [existing, afterLogout];
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#chat-messages").textContent).toContain(afterLogout.text);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: expect.any(Number),
+      text: afterLogout.text,
+      volume: 100,
+    });
+    expectConnected();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "connect_chat")).toHaveLength(
+      1,
+    );
+    expect(mocks.invoke).not.toHaveBeenCalledWith("disconnect_chat", expect.anything());
+
+    await restartDesktop();
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
+    expect(find<HTMLButtonElement>("#connect").hidden).toBe(false);
+    expect(find<HTMLButtonElement>("#disconnect").hidden).toBe(true);
+  });
+
+  it("失敗したログアウトを再試行でき、成功後は確認中だった古いハンドルを無視する", async () => {
+    account = signedIn("@sample-channel");
+    await openOnDesktop("Macintosh");
+    await openOptions();
+    const logout = find<HTMLButtonElement>("#logout");
+    let failLogout!: (error: Error) => void;
+    const pendingLogout = new Promise((_resolve, reject) => {
+      failLogout = reject;
+    });
+    mocks.invoke.mockImplementationOnce(() => pendingLogout);
+    logout.click();
+    logout.click();
+    expect(logout.disabled).toBe(true);
+    expect(
+      mocks.invoke.mock.calls.filter(([command]) => command === "logout_youtube"),
+    ).toHaveLength(1);
+
+    failLogout(new Error("専用セッションからログアウトできませんでした。"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@sample-channel");
+    expectAccountAction("logout");
+    expect(logout.disabled).toBe(false);
+    expect(find("#login-feedback").textContent).toContain("ログアウトできませんでした");
+
+    account = { status: "unavailable" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStatus("アカウントを確認できません");
+    expectAccountAction("logout");
+
+    let finishPreviousCheck!: (reading: unknown) => void;
+    account = new Promise((resolve) => {
+      finishPreviousCheck = resolve;
+    });
+    focusWindow();
+    expectStatus("アカウント確認中");
+    expectAccountAction("logout");
+
+    logout.click();
+    await vi.advanceTimersByTimeAsync(0);
+    finishPreviousCheck(signedIn("@sample-channel"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
+    expect(find("#login-feedback").hidden).toBe(true);
+    expect(
+      mocks.invoke.mock.calls.filter(([command]) => command === "logout_youtube"),
+    ).toHaveLength(2);
+  });
+
+  it("失敗後に専用セッションのログアウトを確認できたら再試行を表示しない", async () => {
+    account = signedIn("@sample-channel");
+    await openOnDesktop("Macintosh");
+    await openOptions();
+    mocks.invoke.mockRejectedValueOnce(new Error("専用セッションを確認できませんでした。"));
+    find<HTMLButtonElement>("#logout").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectAccountAction("logout");
+
+    account = { status: "signedOut" };
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
+    expect(find("#login-feedback").hidden).toBe(true);
+  });
+
   it("ログイン確認とハンドルの取得で同じ再試行回数の上限を使う", async () => {
     account = { status: "checking" };
     await openOnDesktop("Macintosh");
@@ -1872,6 +2119,7 @@ describe("YouTube アカウントの状態表示", () => {
     account = signedIn();
     await vi.advanceTimersByTimeAsync(5000);
     expectStatus("ログイン中（チャンネル取得不可）");
+    expectAccountAction("logout");
     expect(requests()).toHaveLength(12);
     expect(requests().some((request) => request?.includeHandle === true)).toBe(true);
   });
@@ -1884,7 +2132,7 @@ describe("YouTube アカウントの状態表示", () => {
     remember();
     account = reading;
     await openOnDesktop("Macintosh");
-    expectStatus("アカウント確認中");
+    expectStatus(reading.status === "signedIn" ? fallback : "アカウント確認中");
     await vi.advanceTimersByTimeAsync(60_000);
     expectStatus(fallback);
     const firstRequest = requests();
@@ -1935,7 +2183,7 @@ describe("YouTube アカウントの状態表示", () => {
     remember("@original");
     account = signedIn();
     await openOnDesktop("Windows");
-    expectStatus("アカウント確認中");
+    expectStatus("ログイン中：@original");
     await vi.advanceTimersByTimeAsync(11_000);
     expectStatus("ログイン中：@original");
 
@@ -2017,7 +2265,7 @@ describe("YouTube アカウントの状態表示", () => {
     expectStatus("ログイン中（チャンネル取得不可）");
   });
 
-  it("接続中のチャットでログアウトを確認した時点で保存したハンドルを消す", async () => {
+  it("配信中のゲスト表示と専用セッションのログアウトを区別してハンドルを消す", async () => {
     remember("@original");
     account = signedIn("@original");
     await openOnDesktop("Macintosh");
@@ -2032,6 +2280,12 @@ describe("YouTube アカウントの状態表示", () => {
     };
     await vi.advanceTimersByTimeAsync(750);
     expectStatus("アカウントを確認できません");
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
+
+    account = { status: "signedOut" };
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログアウト中");
     expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
     account = signedIn();
     focusWindow();
@@ -2416,12 +2670,21 @@ describe("Voice Live Comment の投稿操作", () => {
   });
 
   it("ログインが切れたら投稿を止め、ボタンを押すまでログイン用 Chrome を開かない", async () => {
+    account = { status: "signedIn", handle: "@me", accountKey: "1".repeat(64) };
+    await openOnDesktop("Macintosh");
     await connect();
     await enableAutomatic();
 
-    const message =
-      "投稿するには設定の「Googleログイン」を押し、ログイン後に接続し直してください。";
-    snapshot = { ...snapshot, canPost: false, identityKnown: false, account: "", message };
+    const message = "設定の「Googleログイン」を押して専用 Chrome でログインしてください。";
+    account = { status: "signedOut" };
+    snapshot = {
+      ...snapshot,
+      signedOut: true,
+      canPost: false,
+      identityKnown: false,
+      account: "",
+      message,
+    };
     await vi.advanceTimersByTimeAsync(1000);
 
     expect(find("#connection-status").textContent).toBe(message);

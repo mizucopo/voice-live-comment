@@ -32,7 +32,7 @@ type SendOutcome = { status: "sent" | "unknown" | "blocked"; message: string };
 type AutomaticDestination = { fingerprint: string; account: string; accountPhoto: string };
 type AccountStatus =
   | { status: "checking" | "signedOut" | "unavailable" | "loginWindowOpen" }
-  | { status: "signedIn"; handle: string | null };
+  | { status: "signedIn"; handle: string | null; channelPending?: boolean };
 type AccountReading =
   | Exclude<AccountStatus, { status: "signedIn" }>
   | { status: "busy" }
@@ -68,6 +68,7 @@ const urlInput = element<HTMLInputElement>("#stream-url");
 const connectButton = element<HTMLButtonElement>("#connect");
 const disconnectButton = element<HTMLButtonElement>("#disconnect");
 const loginButton = element<HTMLButtonElement>("#open-login");
+const logoutButton = element<HTMLButtonElement>("#logout");
 const loginFeedback = element("#login-feedback");
 const accountStatus = element("#youtube-account-status");
 const settingsAccountStatus = element("#settings-account-status");
@@ -141,6 +142,9 @@ const scoreStatus = element("#score-status");
 
 let connection: Connection | undefined;
 let connecting = false;
+let accountState: AccountStatus["status"] = "checking";
+let changingAccount = false;
+let allowLogoutRetry = false;
 let accountRequestId = 0;
 let accountTimer: ReturnType<typeof setTimeout> | undefined;
 let accountDeadline: ReturnType<typeof setTimeout> | undefined;
@@ -151,6 +155,7 @@ if (isTauri() && localStorage.getItem(ACCOUNT_LOGIN_PENDING_SETTING) === "true")
   accountHandleRequest = "awaitingLogin";
 } else if (accountHistory === undefined) accountHandleRequest = "awaitingStartup";
 else if (accountHistory !== "signedOut") accountHandleRequest = "readHandle";
+let postingSuspendedForAccount = accountHandleRequest === "awaitingLogin";
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
 let canPost = false;
@@ -243,7 +248,7 @@ const recognition = new DesktopRecognition(
         parseDictionaryRules(appSettings.recognition.dictionary),
       ).trim();
       if (!result) return;
-      if (!automatic || result.length > COMMENT_LENGTH) {
+      if (!automatic || !postingAvailable() || result.length > COMMENT_LENGTH) {
         appendDraft(result);
         return;
       }
@@ -264,6 +269,7 @@ const offerAppUpdate = isTauri()
       () =>
         !connecting &&
         !connection &&
+        !changingAccount &&
         !pendingSend &&
         !initializingSettings &&
         !acquiringRecognitionSettings &&
@@ -460,6 +466,8 @@ function rememberAccount(record: AccountHistory): void {
 }
 
 function clearAccountAfterLogout(): void {
+  if (allowLogoutRetry) showMessage(loginFeedback);
+  allowLogoutRetry = false;
   rememberAccount("signedOut");
   if (accountHandleRequest === "awaitingLogin")
     localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
@@ -468,9 +476,18 @@ function clearAccountAfterLogout(): void {
 
 function renderAccount(account: AccountStatus): void {
   let label: string;
+  let status: string = account.status;
   switch (account.status) {
     case "signedIn":
-      label = account.handle ? `ログイン中：${account.handle}` : "ログイン中（チャンネル取得不可）";
+      if (account.handle) {
+        label = `ログイン中：${account.handle}`;
+      } else if (account.channelPending) {
+        label = "ログイン中（チャンネル確認中）";
+        status = "channelPending";
+      } else {
+        label = "ログイン中（チャンネル取得不可）";
+        status = "channelUnavailable";
+      }
       break;
     case "signedOut":
       label = "ログアウト中";
@@ -485,9 +502,8 @@ function renderAccount(account: AccountStatus): void {
       label = "ログイン用 Chrome を使用中";
       break;
   }
-  const wasLoginWindowOpen = accountStatus.dataset.status === "loginWindowOpen";
-  const status =
-    account.status === "signedIn" && !account.handle ? "channelUnavailable" : account.status;
+  const wasLoginWindowOpen = accountState === "loginWindowOpen";
+  accountState = account.status;
   for (const indicator of [accountStatus, settingsAccountStatus]) {
     if (indicator.textContent !== label) indicator.textContent = label;
     indicator.dataset.status = status;
@@ -500,6 +516,7 @@ function renderAccount(account: AccountStatus): void {
   } else if (account.status !== "loginWindowOpen" && wasLoginWindowOpen) {
     showMessage(loginFeedback);
   }
+  updateAccountControls();
 }
 
 function cancelAccountCheck(): void {
@@ -510,15 +527,15 @@ function cancelAccountCheck(): void {
 
 function pauseAccountCheck(): void {
   cancelAccountCheck();
-  if (accountStatus.dataset.status === "checking") renderAccount({ status: "unavailable" });
+  if (accountState === "checking") renderAccount({ status: "unavailable" });
 }
 
 function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
-  if (!isTauri() || connecting) return;
+  if (!isTauri() || connecting || changingAccount) return;
   cancelAccountCheck();
   const requestId = accountRequestId;
   let fallback: AccountStatus = { status: "unavailable" };
-  if (trigger === "explicit" && accountStatus.dataset.status !== "loginWindowOpen") {
+  if (trigger === "explicit" && accountState !== "loginWindowOpen") {
     renderAccount({ status: "checking" });
   }
   accountDeadline = setTimeout(() => finish(fallback), ACCOUNT_CHECK_TIMEOUT_MS);
@@ -546,10 +563,12 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
       if (requestId !== accountRequestId) return;
 
       if (account.status === "signedIn") {
+        postingSuspendedForAccount = false;
         const { accountKey, channelPending } = account;
         const handle = includeHandle ? account.handle : null;
         const cache = typeof accountHistory === "object" ? accountHistory : null;
         const matchingCache = cache && accountKey === cache.accountKey ? cache : null;
+        fallback = { status: "signedIn", handle: handle ?? matchingCache?.handle ?? null };
         if (
           accountHistory === undefined ||
           accountHistory === "signedOut" ||
@@ -567,9 +586,8 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
             localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
           }
           accountHandleRequest = "readHandle";
-          fallback = { status: "signedIn", handle: matchingCache?.handle ?? null };
           if (attempt < ACCOUNT_CHECK_LIMIT) {
-            renderAccount({ status: "checking" });
+            renderAccount({ ...fallback, channelPending: true });
             void probe(attempt + 1);
           } else {
             finish(fallback);
@@ -581,27 +599,23 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
           finish({ status: "signedIn", handle });
           return;
         }
-        fallback = { status: "signedIn", handle: handle ?? matchingCache?.handle ?? null };
-        if (!channelPending && !fallback.handle && accountStatus.dataset.status === "signedIn") {
-          renderAccount(fallback);
-        }
         if (!includeHandle && (!cache || accountKey)) {
           finish(fallback);
           return;
         }
+        if (accountState !== "signedIn" || !channelPending) {
+          renderAccount({ ...fallback, channelPending });
+        }
       } else if (account.status !== "busy" && account.status !== "checking") {
         if (account.status === "signedOut") clearAccountAfterLogout();
-        finish(account);
+        finish(account.status === "unavailable" ? fallback : account);
         return;
-      } else if (account.status === "checking") {
-        fallback = { status: "unavailable" };
       }
-      if (accountStatus.dataset.status === "loginWindowOpen" && account.status !== "busy") {
+      if (accountState === "loginWindowOpen" && account.status !== "busy") {
         renderAccount({ status: "checking" });
       }
     } catch {
       if (requestId !== accountRequestId) return;
-      fallback = { status: "unavailable" };
     }
     if (attempt < ACCOUNT_CHECK_LIMIT) {
       accountTimer = setTimeout(() => void probe(attempt + 1), ACCOUNT_RETRY_MS);
@@ -611,13 +625,28 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
   }
 }
 
+function canLogout(): boolean {
+  return accountState === "signedIn" || allowLogoutRetry;
+}
+
+function updateAccountControls(): void {
+  loginButton.hidden = accountState !== "signedOut";
+  logoutButton.hidden = !canLogout();
+  loginButton.disabled = logoutButton.disabled = connecting || changingAccount;
+}
+
+function postingAvailable(): boolean {
+  return !connecting && !changingAccount && canPost;
+}
+
 function updateControls(): void {
   urlInput.readOnly = connecting || !!connection;
+  connectButton.hidden = !!connection;
   connectButton.disabled = connecting;
-  loginButton.disabled = connecting;
   disconnectButton.hidden = !connection;
   disconnectButton.disabled = connecting;
-  const targetVerified = !connecting && canPost;
+  updateAccountControls();
+  const targetVerified = postingAvailable();
   sendButton.disabled = !targetVerified || !!pendingSend || !editor.value.trim();
   autoToggle.checked = automatic || !!restoreAutomaticFor;
   autoToggle.disabled = connecting || arming || (!autoToggle.checked && !targetVerified);
@@ -674,15 +703,13 @@ function applyBans(settings: BanSettings): void {
 }
 
 async function openStream(): Promise<void> {
-  if (connecting) return;
+  if (connecting || connection) return;
   const requestedUrl = urlInput.value.trim();
   if (!requestedUrl) return;
 
   connecting = true;
   pauseAccountCheck();
   stopSpeech();
-  if (connection) await stopAutomatic();
-  connection = undefined;
   resetChat();
   updateControls();
   showMessage(sendStatus);
@@ -713,29 +740,49 @@ async function openStream(): Promise<void> {
 }
 
 async function openLogin(): Promise<void> {
-  if (connecting) return;
-  connecting = true;
+  if (connecting || changingAccount || accountState !== "signedOut") return;
+  changingAccount = true;
   cancelAccountCheck();
-  renderAccount({ status: "unavailable" });
-  stopSpeech();
-  if (connection) await stopAutomatic();
-  connection = undefined;
-  resetChat();
   updateControls();
-  showMessage(sendStatus);
-  setConnectionStatus("未接続");
   showMessage(loginFeedback, "ログイン用 Chrome を開いています");
   try {
     await invoke("open_login");
+    postingSuspendedForAccount = true;
+    canPost = false;
     accountHandleRequest = "awaitingLogin";
     localStorage.setItem(ACCOUNT_LOGIN_PENDING_SETTING, "true");
-    showMessage(loginFeedback);
+    renderAccount({ status: "loginWindowOpen" });
+    void stopAutomatic();
   } catch (error) {
     showMessage(loginFeedback, errorMessage(error));
   } finally {
-    connecting = false;
+    changingAccount = false;
     updateControls();
-    refreshAccount();
+    refreshAccount("periodic");
+  }
+}
+
+async function logout(): Promise<void> {
+  if (connecting || changingAccount || !canLogout()) return;
+  changingAccount = true;
+  cancelAccountCheck();
+  updateControls();
+  showMessage(loginFeedback, "ログアウトしています");
+  try {
+    await invoke("logout_youtube");
+    postingSuspendedForAccount = true;
+    canPost = false;
+    clearAccountAfterLogout();
+    renderAccount({ status: "signedOut" });
+    showMessage(loginFeedback);
+    void stopAutomatic();
+  } catch (error) {
+    allowLogoutRetry = true;
+    showMessage(loginFeedback, errorMessage(error));
+  } finally {
+    changingAccount = false;
+    updateControls();
+    accountTimer = setTimeout(() => refreshAccount("periodic"), ACCOUNT_POLL_MS);
   }
 }
 
@@ -746,7 +793,6 @@ async function disconnect(): Promise<void> {
   pauseAccountCheck();
   stopSpeech();
   await stopAutomatic();
-  connection = undefined;
   resetChat();
   showMessage(sendStatus);
   setConnectionStatus("切断しています");
@@ -757,6 +803,7 @@ async function disconnect(): Promise<void> {
   } catch (error) {
     setConnectionStatus(errorMessage(error));
   } finally {
+    connection = undefined;
     connecting = false;
     updateControls();
     refreshAccount();
@@ -770,11 +817,9 @@ async function pollChat(active: Connection): Promise<void> {
     const documentChanged = snapshot?.ready && snapshot.epoch !== next.epoch;
     const accountChanged = snapshot?.account !== next.account;
     const loginChanged = snapshot?.signedOut !== next.signedOut;
-    const signedOutNow = next.signedOut && loginChanged;
-    if (signedOutNow) clearAccountAfterLogout();
     if (
-      signedOutNow ||
-      (snapshot && (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto))
+      snapshot &&
+      (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
     ) {
       refreshAccount();
     }
@@ -788,7 +833,7 @@ async function pollChat(active: Connection): Promise<void> {
       stopSpeech();
     }
     snapshot = next;
-    canPost = next.ready && next.canPost;
+    canPost = !postingSuspendedForAccount && next.ready && next.canPost && !next.signedOut;
     targetTitle.textContent = next.title;
     let status = "ライブチャットに接続しています";
     if (next.ready) {
@@ -915,7 +960,7 @@ function appendDraft(text: string): void {
 
 async function transmit(text: string, useAutomatic: boolean): Promise<boolean> {
   const active = connection;
-  if (!active || connecting || !canPost || pendingSend || (useAutomatic && !automatic)) {
+  if (!active || !postingAvailable() || pendingSend || (useAutomatic && !automatic)) {
     return false;
   }
   if (text.length > COMMENT_LENGTH) {
@@ -957,7 +1002,7 @@ async function transmit(text: string, useAutomatic: boolean): Promise<boolean> {
 
 async function drainAutomatic(): Promise<void> {
   while (pendingAutomatic.length) {
-    if (!automatic || pendingSend) return;
+    if (!automatic || !postingAvailable() || pendingSend) return;
     const text = pendingAutomatic.shift();
     if (text && !(await transmit(text, true))) {
       appendDraft(text);
@@ -969,7 +1014,7 @@ async function drainAutomatic(): Promise<void> {
 async function startAutomatic(): Promise<void> {
   const active = connection;
   const verified = snapshot;
-  if (!active || !verified || connecting || !canPost || arming) return;
+  if (!active || !verified || !postingAvailable() || arming) return;
   const revision = ++automaticRevision;
   arming = true;
   updateControls();
@@ -1261,6 +1306,7 @@ connectionForm.addEventListener("submit", (event) => {
 });
 disconnectButton.addEventListener("click", () => void disconnect());
 loginButton.addEventListener("click", () => void openLogin());
+logoutButton.addEventListener("click", () => void logout());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,

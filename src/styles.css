@@ -154,7 +154,11 @@ button.primary:hover:not(:disabled) {
   color: var(--positive);
 }
 
-.account-status:is([data-status="channelUnavailable"], [data-status="loginWindowOpen"]) {
+.account-status:is(
+  [data-status="channelPending"],
+  [data-status="channelUnavailable"],
+  [data-status="loginWindowOpen"]
+) {
   background: #fff2da;
   color: #80530c;
 }

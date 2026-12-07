@@ -28,6 +28,7 @@ const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub struct Chrome {
     session: Option<Session>,
+    pending_watch: Option<(Session, Instant)>,
     account_browser: Option<HeadlessChrome>,
     login: Option<LoginWindow>,
 }
@@ -140,17 +141,8 @@ impl Chrome {
         if self.login.is_some() {
             return Ok(());
         }
-        self.disconnect();
-        let profile_lock = match previous_lock {
-            Some(lock) => lock,
-            None => lock_profile(profile)?,
-        };
-        if let Some(endpoint) = fs::read_to_string(profile.join("DevToolsActivePort"))
-            .ok()
-            .as_deref()
-            .and_then(read_endpoint)
-            && Cdp::connect(endpoint).is_ok()
-        {
+        let profile_lock = self.release_account_profile(profile, previous_lock)?;
+        if profile_browser_running(profile) {
             return Err("以前の専用 Chrome を終了してから、ログイン画面を開いてください。".into());
         }
 
@@ -166,23 +158,58 @@ impl Chrome {
     pub fn connect(&mut self, profile: &Path, url: &str) -> Result<String, String> {
         let video_id = video_id(url)?;
         let previous_lock = self.take_exited_login()?;
-        if self.login.is_some() {
-            return Err(if cfg!(target_os = "macos") {
-                "ログイン用の専用 Chrome を選び、⌘Q で終了してから接続してください。".into()
-            } else {
-                "ログイン用の専用 Chrome を終了してから接続してください。".into()
-            });
-        }
         let target = youtube_watch_url(&video_id);
         self.disconnect();
-        let mut session = Session::start(profile, previous_lock, video_id)?;
+        let mut session = if self.login.is_some() {
+            Session::guest(video_id)?
+        } else {
+            Session::start(HeadlessChrome::start(profile, previous_lock)?, video_id)?
+        };
         session.open(&target)?;
         self.session = Some(session);
         Ok(target)
     }
 
+    pub fn logout(&mut self, profile: &Path) -> Result<(), String> {
+        let previous_lock = self.take_exited_login()?;
+        if self.login.is_some() {
+            return Err("ログイン用の専用 Chrome を終了してから、ログアウトしてください。".into());
+        }
+        let _profile_lock = self.release_account_profile(profile, previous_lock)?;
+        reset_profile(profile)
+            .map_err(|error| format!("専用 Chrome からログアウトできません。({error})"))
+    }
+
+    fn release_account_profile(
+        &mut self,
+        profile: &Path,
+        previous_lock: Option<File>,
+    ) -> Result<File, String> {
+        if let Some(session) = &self.session
+            && !session.is_guest()
+        {
+            let mut guest = Session::guest(session.video_id.clone())?;
+            guest.resume_watch(&session.last_title)?;
+            return Ok(self
+                .session
+                .replace(guest)
+                .unwrap()
+                .browser
+                .into_profile_lock());
+        }
+        if let Some((watch, _)) = self.pending_watch.take() {
+            return Ok(watch.browser.into_profile_lock());
+        }
+        match (self.account_browser.take(), previous_lock) {
+            (Some(browser), _) => Ok(browser.into_profile_lock()),
+            (None, Some(lock)) => Ok(lock),
+            (None, None) => lock_profile(profile),
+        }
+    }
+
     pub fn disconnect(&mut self) {
         drop(self.session.take());
+        drop(self.pending_watch.take());
         drop(self.account_browser.take());
     }
 
@@ -208,14 +235,34 @@ impl Chrome {
             login.poll();
             return Ok(AccountStatus::LoginWindowOpen);
         }
-        if let Some(session) = &mut self.session {
+        if let Some(session) = &mut self.session
+            && !session.is_guest()
+        {
             return session.browser.account(request_id, include_handle);
+        }
+        if let Some((watch, _)) = &mut self.pending_watch {
+            let result = watch.browser.account(request_id, include_handle);
+            if matches!(result, Ok(AccountStatus::SignedOut) | Err(_)) {
+                self.pending_watch = None;
+            }
+            return result;
         }
         let mut browser = match self.account_browser.take() {
             Some(browser) => browser,
             None => HeadlessChrome::start(profile, previous_lock)?,
         };
         let result = browser.account(request_id, include_handle);
+        if matches!(result, Ok(AccountStatus::SignedIn { .. }))
+            && let Some(guest) = &self.session
+        {
+            // The guest watch stays active until its replacement verifies the live chat.
+            if let Ok(mut watch) = Session::start(browser, guest.video_id.clone())
+                && watch.resume_watch(&guest.last_title).is_ok()
+            {
+                self.pending_watch = Some((watch, Instant::now() + ACCOUNT_LOAD_TIMEOUT));
+            }
+            return result;
+        }
         if result.is_ok() {
             self.account_browser = Some(browser);
         }
@@ -232,6 +279,16 @@ impl Chrome {
     }
 
     pub fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
+        if let Some((mut watch, expires)) = self.pending_watch.take()
+            && Instant::now() < expires
+            && let Ok(snapshot) = watch.snapshot()
+        {
+            if snapshot.ready && !snapshot.signed_out {
+                self.session = Some(watch);
+                return Ok(snapshot);
+            }
+            self.pending_watch = Some((watch, expires));
+        }
         let Some(session) = self.session.as_mut() else {
             return Ok(ChatSnapshot::default());
         };
@@ -330,17 +387,69 @@ fn chrome_error(error: impl std::fmt::Display) -> String {
 }
 
 fn lock_profile(profile: &Path) -> Result<File, String> {
-    fs::create_dir_all(profile).map_err(chrome_error)?;
+    fs::create_dir_all(
+        profile
+            .parent()
+            .ok_or_else(|| chrome_error("プロファイルの場所が不正です。"))?,
+    )
+    .map_err(chrome_error)?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(profile.join("voice-live-comment.lock"))
+        .open(profile.with_extension("lock"))
         .map_err(chrome_error)?;
     file.try_lock()
         .map_err(|_| "別の Voice Live Comment が専用 Chrome を使っています。".to_owned())?;
     Ok(file)
+}
+
+fn reset_profile(profile: &Path) -> std::io::Result<()> {
+    let metadata = match fs::symlink_metadata(profile) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_dir() {
+        return Err(std::io::Error::other("プロファイルの場所が不正です。"));
+    }
+    let mut previous_app_lock = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(profile.join("voice-live-comment.lock"))
+    {
+        Ok(file) => {
+            file.try_lock().map_err(std::io::Error::other)?;
+            Some(file)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if profile_browser_running(profile) {
+        return Err(std::io::Error::other(
+            "以前の専用 Chrome を終了してください。",
+        ));
+    }
+    // Retire the whole profile atomically, including Chrome's own account tokens.
+    // A restarted app can only open the now-empty original path.
+    let parent = profile
+        .parent()
+        .ok_or_else(|| std::io::Error::other("プロファイルの場所が不正です。"))?;
+    let retired = tempfile::tempdir_in(parent)?;
+    // Windows refuses to move a directory with an open handle to a child file.
+    if cfg!(windows) {
+        drop(previous_app_lock.take());
+    }
+    fs::rename(profile, retired.path().join("chrome"))
+}
+
+fn profile_browser_running(profile: &Path) -> bool {
+    fs::read_to_string(profile.join("DevToolsActivePort"))
+        .ok()
+        .as_deref()
+        .and_then(read_endpoint)
+        .is_some_and(|endpoint| Cdp::connect(endpoint).is_ok())
 }
 
 fn start_chrome(profile: &Path, args: &[&str]) -> Result<Child, String> {
@@ -367,7 +476,7 @@ struct HeadlessChrome {
     process: Child,
     cdp: Option<Cdp>,
     account: Option<AccountPage>,
-    _profile_lock: File,
+    profile_lock: Option<File>,
 }
 
 impl HeadlessChrome {
@@ -392,7 +501,7 @@ impl HeadlessChrome {
             process,
             cdp: None,
             account: None,
-            _profile_lock: profile_lock,
+            profile_lock: Some(profile_lock),
         };
 
         let deadline = Instant::now() + START_TIMEOUT;
@@ -414,6 +523,10 @@ impl HeadlessChrome {
 
         browser.cdp = Some(Cdp::connect(endpoint).map_err(chrome_error)?);
         Ok(browser)
+    }
+
+    fn into_profile_lock(mut self) -> File {
+        self.profile_lock.take().unwrap()
     }
 
     fn cdp(&mut self) -> Result<&mut Cdp, String> {
@@ -561,27 +674,49 @@ impl AccountPage {
 
 struct Session {
     browser: HeadlessChrome,
+    guest_profile: Option<tempfile::TempDir>,
     attached: String,
     video_id: String,
+    last_title: String,
+    loading_watch_until: Option<Instant>,
     last_posting_epoch: String,
     next_draft: u64,
 }
 
 impl Session {
-    fn start(
-        profile: &Path,
-        previous_lock: Option<File>,
-        video_id: String,
-    ) -> Result<Self, String> {
-        let mut browser = HeadlessChrome::start(profile, previous_lock)?;
+    fn start(mut browser: HeadlessChrome, video_id: String) -> Result<Self, String> {
         let page = attach_page(browser.cdp()?, false).map_err(chrome_error)?;
-        Ok(Self {
+        let mut session = Self {
             browser,
+            guest_profile: None,
             attached: page.attached,
             video_id,
+            last_title: String::new(),
+            loading_watch_until: None,
             last_posting_epoch: String::new(),
             next_draft: 0,
-        })
+        };
+        session
+            .call::<Value>(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": expression("guard", &session.video_id, &Value::Null) }),
+            )
+            .map_err(chrome_error)?;
+        Ok(session)
+    }
+
+    fn guest(video_id: String) -> Result<Self, String> {
+        let profile = tempfile::tempdir().map_err(chrome_error)?;
+        let mut session = Self::start(
+            HeadlessChrome::start(&profile.path().join("chrome"), None)?,
+            video_id,
+        )?;
+        session.guest_profile = Some(profile);
+        Ok(session)
+    }
+
+    fn is_guest(&self) -> bool {
+        self.guest_profile.is_some()
     }
 
     fn call<T: DeserializeOwned>(&mut self, method: &str, parameters: Value) -> Result<T, String> {
@@ -590,12 +725,14 @@ impl Session {
             .call(method, parameters, Some(&self.attached))
     }
 
+    fn resume_watch(&mut self, previous_title: &str) -> Result<(), String> {
+        self.open(&youtube_watch_url(&self.video_id))?;
+        self.last_title = previous_title.to_owned();
+        self.loading_watch_until = Some(Instant::now() + ACCOUNT_LOAD_TIMEOUT);
+        Ok(())
+    }
+
     fn open(&mut self, target: &str) -> Result<(), String> {
-        self.call::<Value>(
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": expression("guard", &self.video_id, &Value::Null) }),
-        )
-        .map_err(chrome_error)?;
         let result: Value = self
             .call("Page.navigate", json!({ "url": target }))
             .map_err(chrome_error)?;
@@ -623,11 +760,25 @@ impl Session {
     fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
         self.last_posting_epoch.clear();
         let result: Option<ChatSnapshot> = self.evaluate("snapshot", &Value::Null)?;
-        let snapshot = result.unwrap_or_else(|| ChatSnapshot {
+        let mut snapshot = result.unwrap_or_else(|| ChatSnapshot {
             message: "接続先の配信ページを確認できません。配信 URL を確認してください。".into(),
             ..ChatSnapshot::default()
         });
-        if snapshot.can_post {
+        if snapshot.ready {
+            self.loading_watch_until = None;
+        }
+        if self
+            .loading_watch_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            snapshot.message = "ライブチャットを読み込んでいます。".into();
+            snapshot.title.clone_from(&self.last_title);
+        } else {
+            self.last_title.clone_from(&snapshot.title);
+        }
+        if self.is_guest() {
+            snapshot.can_post = false;
+        } else if snapshot.can_post {
             self.last_posting_epoch.clone_from(&snapshot.epoch);
         }
         Ok(snapshot)
@@ -842,10 +993,11 @@ fn expression(action: &str, video_id: &str, data: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCOUNT_LOAD_TIMEOUT, AccountPage, AccountStatus, Cdp, Page, read_endpoint, video_id,
+        ACCOUNT_LOAD_TIMEOUT, AccountPage, AccountStatus, Cdp, Chrome, Page, lock_profile,
+        read_endpoint, video_id,
     };
     use serde_json::{Value, json};
-    use std::{net::TcpListener, thread, time::Instant};
+    use std::{fs, net::TcpListener, thread, time::Instant};
     use tungstenite::{Message, accept};
 
     #[test]
@@ -888,6 +1040,50 @@ mod tests {
         assert!(read_endpoint("42190\nws://external.invalid/devtools/browser/a").is_none());
         assert!(read_endpoint("42190\n/devtools/page/a").is_none());
         assert!(read_endpoint("0\n/devtools/browser/a").is_none());
+    }
+
+    #[test]
+    fn logout_removes_the_persistent_profile_and_leaves_other_profiles_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("chrome");
+        let normal_chrome = root.path().join("normal-chrome");
+        for directory in [&profile, &normal_chrome] {
+            fs::create_dir_all(directory.join("Default")).unwrap();
+            fs::write(directory.join("Default/Web Data"), "mock account token").unwrap();
+            fs::write(directory.join("Local State"), "mock persistent account").unwrap();
+        }
+
+        // A different app instance holding the same profile prevents a reset.
+        let profile_lock = lock_profile(&profile).unwrap();
+        assert!(Chrome::default().logout(&profile).is_err());
+        assert!(profile.join("Local State").is_file());
+        drop(profile_lock);
+
+        let previous_app_lock = fs::File::create(profile.join("voice-live-comment.lock")).unwrap();
+        previous_app_lock.try_lock().unwrap();
+        assert!(Chrome::default().logout(&profile).is_err());
+        assert!(profile.join("Local State").is_file());
+        drop(previous_app_lock);
+
+        Chrome::default().logout(&profile).unwrap();
+        // A fresh instance cannot pick up the old login, and another logout is safe.
+        assert!(!profile.exists());
+        Chrome::default().logout(&profile).unwrap();
+        assert!(normal_chrome.join("Default/Web Data").is_file());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logout_refuses_a_profile_path_linked_to_another_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let normal_chrome = root.path().join("normal-chrome");
+        fs::create_dir(&normal_chrome).unwrap();
+        let profile = root.path().join("chrome");
+        std::os::unix::fs::symlink(&normal_chrome, &profile).unwrap();
+        assert!(Chrome::default().logout(&profile).is_err());
+        assert!(profile.is_symlink());
+        assert!(normal_chrome.is_dir());
     }
 
     #[test]

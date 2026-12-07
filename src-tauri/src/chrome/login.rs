@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn transfers_the_same_lock_only_after_reaping_the_login_process() {
         let profile = tempfile::tempdir().unwrap();
-        let path = profile.path();
+        let path = &profile.path().join("chrome");
         let profile_lock = lock_profile(path).unwrap();
         #[cfg(windows)]
         let process = std::process::Command::new("cmd.exe")
