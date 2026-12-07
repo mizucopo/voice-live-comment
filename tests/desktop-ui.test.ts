@@ -85,7 +85,9 @@ let confirmSend: boolean;
 let enableRequest: Promise<void> | undefined;
 let scoreReply: number;
 let settings: Settings;
-let account: { status: string; handle?: string | null } | Promise<unknown>;
+let account:
+  | { status: string; handle?: string | null; accountKey?: string | null; channelPending?: boolean }
+  | Promise<unknown>;
 
 function fingerprint(target: string): string {
   return createHash("sha256").update(target).digest("hex");
@@ -1350,15 +1352,34 @@ describe("アプリ内BAN", () => {
 });
 
 describe("YouTube アカウントの状態表示", () => {
+  const cacheSetting = "youtube-account-display";
+  const originalKey = "1".repeat(64);
+  const selectedKey = "2".repeat(64);
+
+  function signedIn(
+    handle: string | null = null,
+    accountKey: string | null = originalKey,
+    channelPending = false,
+  ) {
+    return { status: "signedIn", handle, accountKey, channelPending };
+  }
+
+  function remember(handle: string | null = null): void {
+    localStorage.setItem(
+      cacheSetting,
+      JSON.stringify(handle && { handle, accountKey: originalKey }),
+    );
+  }
+
   function expectStatus(label: string): void {
     expect(find("#youtube-account-status").textContent).toBe(label);
     expect(find("#settings-account-status").textContent).toBe(label);
   }
 
-  function requestIds(): unknown[] {
+  function requests() {
     return mocks.invoke.mock.calls
       .filter(([command]) => command === "youtube_account")
-      .map(([, args]) => args?.requestId);
+      .map(([, args]) => args);
   }
 
   function focusWindow(): void {
@@ -1366,28 +1387,29 @@ describe("YouTube アカウントの状態表示", () => {
     mocks.focusWindow();
   }
 
-  it("配信に未接続でも起動時にログイン状態を表示し、操作は設定にだけ置く", async () => {
-    account = { status: "signedIn", handle: "@sample-channel" };
+  it("旧版からの更新後は専用 Chrome に残ったログインを確認し、両画面に表示する", async () => {
+    account = signedIn("@sample-channel");
     await openOnDesktop("Macintosh");
-
+    expectStatus("ログイン中：@sample-channel");
+    expect(requests().map((request) => request?.includeHandle)).toEqual([false, true]);
     const status = find("#youtube-account-status");
-    expect(status.textContent).toBe("ログイン中：@sample-channel");
     expect(status.matches("button, a, [tabindex]")).toBe(false);
     expect(document.querySelector("main #open-login")).toBeNull();
-    find<HTMLButtonElement>("#open-settings").click();
-    await vi.waitFor(() => expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true));
-    expect(find("#settings-account-status").textContent).toBe(status.textContent);
+    const count = requests().length;
+    await openOptions();
+    expectStatus("ログイン中：@sample-channel");
+    expect(requests()).toHaveLength(count);
 
     const commands = mocks.invoke.mock.calls.map(([command]) => command);
-    expect(commands).toContain("youtube_account");
     for (const command of ["open_login", "connect_chat", "submit_comment", "set_automatic"]) {
       expect(commands).not.toContain(command);
     }
     expect(mocks.startRecognition).not.toHaveBeenCalled();
   });
 
-  it("ログイン用 Chrome が開いたままでも確認表示を残さず、終了後に選択中のハンドルを表示する", async () => {
-    account = { status: "signedIn", handle: "@original" };
+  it("ログイン用 Chrome の終了後にログインを確認してから、新しいハンドルを取得する", async () => {
+    remember("@original");
+    account = signedIn("@original");
     await openOnDesktop("Macintosh");
     expectStatus("ログイン中：@original");
 
@@ -1404,63 +1426,93 @@ describe("YouTube アカウントの状態表示", () => {
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログイン用 Chrome を使用中");
     expect(find("#login-feedback").textContent).toContain("専用 Chrome を終了してください");
+    const loginStarted = requests().length - 1;
     focusWindow();
-    expectStatus("ログイン用 Chrome を使用中");
-    finishCheck({ status: "signedIn", handle: "@original" });
+    finishCheck(signedIn("@late"));
     await vi.advanceTimersByTimeAsync(60_000);
     expectStatus("ログイン用 Chrome を使用中");
+    expect(
+      requests()
+        .slice(loginStarted)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
+
     account = { status: "checking" };
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("アカウント確認中");
     expect(find("#login-feedback").hidden).toBe(true);
-    account = { status: "signedIn", handle: "@selected" };
+    account = signedIn("@selected", selectedKey);
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@selected");
+    expect(
+      requests()
+        .slice(-2)
+        .map((request) => request?.includeHandle),
+    ).toEqual([false, true]);
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!)).toEqual({
+      accountKey: selectedKey,
+      handle: "@selected",
+    });
     expect(mocks.invoke.mock.calls.map(([command]) => command)).not.toContain("connect_chat");
   });
 
+  it("ログイン確認前にアプリを再起動しても、完了したログインからハンドルを取得できる", async () => {
+    await openOnDesktop("Macintosh");
+    expectStatus("ログアウト中");
+    await openOptions();
+    account = { status: "loginWindowOpen" };
+    find<HTMLButtonElement>("#open-login").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン用 Chrome を使用中");
+
+    account = { status: "unavailable" };
+    await restartDesktop();
+    expectStatus("アカウントを確認できません");
+    account = signedIn("@selected", selectedKey);
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@selected");
+    expect(requests().map((request) => request?.includeHandle)).toEqual([false, false, true]);
+  });
+
+  it("ログイン確認とハンドルの取得で同じ再試行回数の上限を使う", async () => {
+    account = { status: "checking" };
+    await openOnDesktop("Macintosh");
+    await vi.advanceTimersByTimeAsync(7000);
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(5000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(requests()).toHaveLength(12);
+    expect(requests().some((request) => request?.includeHandle === true)).toBe(true);
+  });
+
   it.each([
-    [{ status: "signedIn", handle: null }, "ログイン中（チャンネル取得不可）"],
+    [signedIn(), "ログイン中（チャンネル取得不可）"],
     [{ status: "busy" }, "アカウントを確認できません"],
     [{ status: "checking" }, "アカウントを確認できません"],
   ] as const)("確認が未完了の場合に再試行を打ち切る (%o)", async (reading, fallback) => {
+    remember();
     account = reading;
     await openOnDesktop("Macintosh");
     expectStatus("アカウント確認中");
     await vi.advanceTimersByTimeAsync(60_000);
     expectStatus(fallback);
-    const firstRequest = requestIds();
+    const firstRequest = requests();
     expect(firstRequest).toHaveLength(12);
-    expect(new Set(firstRequest).size).toBe(1);
+    expect(new Set(firstRequest.map((request) => request?.requestId)).size).toBe(1);
+    expect(firstRequest.every((request) => request?.includeHandle === true)).toBe(true);
 
     account = { status: "signedOut" };
     focusWindow();
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("ログアウト中");
-    expect(requestIds().at(-1)).not.toBe(firstRequest[0]);
+    expect(requests().at(-1)?.includeHandle).toBe(false);
+    expect(requests().at(-1)?.requestId).not.toBe(firstRequest[0]?.requestId);
   });
 
-  it("応答が戻らないリクエストを打ち切り、遅いハンドルで新しい結果を上書きしない", async () => {
-    let finishCheck: (value: unknown) => void = vi.fn();
-    account = new Promise((resolve) => {
-      finishCheck = resolve;
-    });
-    await openOnDesktop("Macintosh");
-    expectStatus("アカウント確認中");
-    await vi.advanceTimersByTimeAsync(15_000);
-    expectStatus("アカウントを確認できません");
-    expect(requestIds()).toHaveLength(1);
-
-    account = { status: "signedIn", handle: "@current" };
-    focusWindow();
-    await vi.advanceTimersByTimeAsync(0);
-    finishCheck({ status: "signedIn", handle: "@late" });
-    await vi.advanceTimersByTimeAsync(0);
-    expectStatus("ログイン中：@current");
-  });
-
-  it("定期確認の途中で表示を点滅させず、通信エラー時に以前のハンドルを消す", async () => {
-    account = { status: "signedIn", handle: "@original" };
+  it("通信失敗後に同じ選択を確認できれば、通常のポーリングは保存した表示を再利用する", async () => {
+    remember("@original");
+    account = signedIn("@original");
     await openOnDesktop("Macintosh");
     account = { status: "checking" };
     await vi.advanceTimersByTimeAsync(30_000);
@@ -1472,19 +1524,134 @@ describe("YouTube アカウントの状態表示", () => {
     });
     await vi.advanceTimersByTimeAsync(11_000);
     expectStatus("アカウントを確認できません");
-    expect(requestIds()).toHaveLength(13);
+    expect(requests()).toHaveLength(13);
 
     mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
-    account = { status: "signedIn", handle: "@current" };
+    account = signedIn("@ignored");
     await vi.advanceTimersByTimeAsync(59_000);
     expectStatus("アカウントを確認できません");
     await vi.advanceTimersByTimeAsync(1000);
-    expectStatus("ログイン中：@current");
-    expect(requestIds()).toHaveLength(14);
+    expectStatus("ログイン中：@original");
+    expect(requests()).toHaveLength(14);
+    expect(
+      requests()
+        .slice(1)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
   });
 
-  it("接続処理を待ってから確認し、チャットのチャンネル変更で新しい確認を始める", async () => {
-    account = { status: "signedIn", handle: "@original" };
+  it("再起動時の取得失敗では照合できたキャッシュだけを表示し、取得できれば更新する", async () => {
+    remember("@original");
+    account = signedIn();
+    await openOnDesktop("Windows");
+    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expectStatus("ログイン中：@original");
+
+    account = signedIn(null, null);
+    await restartDesktop();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
+
+    account = signedIn("@renamed");
+    await restartDesktop();
+    expectStatus("ログイン中：@renamed");
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@renamed");
+  });
+
+  it("通常はアカウントメニューの読み込みを待つが、照合できないと判明したら表示を外す", async () => {
+    remember("@original");
+    account = signedIn("@original");
+    await openOnDesktop("Macintosh");
+    account = signedIn(null, null, true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expectStatus("ログイン中：@original");
+    account = signedIn(null, null);
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(
+      requests()
+        .slice(1)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@original");
+  });
+
+  it("アプリに戻ったときは直前の定期確認を破棄し、新しい選択を確認する", async () => {
+    remember("@original");
+    account = signedIn("@original");
+    await openOnDesktop("Macintosh");
+    let finishPrevious: (value: unknown) => void = vi.fn();
+    account = new Promise((resolve) => {
+      finishPrevious = resolve;
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const previousRequest = requests().at(-1)?.requestId;
+    account = signedIn(null, selectedKey);
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    finishPrevious(signedIn());
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(requests().at(-1)?.requestId).not.toBe(previousRequest);
+    expect(requests().at(-1)?.includeHandle).toBe(false);
+    expect(localStorage.getItem(cacheSetting)).toBe("null");
+  });
+
+  it("ログアウト後の起動では取得せず、打ち切った確認の遅い応答でも復元しない", async () => {
+    remember("@original");
+    let finishCheck: (value: unknown) => void = vi.fn();
+    account = new Promise((resolve) => {
+      finishCheck = resolve;
+    });
+    await openOnDesktop("Macintosh");
+    expectStatus("アカウント確認中");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expectStatus("アカウントを確認できません");
+    expect(requests()).toHaveLength(1);
+
+    account = { status: "signedOut" };
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    finishCheck(signedIn("@late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログアウト中");
+    expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
+    account = signedIn("@ignored");
+    await restartDesktop();
+    expect(requests().at(-1)?.includeHandle).toBe(false);
+    expectStatus("ログイン中（チャンネル取得不可）");
+  });
+
+  it("接続中のチャットでログアウトを確認した時点で保存したハンドルを消す", async () => {
+    remember("@original");
+    account = signedIn("@original");
+    await openOnDesktop("Macintosh");
+    await connect();
+    account = { status: "unavailable" };
+    snapshot = {
+      ...initialSnapshot,
+      account: "",
+      signedOut: true,
+      identityKnown: false,
+      canPost: false,
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("アカウントを確認できません");
+    expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
+    account = signedIn();
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル取得不可）");
+  });
+
+  it("接続とチャンネル変更は照合だけを行い、別チャンネルの表示を再利用しない", async () => {
+    remember("@original");
+    account = signedIn("@original");
     await openOnDesktop("Macintosh");
     let finishConnect = () => {};
     const pendingConnect = new Promise<void>((resolve) => {
@@ -1500,25 +1667,35 @@ describe("YouTube アカウントの状態表示", () => {
     );
     focusWindow();
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(requestIds()).toHaveLength(1);
+    expect(requests()).toHaveLength(1);
     expectStatus("ログイン中：@original");
 
     account = { status: "busy" };
     finishConnect();
     await vi.advanceTimersByTimeAsync(0);
     expectStatus("アカウント確認中");
-    account = { status: "signedIn", handle: "@original" };
+    account = signedIn();
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@original");
-    const previousRequest = requestIds().at(-1);
+    const previousRequest = requests().at(-1)?.requestId;
 
     snapshot = { ...initialSnapshot, account: "@selected", canPost: false };
-    account = { status: "signedIn", handle: "@selected" };
+    account = signedIn("@selected", selectedKey);
     await vi.advanceTimersByTimeAsync(750);
-    expectStatus("ログイン中：@selected");
-    expect(requestIds().at(-1)).not.toBe(previousRequest);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(localStorage.getItem(cacheSetting)).toBe("null");
+    expect(requests().at(-1)?.requestId).not.toBe(previousRequest);
+    expect(
+      requests()
+        .slice(1)
+        .every((request) => request?.includeHandle === false),
+    ).toBe(true);
     expect(find<HTMLButtonElement>("#send").disabled).toBe(true);
     expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+
+    await restartDesktop();
+    expectStatus("ログイン中：@selected");
+    expect(requests().at(-1)?.includeHandle).toBe(true);
   });
 });
 
