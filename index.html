@@ -166,6 +166,11 @@
               <label><input type="radio" name="speech" value="off" />読み上げない</label>
             </div>
           </fieldset>
+          <label class="readout-volume" for="speech-volume">
+            読み上げ音量
+            <input id="speech-volume" type="range" min="0" max="100" value="100" />
+            <span id="speech-volume-value" aria-hidden="true">100%</span>
+          </label>
           <span class="score-indicator">
             <span
               id="score-lamp"

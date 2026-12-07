@@ -220,9 +220,10 @@ async fn speak_comment(
     state: State<'_, Arc<Desktop>>,
     revision: u32,
     text: String,
+    volume: u8,
 ) -> Result<(), String> {
     let state = Arc::clone(&state);
-    worker(move || state.speech.speak(revision, &text)).await
+    worker(move || state.speech.speak(revision, &text, volume)).await
 }
 
 #[tauri::command]

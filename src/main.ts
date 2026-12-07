@@ -131,6 +131,8 @@ const sendStatus = element("#send-status");
 const autoToggle = element<HTMLInputElement>("#automatic");
 const autoStatus = element("#automatic-status");
 const readout = element<HTMLFieldSetElement>("#readout");
+const speechVolume = element<HTMLInputElement>("#speech-volume");
+const speechVolumeValue = element("#speech-volume-value");
 const speechError = element("#speech-error");
 const scoreLamp = element("#score-lamp");
 const scoreStatus = element("#score-status");
@@ -168,6 +170,11 @@ const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
   savedMode === "author-body" || savedMode === "off" ? savedMode : "body";
 element<HTMLInputElement>(`#readout input[value="${speechMode}"]`).checked = true;
+const savedSpeechVolume = localStorage.getItem(speechVolume.id);
+if (savedSpeechVolume && /^(?:100|[1-9]?\d)$/u.test(savedSpeechVolume)) {
+  speechVolume.value = savedSpeechVolume;
+}
+updateSpeechVolumeValue();
 let settingsActivity: { resumeRecognition: boolean } | undefined;
 
 if (macDesktop) appleOption.hidden = false;
@@ -864,11 +871,16 @@ function stopSpeech(): void {
 async function speak(text: string): Promise<void> {
   const revision = speechRevision;
   try {
-    await invoke("speak_comment", { revision, text });
+    await invoke("speak_comment", { revision, text, volume: speechVolume.valueAsNumber });
     if (revision === speechRevision) showMessage(speechError);
   } catch (error) {
     if (revision === speechRevision) showMessage(speechError, errorMessage(error));
   }
+}
+
+function updateSpeechVolumeValue(): void {
+  speechVolumeValue.textContent = `${speechVolume.value}%`;
+  speechVolume.setAttribute("aria-valuetext", `${speechVolume.value}パーセント`);
 }
 
 function appendDraft(text: string): void {
@@ -1259,6 +1271,10 @@ readout.addEventListener("change", (event) => {
   localStorage.setItem("speech-mode", value);
   stopSpeech();
   showMessage(speechError);
+});
+speechVolume.addEventListener("input", () => {
+  updateSpeechVolumeValue();
+  localStorage.setItem(speechVolume.id, speechVolume.value);
 });
 window.addEventListener("keydown", (event) => {
   if (

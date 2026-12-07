@@ -806,6 +806,7 @@ describe("メイン画面の設定", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
       revision: expect.any(Number),
       text: "読み上げ中のコメント",
+      volume: 100,
     });
 
     await openOptions();
@@ -912,6 +913,84 @@ describe("メイン画面の設定", () => {
   });
 });
 
+describe("デスクトップの読み上げ音量", () => {
+  it("読み上げ中に音量を調整しても中断せず、待機中のコメントから反映する", async () => {
+    await openOnDesktop("Macintosh");
+    let finishSpeech: (() => void) | undefined;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "speak_comment" && args?.text === "一件目") {
+        return new Promise<void>((resolve) => {
+          finishSpeech = resolve;
+        });
+      }
+      return desktopCommand(command, args);
+    });
+    await connect();
+    const messages = ["一件目", "二件目"].map((text) => ({
+      id: text,
+      text,
+      author: "視聴者",
+      firstSeenAt: Date.now(),
+      own: false,
+      ownershipKnown: true,
+    }));
+    snapshot = { ...snapshot, messages };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: "一件目",
+      volume: 100,
+    });
+
+    const slider = find<HTMLInputElement>("#speech-volume");
+    slider.value = "37";
+    slider.dispatchEvent(new Event("input"));
+    expect(find("#speech-volume-value").textContent).toBe("37%");
+    expect(slider.getAttribute("aria-valuetext")).toBe("37パーセント");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("cancel_speech", expect.anything());
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toHaveLength(1);
+    finishSpeech?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: "二件目",
+      volume: 37,
+    });
+  });
+
+  it("消音を保存し、OFF のまま再起動しても名前付き読み上げに引き継ぐ", async () => {
+    await openOnDesktop("X11; Linux x86_64");
+    const slider = find<HTMLInputElement>("#speech-volume");
+    slider.value = "0";
+    slider.dispatchEvent(new Event("input"));
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    await restartDesktop();
+    expect(find<HTMLInputElement>('#readout input[value="off"]').checked).toBe(true);
+    expect(find<HTMLInputElement>("#speech-volume").valueAsNumber).toBe(0);
+    expect(find("#speech-volume-value").textContent).toBe("0%");
+
+    await connect();
+    find<HTMLInputElement>('#readout input[value="author-body"]').click();
+    snapshot = {
+      ...snapshot,
+      messages: [
+        {
+          id: "muted",
+          text: "新着コメント",
+          author: "視聴者",
+          firstSeenAt: Date.now(),
+          own: false,
+          ownershipKnown: true,
+        },
+      ],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toEqual([
+      ["speak_comment", { revision: 0, text: "視聴者。新着コメント", volume: 0 }],
+    ]);
+  });
+});
+
 describe("デスクトップの混雑時採点", () => {
   function chatMessage(id: string, text: string, own = false): ChatMessage {
     return { id, text, author: "投稿者名", firstSeenAt: Date.now(), own, ownershipKnown: true };
@@ -951,6 +1030,7 @@ describe("デスクトップの混雑時採点", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
         revision: 0,
         text: "投稿者名。通常の新着",
+        volume: 100,
       });
       expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
 
@@ -965,7 +1045,7 @@ describe("デスクトップの混雑時採点", () => {
       expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment").slice(1)).toEqual(
         [first, second].map((message) => [
           "speak_comment",
-          { revision: 0, text: `投稿者名。${message.text}` },
+          { revision: 0, text: `投稿者名。${message.text}`, volume: 100 },
         ]),
       );
       expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(5);
@@ -1003,7 +1083,11 @@ describe("デスクトップの混雑時採点", () => {
     snapshot = { ...snapshot, messages: [first, second] };
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", expect.anything());
-    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: first.text });
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: first.text,
+      volume: 100,
+    });
   });
 });
 
@@ -1363,7 +1447,11 @@ describe("アプリ内BAN", () => {
     await vi.advanceTimersByTimeAsync(750);
     expect(find("#chat-messages").children).toHaveLength(2);
     expect(find("#chat-messages").textContent).toContain(fresh.text);
-    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", { revision: 0, text: fresh.text });
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: fresh.text,
+      volume: 100,
+    });
 
     await restartDesktop();
     snapshot.messages = snapshot.messages.map((row) => ({ ...row, firstSeenAt: Date.now() }));
@@ -1816,8 +1904,8 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
     snapshot = { ...snapshot, messages: [existing, first, second] };
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toEqual([
-      ["speak_comment", { text: first.text, revision: 0 }],
-      ["speak_comment", { text: second.text, revision: 0 }],
+      ["speak_comment", { text: first.text, revision: 0, volume: 100 }],
+      ["speak_comment", { text: second.text, revision: 0, volume: 100 }],
     ]);
   });
 
@@ -1863,8 +1951,8 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
     snapshot = { ...snapshot, messages: [guestMessage, unknown, own, viewer] };
     await vi.advanceTimersByTimeAsync(750);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toEqual([
-      ["speak_comment", { text: guestMessage.text, revision: 0 }],
-      ["speak_comment", { text: viewer.text, revision: 1 }],
+      ["speak_comment", { text: guestMessage.text, revision: 0, volume: 100 }],
+      ["speak_comment", { text: viewer.text, revision: 1, volume: 100 }],
     ]);
   });
 });
