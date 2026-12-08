@@ -7,6 +7,9 @@ mod jev;
 #[cfg(target_os = "macos")]
 mod macos_app_update;
 mod settings;
+#[cfg(feature = "credential-contract-test")]
+#[doc(hidden)]
+pub use settings::credential_contract_test;
 mod speech;
 
 use chrome::{AccountStatus, ChatSnapshot, Chrome, SendOutcome};

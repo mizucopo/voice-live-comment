@@ -461,6 +461,10 @@ trait Vault {
     fn write(&self, credentials: &Credentials) -> Result<(), String>;
 }
 
+#[cfg(feature = "credential-contract-test")]
+#[path = "credential_contract_test.rs"]
+pub mod credential_contract_test;
+
 struct SystemVault<'a>(&'a str);
 
 impl Vault for SystemVault<'_> {

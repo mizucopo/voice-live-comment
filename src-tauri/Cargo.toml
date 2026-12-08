@@ -42,3 +42,9 @@ keyring = { version = "3.6", features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6", features = ["crypto-rust", "sync-secret-service", "vendored"] }
+
+[features]
+credential-contract-test = []
+
+[dev-dependencies]
+voice-live-comment = { path = ".", features = ["credential-contract-test"] }
