@@ -10,6 +10,7 @@ use std::{
 };
 use tauri::AppHandle;
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tempfile::TempDir;
 
 #[link(name = "CoreServices", kind = "framework")]
 unsafe extern "C" {
@@ -47,8 +48,125 @@ pub fn install(app: &AppHandle, update: &Update, bytes: &[u8]) -> Result<PathBuf
 
     verify_bundle(&replacement, &app.config().identifier, &update.version)?;
     quarantine_bundle(&replacement, update.download_url.as_str())?;
-    exchange_bundles(&replacement, bundle)?;
+    install_staged_bundle(staging, &replacement, bundle, update.download_url.as_str())?;
     Ok(bundle.to_path_buf())
+}
+
+fn install_staged_bundle(
+    staging: TempDir,
+    staged: &Path,
+    installed: &Path,
+    download_url: &str,
+) -> io::Result<()> {
+    if can_preserve_bundle(staged, installed) && quarantine_bundle(installed, download_url).is_ok()
+    {
+        let staged_contents = staged.join("Contents");
+        let installed_contents = installed.join("Contents");
+        if exchange_paths(&staged_contents, &installed_contents).is_ok() {
+            if gatekeeper_accepts(installed) {
+                return Ok(());
+            }
+            if let Err(error) = exchange_paths(&staged_contents, &installed_contents) {
+                let backup = staging.keep();
+                return Err(io::Error::other(format!(
+                    "could not restore the previous app contents: {error}; backup retained at {}",
+                    backup.display()
+                )));
+            }
+        }
+    }
+    exchange_paths(staged, installed)
+}
+
+fn can_preserve_bundle(staged: &Path, installed: &Path) -> bool {
+    if !has_only_contents(staged)
+        || !has_only_contents(installed)
+        || !has_valid_code_signature(installed).unwrap_or(false)
+    {
+        return false;
+    }
+    let Some((old_team, requirement)) = developer_id_signature(installed) else {
+        return false;
+    };
+    let Some((new_team, _)) = developer_id_signature(staged) else {
+        return false;
+    };
+    old_team == new_team
+        && Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .arg(format!("-R={requirement}"))
+            .arg("--")
+            .arg(staged)
+            .output()
+            .is_ok_and(|result| result.status.success())
+        && gatekeeper_accepts(staged)
+        // Refreshing quarantine on the installed bundle must remain safe if the exchange fails.
+        && gatekeeper_accepts(installed)
+}
+
+fn has_only_contents(bundle: &Path) -> bool {
+    if !fs::symlink_metadata(bundle).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
+    }
+    let Ok(mut entries) = fs::read_dir(bundle) else {
+        return false;
+    };
+    matches!(entries.next(), Some(Ok(entry))
+        if entry.file_name() == "Contents" && entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        && entries.next().is_none()
+}
+
+fn developer_id_signature(bundle: &Path) -> Option<(String, String)> {
+    let output = Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=4", "--requirements", "-", "--"])
+        .arg(bundle)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let details = std::str::from_utf8(&output.stderr).ok()?;
+    if !details
+        .lines()
+        .any(|line| line.starts_with("Authority=Developer ID Application:"))
+    {
+        return None;
+    }
+    let team = details
+        .lines()
+        .find_map(|line| line.strip_prefix("TeamIdentifier="))
+        .filter(|team| !team.is_empty() && *team != "not set")?;
+    let requirements = std::str::from_utf8(&output.stdout).ok()?;
+    let requirement = requirements
+        .lines()
+        .find_map(|line| line.strip_prefix("designated => "))?;
+    Some((team.to_owned(), requirement.to_owned()))
+}
+
+fn gatekeeper_accepts(bundle: &Path) -> bool {
+    // Check distribution independently of any approval already associated with the installed path.
+    // On systems without these assessment tools, use the quarantined whole-bundle update.
+    Command::new("/usr/sbin/spctl")
+        .arg("--status")
+        .env("LC_ALL", "C")
+        .output()
+        .is_ok_and(|result| result.status.success() && result.stdout == b"assessments enabled\n")
+        && Command::new("/usr/bin/syspolicy_check")
+            .arg("distribution")
+            .arg(bundle)
+            .output()
+            .is_ok_and(|result| result.status.success())
+        && Command::new("/usr/sbin/spctl")
+            .args([
+                "--assess",
+                "--type",
+                "execute",
+                "--ignore-cache",
+                "--no-cache",
+            ])
+            .arg(bundle)
+            .output()
+            .is_ok_and(|result| result.status.success())
 }
 
 fn verify_bundle(path: &Path, identifier: &str, version: &str) -> Result<(), Box<dyn Error>> {
@@ -81,14 +199,19 @@ fn verify_bundle(path: &Path, identifier: &str, version: &str) -> Result<(), Box
     {
         return Err("invalid bundle executable".into());
     }
-    let output = Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict"])
-        .arg(path)
-        .output()?;
-    if !output.status.success() {
+    if !has_valid_code_signature(path)? {
         return Err("updated bundle has an invalid macOS code signature".into());
     }
     Ok(())
+}
+
+fn has_valid_code_signature(path: &Path) -> io::Result<bool> {
+    Ok(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict", "--"])
+        .arg(path)
+        .output()?
+        .status
+        .success())
 }
 
 fn quarantine_bundle(path: &Path, download_url: &str) -> io::Result<()> {
@@ -132,7 +255,7 @@ fn quarantine_bundle(path: &Path, download_url: &str) -> io::Result<()> {
     }
 }
 
-fn exchange_bundles(staged: &Path, installed: &Path) -> io::Result<()> {
+fn exchange_paths(staged: &Path, installed: &Path) -> io::Result<()> {
     let staged = CString::new(staged.as_os_str().as_encoded_bytes())?;
     let installed = CString::new(installed.as_os_str().as_encoded_bytes())?;
     // SAFETY: Both arguments are valid NUL-terminated paths and remain alive for the call.
@@ -170,6 +293,7 @@ exec /usr/bin/open -n -g "$2""#,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{MetadataExt, symlink};
 
     #[test]
     fn atomically_exchanges_the_quarantined_bundle_and_rollback_copy() {
@@ -182,7 +306,7 @@ mod tests {
         fs::write(new.join("version"), "3.15.0").unwrap();
         quarantine_bundle(&new, "https://example.invalid/update.app.tar.gz").unwrap();
 
-        exchange_bundles(&new, &old).unwrap();
+        exchange_paths(&new, &old).unwrap();
         assert_eq!(fs::read_to_string(old.join("version")).unwrap(), "3.15.0");
         assert_eq!(fs::read_to_string(new.join("version")).unwrap(), "3.14.0");
         assert!(
@@ -201,7 +325,51 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let old = directory.path().join("installed.app");
         fs::create_dir(&old).unwrap();
-        assert!(exchange_bundles(&directory.path().join("missing.app"), &old).is_err());
+        assert!(exchange_paths(&directory.path().join("missing.app"), &old).is_err());
         assert!(old.is_dir());
+    }
+
+    #[test]
+    fn exchanging_contents_keeps_the_outer_bundle() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("installed.app");
+        let new = directory.path().join("staged.app");
+        for bundle in [&old, &new] {
+            fs::create_dir_all(bundle.join("Contents")).unwrap();
+            assert!(has_only_contents(bundle));
+        }
+        fs::write(old.join("Contents/version"), "3.18.0").unwrap();
+        fs::write(new.join("Contents/version"), "3.18.1").unwrap();
+        let old_inode = fs::metadata(&old).unwrap().ino();
+
+        exchange_paths(&new.join("Contents"), &old.join("Contents")).unwrap();
+
+        assert_eq!(fs::metadata(&old).unwrap().ino(), old_inode);
+        assert_eq!(
+            fs::read_to_string(old.join("Contents/version")).unwrap(),
+            "3.18.1"
+        );
+        assert_eq!(
+            fs::read_to_string(new.join("Contents/version")).unwrap(),
+            "3.18.0"
+        );
+    }
+
+    #[test]
+    fn refuses_contents_only_updates_for_unexpected_layout_or_untrusted_signatures() {
+        let directory = tempfile::tempdir().unwrap();
+        let old = directory.path().join("installed.app");
+        let new = directory.path().join("staged.app");
+        fs::create_dir_all(old.join("Contents")).unwrap();
+        fs::create_dir_all(new.join("Contents")).unwrap();
+        assert!(!can_preserve_bundle(&new, &old));
+
+        fs::write(old.join("unexpected"), "old data").unwrap();
+        assert!(!has_only_contents(&old));
+
+        let linked = directory.path().join("linked.app");
+        fs::create_dir(&linked).unwrap();
+        symlink(old.join("Contents"), linked.join("Contents")).unwrap();
+        assert!(!has_only_contents(&linked));
     }
 }
