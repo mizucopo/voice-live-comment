@@ -17,9 +17,7 @@
         "width": 1120,
         "height": 760,
         "minWidth": 690,
-        "maxWidth": 1500,
         "minHeight": 600,
-        "maximizable": false,
         "useHttpsScheme": true
       }
     ],
