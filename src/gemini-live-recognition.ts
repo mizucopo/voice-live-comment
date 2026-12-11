@@ -10,6 +10,7 @@ type LiveEvent =
   | { type: "closed"; message: string };
 
 type LiveInput = { type: "activityStart" | "activityEnd" } | { type: "audio"; data: string };
+type Delivery = "sent" | "notSent";
 
 type Frame = Float32Array<ArrayBuffer>;
 
@@ -95,11 +96,12 @@ class LiveSession {
     this.schedule();
   }
 
-  stop(): Promise<void> {
+  async stop(): Promise<void> {
     this.stopped = true;
     if (this.connection) this.disconnect(this.connection);
+    this.active = undefined;
     this.queue.length = 0;
-    return this.work ?? this.closing;
+    await Promise.all([this.work, this.closing]);
   }
 
   private schedule(): void {
@@ -112,6 +114,7 @@ class LiveSession {
         const active = this.active;
         if (!turn) return;
         if (
+          !this.connection ||
           !active ||
           turn.frames.length ||
           active.finalText !== undefined ||
@@ -124,6 +127,20 @@ class LiveSession {
   private async pump(): Promise<void> {
     const turn = this.queue[0];
     if (!turn || this.stopped || this.options.signal.aborted) return;
+
+    if (this.active && !this.connection) {
+      const interrupted = this.active;
+      if (interrupted.audioAttempted) {
+        this.removeActive(interrupted);
+        this.options.onError(
+          new Error("Gemini Live の発話結果を確定できませんでした。次の発話から再接続します。"),
+        );
+      } else {
+        this.active = undefined;
+        this.retryUnsent(turn);
+      }
+      return;
+    }
 
     if (!this.active) {
       const existing = this.connection;
@@ -147,22 +164,34 @@ class LiveSession {
           phase: "streaming",
           unexpectedFinal: false,
         };
-        await this.send(connection, { type: "activityStart" });
+        if ((await this.send(connection, { type: "activityStart" })) === "notSent") {
+          this.disconnect(connection);
+          return;
+        }
       }
       const active = this.active;
       if (!active || this.connection !== connection) return;
       while (this.connection === connection && turn.frames.length > 0) {
-        const frame = turn.frames.shift();
+        const frame = turn.frames[0];
         if (!frame) break;
         const pcm = AudioCapture.float32FramesToPcm16([frame]);
         const data = btoa(String.fromCharCode(...new Uint8Array(pcm)));
+        const previousAudioAttempt = active.audioAttempted;
         active.audioAttempted = true;
-        await this.send(connection, { type: "audio", data });
+        if ((await this.send(connection, { type: "audio", data })) === "notSent") {
+          active.audioAttempted = previousAudioAttempt;
+          this.disconnect(connection);
+          return;
+        }
+        turn.frames.shift();
       }
       if (this.connection !== connection || !turn.ended) return;
       if (active.phase === "streaming") {
         active.phase = "ending";
-        await this.send(connection, { type: "activityEnd" });
+        if ((await this.send(connection, { type: "activityEnd" })) === "notSent") {
+          this.disconnect(connection);
+          return;
+        }
         if (this.connection !== connection) return;
         active.phase = "awaitingFinal";
         active.finalTimeout = setTimeout(() => this.disconnect(connection), FINAL_TIMEOUT_MS);
@@ -201,7 +230,7 @@ class LiveSession {
     }
   }
 
-  private send(connection: Connection, input: LiveInput): Promise<void> {
+  private send(connection: Connection, input: LiveInput): Promise<Delivery> {
     this.options.signal.throwIfAborted();
     return invoke("gemini_live_send", { sessionId: connection.id, input });
   }
@@ -226,22 +255,7 @@ class LiveSession {
     this.connection = undefined;
     clearTimeout(connection.expiry);
     this.closing = this.close(connection);
-    const active = this.active;
-    if (active) {
-      clearTimeout(active.finalTimeout);
-      this.active = undefined;
-      if (!this.stopped && !this.options.signal.aborted && !active.audioAttempted) {
-        this.retryUnsent(active.turn);
-      } else {
-        this.queue.shift();
-        active.turn.frames.length = 0;
-      }
-      if (!this.stopped && !this.options.signal.aborted && active.audioAttempted) {
-        this.options.onError(
-          new Error("Gemini Live の発話結果を確定できませんでした。次の発話から再接続します。"),
-        );
-      }
-    }
+    clearTimeout(this.active?.finalTimeout);
     this.schedule();
   }
 
@@ -289,6 +303,7 @@ class LiveSession {
     clearTimeout(active.finalTimeout);
     this.active = undefined;
     this.queue.shift();
+    active.turn.frames.length = 0;
   }
 
   private finishTurn(connection: Connection, active: ActiveTurn): void {

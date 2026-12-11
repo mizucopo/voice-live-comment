@@ -80,6 +80,13 @@ pub enum Input {
     ActivityEnd,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    Sent,
+    NotSent,
+}
+
 impl Input {
     fn into_message(self) -> Result<Message, String> {
         let input = match self {
@@ -368,7 +375,7 @@ pub async fn gemini_live_send(
     sessions: State<'_, Sessions>,
     session_id: String,
     input: Input,
-) -> Result<(), String> {
+) -> Result<Delivery, String> {
     let activity_ended = match input {
         Input::ActivityStart => Some(false),
         Input::Audio { .. } => None,
@@ -378,19 +385,25 @@ pub async fn gemini_live_send(
     let (sent, result) = oneshot::channel();
     {
         let registered = sessions.0.lock().map_err(|_| DISCONNECTED)?;
-        let session = registered.get(&session_id).ok_or(DISCONNECTED)?;
-        session
+        let Some(session) = registered.get(&session_id) else {
+            return Ok(Delivery::NotSent);
+        };
+        if session
             .inputs
             .try_send(Outbound {
                 message,
                 activity_ended,
                 sent,
             })
-            .map_err(|_| DISCONNECTED)?;
+            .is_err()
+        {
+            return Ok(Delivery::NotSent);
+        }
     }
     result
         .await
         .map_err(|_| DISCONNECTED)?
+        .map(|()| Delivery::Sent)
         .map_err(|error| error.message().into())
 }
 

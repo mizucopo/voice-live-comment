@@ -355,7 +355,7 @@ type LiveEvent =
   | { type: "goAway"; timeLeftMs: number };
 
 const liveInvoke = vi.hoisted(() =>
-  vi.fn<(command: string, args: Record<string, unknown>) => Promise<void>>(),
+  vi.fn<(command: string, args: Record<string, unknown>) => Promise<"notSent" | void>>(),
 );
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: liveInvoke,
@@ -369,7 +369,7 @@ async function startLive(readVolumeThreshold?: () => number) {
   const sessions: { id: string; emit: (event: LiveEvent) => void }[] = [];
   const sent: { id: string; type: string; bytes: number }[] = [];
   const closed: string[] = [];
-  let beforeSend = (_type: string) => undefined as void;
+  let beforeSend = (_type: string) => undefined as "notSent" | void;
   liveInvoke.mockImplementation(async (command, args) => {
     const id = String(args.sessionId);
     switch (command) {
@@ -380,7 +380,7 @@ async function startLive(readVolumeThreshold?: () => number) {
       }
       case "gemini_live_send": {
         const { type, data } = args.input as { type: string; data?: string };
-        beforeSend(type);
+        if (beforeSend(type) === "notSent") return "notSent";
         sent.push({ id, type, bytes: data ? atob(data).length : 0 });
         break;
       }
@@ -436,7 +436,7 @@ async function startLive(readVolumeThreshold?: () => number) {
     final,
     types,
     rawBytes,
-    interruptSend: (intercept: (type: string) => void) => {
+    interruptSend: (intercept: (type: string) => "notSent" | void) => {
       beforeSend = intercept;
     },
   };
@@ -578,6 +578,37 @@ describe("Gemini Transcribe Live 1", () => {
     expect(live.sent.every(({ id }) => id === live.sessions[1]?.id)).toBe(true);
     expect(live.callbacks.onResult).toHaveBeenCalledExactlyOnceWith(
       "送信前の接続切れから復帰しました。",
+    );
+    expect(live.callbacks.onError).not.toHaveBeenCalled();
+    await live.recognition.close();
+  });
+
+  it("開始通知の直後に最初のPCMが未送信と判明した場合はそのフレームから再送する", async () => {
+    const live = await startLive();
+    live.interruptSend((type) => {
+      if (type !== "audio") return;
+      live.interruptSend(() => undefined);
+      live.sessions[0]?.emit({ type: "closed" });
+      return "notSent";
+    });
+    await live.play(0.2, 5);
+    await live.end();
+    await live.final("最初のフレームも復帰しました。");
+    const firstSend = liveInvoke.mock.calls.find(
+      ([command, args]) =>
+        command === "gemini_live_send" && (args.input as { type: string }).type === "audio",
+    )?.[1].input;
+    const secondSession = live.sessions[1]?.id;
+    expect(firstSend).toBeDefined();
+    expect(liveInvoke.mock.calls).toContainEqual([
+      "gemini_live_send",
+      { sessionId: secondSession, input: firstSend },
+    ]);
+    expect(
+      live.sent.filter(({ id }) => id === live.sessions[0]?.id).map(({ type }) => type),
+    ).toEqual(["activityStart"]);
+    expect(live.callbacks.onResult).toHaveBeenCalledExactlyOnceWith(
+      "最初のフレームも復帰しました。",
     );
     expect(live.callbacks.onError).not.toHaveBeenCalled();
     await live.recognition.close();
