@@ -25,7 +25,7 @@ import { formatRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
 import { isValidDictionary } from "./utils/text.js";
 
 type Service = TestConfig["service"];
-type RecognitionService = "google" | "grok";
+type RecognitionService = "gemini-live" | "grok";
 type ScoreService = Exclude<Service, RecognitionService>;
 type RecognitionDetail = "language" | "threshold" | "wordBoost" | "dictionary";
 type ScoreEdit = "connection" | "key" | "model" | "criteria";
@@ -39,7 +39,7 @@ type SettingsDialogHooks = {
   onBansChanged?: (settings: BanSettings) => void;
 };
 
-const recognitionServices = ["google", "grok"] as const;
+const recognitionServices = ["gemini-live", "grok"] as const;
 const scoreServices = { typesafe: "score", gemini: "gemini", openai: "openai" } as const;
 const services = [...recognitionServices, ...Object.values(scoreServices)];
 const AUTOSAVE_DELAY_MS = 300;
@@ -66,9 +66,9 @@ async function showBannedUserAvatar(slot: HTMLElement, channelId: string): Promi
   }
 }
 
-function apiField(service: Service) {
+function apiField(service: Service, keyId = `${service}-key`) {
   return {
-    key: element<HTMLInputElement>(`${service}-key`),
+    key: element<HTMLInputElement>(keyId),
     button: element<HTMLButtonElement>(`test-${service}`),
     status: element(`${service}-test-result`),
     revision: 0,
@@ -103,7 +103,7 @@ export function initializeSettingsDialog({
   const dialog = element<HTMLDialogElement>("settings-dialog");
   const closeButton = element<HTMLButtonElement>("close-settings");
   const api = {
-    google: apiField("google"),
+    "gemini-live": apiField("gemini-live", "gemini-key"),
     grok: apiField("grok"),
     score: apiField("score"),
     gemini: apiField("gemini"),
@@ -251,8 +251,11 @@ export function initializeSettingsDialog({
     if (service === currentScoreService()) {
       return scoreMatchesSaved() ? (settings.score.verification ?? undefined) : undefined;
     }
-    if (service === "google" && api.google.key.value.trim() === settings.recognition.googleKey) {
-      return settings.recognition.googleVerification ?? undefined;
+    if (
+      service === "gemini-live" &&
+      api.gemini.key.value.trim() === settings.recognition.geminiKey
+    ) {
+      return settings.recognition.geminiLiveVerification ?? undefined;
     }
     if (service === "grok" && api.grok.key.value.trim() === settings.recognition.grokKey) {
       return settings.recognition.grokVerification ?? undefined;
@@ -265,18 +268,25 @@ export function initializeSettingsDialog({
     const result = pending ? undefined : (field.result ?? savedVerification(service));
     const noAuth = service === "score" && scoreAuth.value === "none";
     const hasKey = Boolean(field.key.value.trim());
-    const passed = result === "authenticated" || result === "connected";
-    if (hasKey && !noAuth && !passed) {
-      field.key.setAttribute("aria-invalid", "true");
-      field.key.setAttribute("aria-describedby", `${service}-key-help`);
-    } else {
-      field.key.removeAttribute("aria-invalid");
-      field.key.removeAttribute("aria-describedby");
+    const passed =
+      result === "authenticated" || (service !== "gemini-live" && result === "connected");
+    if (service !== "gemini") {
+      if (hasKey && !noAuth && !passed) {
+        field.key.setAttribute("aria-invalid", "true");
+        field.key.setAttribute("aria-describedby", `${service}-key-help`);
+      } else {
+        field.key.removeAttribute("aria-invalid");
+        field.key.removeAttribute("aria-describedby");
+      }
     }
     field.button.setAttribute(
       "aria-disabled",
       String(
-        (noAuth ? scoreEndpoint.disabled : field.key.disabled) ||
+        (service === "gemini"
+          ? currentScoreService() !== "gemini" || switchingEngine || field.accepting
+          : noAuth
+            ? scoreEndpoint.disabled
+            : field.key.disabled) ||
           !ready ||
           closing ||
           field.pending !== undefined ||
@@ -313,9 +323,9 @@ export function initializeSettingsDialog({
     for (const field of [detailFields.language, detailFields.threshold, detailFields.wordBoost]) {
       field.disabled = recognitionBlocked;
     }
-    for (const service of recognitionServices) {
-      api[service].key.disabled = recognitionBlocked || api[service].accepting;
-    }
+    api.grok.key.disabled = recognitionBlocked || api.grok.accepting;
+    api.gemini.key.disabled =
+      recognitionBlocked || api["gemini-live"].accepting || api.gemini.accepting;
     detailFields.dictionary.disabled = blocked;
 
     const activeScoreService = currentScoreService();
@@ -334,7 +344,7 @@ export function initializeSettingsDialog({
     for (const cloud of ["gemini", "openai"] as const) {
       const inactive = activeScoreService !== cloud;
       cloudScoreFields[cloud].hidden = inactive;
-      api[cloud].key.disabled = connectionBlocked || inactive;
+      if (cloud === "openai") api.openai.key.disabled = connectionBlocked || inactive;
     }
     scoreCriteria.disabled = scoreBlocked;
     resetScoreButton.disabled = scoreBlocked || scoreActionBusy;
@@ -372,8 +382,8 @@ export function initializeSettingsDialog({
   }
 
   function recognitionConfig(): RecognitionSettings {
-    const { language, threshold, wordBoost, dictionary, googleKey, grokKey } = settings.recognition;
-    return { language, threshold, wordBoost, dictionary, googleKey, grokKey };
+    const { language, threshold, wordBoost, dictionary, geminiKey, grokKey } = settings.recognition;
+    return { language, threshold, wordBoost, dictionary, geminiKey, grokKey };
   }
 
   function queueRecognitionSave(draft: Partial<RecognitionSettings>, keys: boolean): void {
@@ -386,7 +396,11 @@ export function initializeSettingsDialog({
             ([key, value]) => previous[key as keyof RecognitionSettings] !== value,
           )
         ) {
-          settings = await saveRecognitionSettings({ ...previous, ...draft }, keys);
+          const { language, threshold, wordBoost, dictionary } = previous;
+          settings = await saveRecognitionSettings(
+            { language, threshold, wordBoost, dictionary, ...draft },
+            keys,
+          );
         }
       } catch {
         failed = true;
@@ -424,7 +438,9 @@ export function initializeSettingsDialog({
 
     if (editedKeys.size) {
       const draft: Partial<RecognitionSettings> = {};
-      for (const service of editedKeys) draft[`${service}Key`] = api[service].key.value.trim();
+      for (const service of editedKeys) {
+        draft[service === "gemini-live" ? "geminiKey" : "grokKey"] = api[service].key.value.trim();
+      }
       editedKeys.clear();
       queueRecognitionSave(draft, true);
     }
@@ -553,7 +569,7 @@ export function initializeSettingsDialog({
     invalidateTest(service);
     field.result = undefined;
     field.error = "";
-    if (service === "google" || service === "grok") editedKeys.add(service);
+    if (service === "gemini-live" || service === "grok") editedKeys.add(service);
     else editedScore.add(scoreEdit);
     scheduleAutosave();
     render();
@@ -632,13 +648,19 @@ export function initializeSettingsDialog({
   }
   for (const service of services) {
     const field = api[service];
-    onInput(field.key, () => {
-      if (service === "score") {
-        scoreKeyEndpoint = scoreEndpoint.value.trim();
-        scoreKeyDraft = { endpoint: scoreKeyEndpoint, value: field.key.value };
-      }
-      changeApiConfig(service, "key");
-    });
+    if (service !== "gemini")
+      onInput(field.key, () => {
+        if (service === "score") {
+          scoreKeyEndpoint = scoreEndpoint.value.trim();
+          scoreKeyDraft = { endpoint: scoreKeyEndpoint, value: field.key.value };
+        }
+        if (service === "gemini-live") {
+          invalidateTest("gemini");
+          api.gemini.result = undefined;
+          api.gemini.error = "";
+        }
+        changeApiConfig(service, "key");
+      });
     field.button.addEventListener("click", () => void runTest(service));
   }
   for (const id of ["recognition-keys", "score-form"]) {
@@ -677,7 +699,7 @@ export function initializeSettingsDialog({
     scoreAuth.value = auth;
     const current = currentScoreService();
     for (const service of Object.values(scoreServices)) {
-      api[service].key.value = service === current ? apiKey : "";
+      if (service !== "gemini") api[service].key.value = service === current ? apiKey : "";
     }
   }
 
@@ -808,7 +830,7 @@ export function initializeSettingsDialog({
         detailFields[name].value =
           name === "threshold" ? formatRecognitionVolumeThreshold(Number.parseFloat(value)) : value;
       }
-      api.google.key.value = settings.recognition.googleKey;
+      api.gemini.key.value = settings.recognition.geminiKey;
       api.grok.key.value = settings.recognition.grokKey;
       showScoreConnection();
       scoreCriteria.value = settings.score.criteria;

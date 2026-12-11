@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defaultSettings,
-  type RecognitionSettings,
+  type RecognitionUpdate,
   type ScoreEngine,
   type ScoreUpdate,
   type Settings,
@@ -59,15 +59,23 @@ function pending<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 function localCommand(command: string, args?: Record<string, unknown>): Settings | undefined {
   if (command === "save_recognition_settings") {
-    const edit = args?.settings as RecognitionSettings;
+    const edit = args?.settings as RecognitionUpdate;
     const previous = stored.recognition;
+    const geminiKey = edit.geminiKey ?? previous.geminiKey;
+    const grokKey = edit.grokKey ?? previous.grokKey;
+    const geminiChanged = previous.geminiKey !== geminiKey;
     stored.recognition = {
       ...previous,
       ...edit,
-      googleVerification:
-        previous.googleKey === edit.googleKey ? previous.googleVerification : null,
-      grokVerification: previous.grokKey === edit.grokKey ? previous.grokVerification : null,
+      geminiLiveVerification: geminiChanged ? null : previous.geminiLiveVerification,
+      grokVerification: previous.grokKey === grokKey ? previous.grokVerification : null,
     };
+    if (geminiChanged) {
+      if (stored.score.engine === "gemini") {
+        stored.score = { ...stored.score, apiKey: geminiKey, verification: null, enabled: false };
+      }
+      delete inactiveScores.gemini;
+    }
   } else if (command === "save_score_settings") {
     const edit = args?.settings as ScoreUpdate;
     const previous = stored.score;
@@ -92,6 +100,7 @@ function localCommand(command: string, args?: Record<string, unknown>): Settings
     stored.score = {
       ...next,
       engine,
+      apiKey: engine === "gemini" ? stored.recognition.geminiKey : next.apiKey,
       criteria: previous.criteria,
       enabled: previous.enabled && !!next.verification,
     };
@@ -153,7 +162,7 @@ describe("設定モーダル", () => {
     await vi.advanceTimersByTimeAsync(100);
     enter("language", "en-US");
     enter("dictionary", "誤認識→正しい表記");
-    enter("google-key", "  untested-google  ");
+    enter("gemini-key", "  untested-gemini  ");
     expect(invoke).toHaveBeenCalledExactlyOnceWith("load_settings");
     await vi.advanceTimersByTimeAsync(400);
 
@@ -166,7 +175,6 @@ describe("設定モーダル", () => {
           settings: expect.objectContaining({
             language: "en-US",
             dictionary: "誤認識→正しい表記",
-            googleKey: "",
           }),
           saveKeys: false,
         },
@@ -174,21 +182,21 @@ describe("設定モーダル", () => {
       [
         "save_recognition_settings",
         {
-          settings: expect.objectContaining({ language: "en-US", googleKey: "untested-google" }),
+          settings: expect.objectContaining({ language: "en-US", geminiKey: "untested-gemini" }),
           saveKeys: true,
         },
       ],
     ]);
-    expect(stored.recognition.googleVerification).toBeNull();
+    expect(stored.recognition.geminiLiveVerification).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
 
     click("close-settings");
     await vi.advanceTimersByTimeAsync(0);
     expect(onClose).toHaveBeenCalledWith(stored);
-    expect(find<HTMLInputElement>("google-key").value).toBe("");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("");
     await open();
     expect(find<HTMLInputElement>("language").value).toBe("en-US");
-    expect(find<HTMLInputElement>("google-key").value).toBe("untested-google");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("untested-gemini");
   });
 
   it.each(["×", "Esc"])("%s で未完了の保存を待ってから閉じる", async (action) => {
@@ -271,29 +279,29 @@ describe("設定モーダル", () => {
   it("保存に失敗した入力を残して通知し、再度開いたときは最後に成功した値を使う", async () => {
     await open();
     invoke.mockRejectedValueOnce(new Error("unavailable"));
-    enter("google-key", "failed-key");
+    enter("gemini-key", "failed-key");
     click("close-settings");
 
     await vi.waitFor(() => expect(find("recognition-keys-status").dataset.error).toBe("true"));
     expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
-    expect(find<HTMLInputElement>("google-key").value).toBe("failed-key");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("failed-key");
     expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
 
     click("close-settings");
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
     await open();
-    expect(find<HTMLInputElement>("google-key").value).toBe("");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("");
   });
 
   it("疎通テストは依頼したサービスだけに実行し、再確認の失敗をそのサービスに表示する", async () => {
-    stored.recognition.googleKey = "google-key";
-    stored.recognition.googleVerification = "connected";
+    stored.recognition.geminiKey = "gemini-key";
+    stored.recognition.geminiLiveVerification = "authenticated";
     stored.recognition.grokKey = "grok-key";
     stored.score.apiKey = "score-key";
     await open();
 
-    expect(find("google-key").hasAttribute("aria-invalid")).toBe(false);
-    expect(find("google-test-result").textContent).toBe("接続のみ確認（認証は未確認）");
+    expect(find("gemini-key").hasAttribute("aria-invalid")).toBe(false);
+    expect(find("gemini-live-test-result").textContent).toBe("接続・認証OK");
     expect(find("grok-key").getAttribute("aria-describedby")).toBe("grok-key-help");
     expect(find("score-key").getAttribute("aria-invalid")).toBe("true");
 
@@ -318,46 +326,50 @@ describe("設定モーダル", () => {
   });
 
   it("疎通テストの連打を防ぎ、閉じるときは応答を待たずに古いテストを破棄する", async () => {
-    stored.recognition.googleKey = "fixture-key";
+    stored.recognition.geminiKey = "fixture-key";
     await open();
     const probe = pending<{ result: string; testId: number }>();
     invoke.mockReturnValueOnce(probe.promise);
 
-    click("test-google");
-    click("test-google");
+    click("test-gemini-live");
+    click("test-gemini-live");
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("test_api", {
-        config: { service: "google", apiKey: "fixture-key" },
+        config: { service: "gemini-live", apiKey: "fixture-key" },
       }),
     );
-    expect(find("google-test-result").textContent).toBe("確認中…");
+    expect(find("gemini-live-test-result").textContent).toBe("確認中…");
 
     esc();
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
     expect(invoke.mock.calls.filter(([command]) => command === "test_api")).toHaveLength(1);
-    expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "google" });
+    expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "gemini-live" });
 
     await open();
     probe.resolve({ result: "connected", testId: 1 });
-    await vi.waitFor(() => expect(find("test-google").getAttribute("aria-disabled")).toBe("false"));
+    await vi.waitFor(() =>
+      expect(find("test-gemini-live").getAttribute("aria-disabled")).toBe("false"),
+    );
     expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
-    expect(find("google-test-result").hidden).toBe(true);
+    expect(find("gemini-live-test-result").hidden).toBe(true);
   });
 
   it("テスト後に入力を変えて元に戻しても実行中の結果を受け入れない", async () => {
-    stored.recognition.googleKey = "fixture-key";
+    stored.recognition.geminiKey = "fixture-key";
     await open();
     const probe = pending<{ result: string; testId: number }>();
     invoke.mockReturnValueOnce(probe.promise);
-    click("test-google");
+    click("test-gemini-live");
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("test_api", expect.anything()));
-    enter("google-key", "changed");
-    enter("google-key", "fixture-key");
+    enter("gemini-key", "changed");
+    enter("gemini-key", "fixture-key");
     await vi.waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "google" }),
+      expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "gemini-live" }),
     );
     probe.resolve({ result: "connected", testId: 1 });
-    await vi.waitFor(() => expect(find("test-google").getAttribute("aria-disabled")).toBe("false"));
+    await vi.waitFor(() =>
+      expect(find("test-gemini-live").getAttribute("aria-disabled")).toBe("false"),
+    );
     expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
     click("close-settings");
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -576,7 +588,7 @@ describe("設定モーダル", () => {
     ]);
     const [youtubeAccount, apiSettings, , readoutSettings] = sections;
     expect(find("open-login").closest("section")).toBe(youtubeAccount);
-    for (const id of ["google-key", "grok-key", "score-engine"]) {
+    for (const id of ["gemini-key", "grok-key", "score-engine"]) {
       expect(find(id).closest("section")).toBe(apiSettings);
     }
     for (const id of ["score-criteria", "score-enabled", "reset-score-criteria"]) {
@@ -615,7 +627,7 @@ describe("設定モーダル", () => {
     expect(find("gemini-key").hasAttribute("aria-invalid")).toBe(false);
     expect(toggle.disabled).toBe(true);
     enter("gemini-key", "gemini-fixture");
-    expect(find("gemini-key").getAttribute("aria-describedby")).toBe("gemini-key-help");
+    expect(find("gemini-key").getAttribute("aria-describedby")).toBe("gemini-live-key-help");
 
     invoke.mockImplementation(async (command, args) => {
       if (command === "test_api") {
@@ -635,12 +647,13 @@ describe("設定モーダル", () => {
     expect(invoke).toHaveBeenCalledWith("test_api", {
       config: { service: "gemini", apiKey: "gemini-fixture" },
     });
-    expect(find("gemini-key").hasAttribute("aria-invalid")).toBe(false);
+    expect(find("gemini-key").getAttribute("aria-invalid")).toBe("true");
+    expect(find("gemini-live-test-result").hidden).toBe(true);
     expect(toggle.checked).toBe(false);
 
     await selectEngine("openai");
     expect(find<HTMLInputElement>("openai-key").value).toBe("");
-    expect(find<HTMLInputElement>("gemini-key").value).toBe("");
+    expect(find<HTMLInputElement>("gemini-key").value).toBe("gemini-fixture");
     enter("openai-key", "openai-fixture");
     click("test-openai");
     await vi.waitFor(() =>
@@ -688,7 +701,7 @@ describe("設定モーダル", () => {
 
   it("切り替え前の自動保存に失敗したときは編集中のキーとエラーを残す", async () => {
     await open();
-    await selectEngine("gemini");
+    await selectEngine("openai");
     const save = pending<void>();
     invoke.mockClear().mockImplementation(async (command, args) => {
       if (command === "save_score_settings") {
@@ -698,8 +711,8 @@ describe("設定モーダル", () => {
       return localCommand(command, args);
     });
     const select = find<HTMLSelectElement>("score-engine");
-    enter("gemini-key", "unsaved-gemini-fixture");
-    enter(select.id, "openai", "change");
+    enter("openai-key", "unsaved-openai-fixture");
+    enter(select.id, "gemini", "change");
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("save_score_settings", expect.anything()),
     );
@@ -707,16 +720,16 @@ describe("設定モーダル", () => {
 
     save.resolve();
     await vi.waitFor(() => expect(select.disabled).toBe(false));
-    expect(select.value).toBe("gemini");
-    expect(find<HTMLInputElement>("gemini-key").value).toBe("unsaved-gemini-fixture");
+    expect(select.value).toBe("openai");
+    expect(find<HTMLInputElement>("openai-key").value).toBe("unsaved-openai-fixture");
     expect(find("score-connection-status").textContent).toContain("設定を保存できませんでした");
     expect(invoke).not.toHaveBeenCalledWith("select_score_engine", expect.anything());
 
     invoke.mockImplementation(async (command, args) => localCommand(command, args));
-    await selectEngine("openai");
-    expect(find<HTMLInputElement>("openai-key").value).toBe("");
     await selectEngine("gemini");
-    expect(find<HTMLInputElement>("gemini-key").value).toBe("unsaved-gemini-fixture");
+    expect(find<HTMLInputElement>("openai-key").value).toBe("");
+    await selectEngine("openai");
+    expect(find<HTMLInputElement>("openai-key").value).toBe("unsaved-openai-fixture");
   });
 
   it("TypeSafe / OpenJev のモデルを編集すると絞り込みには再確認が必要になる", async () => {

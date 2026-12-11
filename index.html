@@ -224,34 +224,35 @@
           <h3>音声認識API</h3>
           <form id="recognition-keys" class="settings-grid">
             <div class="settings-field">
-              <label for="google-key">Google Cloud STT API キー</label>
+              <label for="gemini-key">Gemini API キー</label>
               <div class="api-key-row">
                 <div class="tooltip-host key-entry">
                   <input
-                    id="google-key"
+                    id="gemini-key"
                     type="password"
                     autocomplete="off"
                     autocapitalize="off"
                     placeholder="APIキーを入力"
                   />
-                  <span id="google-key-help" class="tooltip" role="tooltip">
-                    疎通テストに合格するまで、このAPIは有効になりません。
+                  <span id="gemini-live-key-help" class="tooltip" role="tooltip">
+                    Gemini Transcribe Live 1 と Gemini Decision 1
+                    で共用します。疎通テストは個別に実行します。
                   </span>
                 </div>
                 <div class="tooltip-host">
                   <button
-                    id="test-google"
+                    id="test-gemini-live"
                     class="icon-button"
                     type="button"
-                    aria-label="Google Cloud STT の疎通テスト"
+                    aria-label="Gemini Transcribe Live 1 の疎通テスト"
                     aria-disabled="true"
                   >
                     <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
                   </button>
-                  <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
+                  <span class="tooltip tooltip-right" aria-hidden="true">Live 1 疎通テスト</span>
                 </div>
               </div>
-              <p id="google-test-result" class="api-test-result" role="status" hidden></p>
+              <p id="gemini-live-test-result" class="api-test-result" role="status" hidden></p>
             </div>
             <div class="settings-field">
               <label for="grok-key">Grok STT API キー</label>
@@ -379,20 +380,8 @@
             </div>
             <div id="score-gemini-fields" hidden>
               <div class="settings-field">
-                <label for="gemini-key">Gemini API キー</label>
                 <div class="api-key-row">
-                  <div class="tooltip-host key-entry">
-                    <input
-                      id="gemini-key"
-                      type="password"
-                      autocomplete="off"
-                      autocapitalize="off"
-                      placeholder="APIキーを入力"
-                    />
-                    <span id="gemini-key-help" class="tooltip" role="tooltip">
-                      疎通テストに合格するまで、このAPIは有効になりません。
-                    </span>
-                  </div>
+                  <span>Gemini API キーを共用</span>
                   <div class="tooltip-host">
                     <button
                       id="test-gemini"
@@ -451,7 +440,7 @@
             <div class="settings-field settings-select settings-full-width">
               <label for="provider">音声認識エンジン</label>
               <select id="provider" aria-describedby="provider-status" disabled>
-                <option value="google" disabled>Google Cloud STT</option>
+                <option value="gemini-live" disabled>Gemini Transcribe Live 1</option>
                 <option value="grok" disabled>Grok STT</option>
                 <option value="apple" disabled hidden>Apple（ローカル）</option>
                 <option value="windows" disabled hidden>Windows（ローカル・実験機能）</option>

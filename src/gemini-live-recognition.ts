@@ -1,0 +1,386 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { AudioCapture } from "./audio-capture.js";
+import { finishBeforeAbort, type OpenMicrophoneInput } from "./microphone-input.js";
+import { DEFAULT_PCM_SAMPLE_RATE, calculateFrameDurationMs } from "./recognition-volume-gate.js";
+import { Vad } from "./vad.js";
+
+type LiveEvent =
+  | { type: "final"; text: string; afterActivityEnd: boolean }
+  | { type: "goAway"; timeLeftMs: number | null }
+  | { type: "closed"; message: string };
+
+type LiveInput = { type: "activityStart" | "activityEnd" } | { type: "audio"; data: string };
+
+type Frame = Float32Array<ArrayBuffer>;
+
+type Turn = {
+  frames: Frame[];
+  ended: boolean;
+  retried: boolean;
+};
+
+type Connection = {
+  id: string;
+  rotateAt: number;
+  expiresAt: number;
+  expiry: ReturnType<typeof setTimeout> | undefined;
+  transcript: string;
+};
+
+type ActiveTurn = {
+  turn: Turn;
+  audioAttempted: boolean;
+  phase: "streaming" | "ending" | "awaitingFinal";
+  unexpectedFinal: boolean;
+  finalText?: string;
+  finalTimeout?: ReturnType<typeof setTimeout>;
+};
+
+const SESSION_LIMIT_MS = 10 * 60_000;
+const ROTATE_BEFORE_LIMIT_MS = 60_000;
+const MAX_TURN_MS = 30_000;
+const FINAL_TIMEOUT_MS = 15_000;
+const MAX_QUEUED_TURNS = 4;
+
+type RecognitionOptions = {
+  apiKey: string;
+  language: string;
+  signal: AbortSignal;
+  openInput: OpenMicrophoneInput;
+  readVolumeThreshold?: (() => number) | undefined;
+  onResult: (text: string) => void;
+  onError: (error: Error) => void;
+};
+
+function appendedTranscript(previous: string, current: string): string {
+  if (!current.startsWith(previous)) return "";
+  const suffix = current.slice(previous.length);
+  // A prefix ending in the middle of a word can also match an edit to that word.
+  if (previous && !/[\p{P}\s]$/u.test(previous) && !/^\s/u.test(suffix)) return "";
+  return /[\p{L}\p{N}\p{S}]/u.test(suffix) ? suffix.trim() : "";
+}
+
+class LiveSession {
+  private readonly queue: Turn[] = [];
+  private connection: Connection | undefined;
+  private active: ActiveTurn | undefined;
+  private work: Promise<void> | undefined;
+  private closing = Promise.resolve();
+  private stopped = false;
+
+  constructor(private readonly options: RecognitionOptions) {}
+
+  startTurn(frames: Frame[]): Turn | undefined {
+    if (this.queue.length >= MAX_QUEUED_TURNS) {
+      this.options.onError(
+        new Error("音声認識の処理が追いつかなかったため、今回の発話をスキップしました。"),
+      );
+      return;
+    }
+    const turn = { frames, ended: false, retried: false };
+    this.queue.push(turn);
+    this.schedule();
+    return turn;
+  }
+
+  addFrames(turn: Turn | undefined, frames: Frame[]): void {
+    if (!turn || !this.queue.includes(turn)) return;
+    turn.frames.push(...frames);
+    this.schedule();
+  }
+
+  endTurn(turn: Turn | undefined): void {
+    if (!turn || !this.queue.includes(turn)) return;
+    turn.ended = true;
+    this.schedule();
+  }
+
+  stop(): Promise<void> {
+    this.stopped = true;
+    if (this.connection) this.disconnect(this.connection);
+    this.queue.length = 0;
+    return this.work ?? this.closing;
+  }
+
+  private schedule(): void {
+    if (this.stopped || this.options.signal.aborted || this.work) return;
+    this.work = Promise.resolve()
+      .then(() => this.pump())
+      .finally(() => {
+        this.work = undefined;
+        const turn = this.queue[0];
+        const active = this.active;
+        if (!turn) return;
+        if (
+          !active ||
+          turn.frames.length ||
+          active.finalText !== undefined ||
+          (turn.ended && active.phase === "streaming")
+        )
+          this.schedule();
+      });
+  }
+
+  private async pump(): Promise<void> {
+    const turn = this.queue[0];
+    if (!turn || this.stopped || this.options.signal.aborted) return;
+
+    if (!this.active) {
+      const existing = this.connection;
+      if (existing && performance.now() >= existing.rotateAt) this.disconnect(existing);
+      await this.closing;
+      if (this.stopped || this.options.signal.aborted) return;
+      if (!this.connection && !(await this.connect())) {
+        if (this.stopped || this.options.signal.aborted) return;
+        this.retryUnsent(turn);
+        return;
+      }
+    }
+
+    const connection = this.connection;
+    if (!connection || this.stopped || this.options.signal.aborted) return;
+    try {
+      if (!this.active) {
+        this.active = {
+          turn,
+          audioAttempted: false,
+          phase: "streaming",
+          unexpectedFinal: false,
+        };
+        await this.send(connection, { type: "activityStart" });
+      }
+      const active = this.active;
+      if (!active || this.connection !== connection) return;
+      while (this.connection === connection && turn.frames.length > 0) {
+        const frame = turn.frames.shift();
+        if (!frame) break;
+        const pcm = AudioCapture.float32FramesToPcm16([frame]);
+        const data = btoa(String.fromCharCode(...new Uint8Array(pcm)));
+        active.audioAttempted = true;
+        await this.send(connection, { type: "audio", data });
+      }
+      if (this.connection !== connection || !turn.ended) return;
+      if (active.phase === "streaming") {
+        active.phase = "ending";
+        await this.send(connection, { type: "activityEnd" });
+        if (this.connection !== connection) return;
+        active.phase = "awaitingFinal";
+        active.finalTimeout = setTimeout(() => this.disconnect(connection), FINAL_TIMEOUT_MS);
+      }
+      if (active.finalText !== undefined) this.finishTurn(connection, active);
+    } catch {
+      this.disconnect(connection);
+    }
+  }
+
+  private async connect(): Promise<boolean> {
+    const now = performance.now();
+    const connection: Connection = {
+      id: crypto.randomUUID(),
+      rotateAt: now + SESSION_LIMIT_MS - ROTATE_BEFORE_LIMIT_MS,
+      expiresAt: now + SESSION_LIMIT_MS,
+      expiry: undefined,
+      transcript: "",
+    };
+    this.connection = connection;
+    this.setExpiry(connection);
+    const events = new Channel<LiveEvent>((event) => this.handleEvent(connection, event));
+    try {
+      await invoke("gemini_live_open", {
+        sessionId: connection.id,
+        apiKey: this.options.apiKey,
+        language: this.options.language,
+        events,
+      });
+      return this.connection === connection;
+    } catch {
+      this.disconnect(connection);
+      return false;
+    } finally {
+      if (this.connection !== connection) await this.close(connection);
+    }
+  }
+
+  private send(connection: Connection, input: LiveInput): Promise<void> {
+    this.options.signal.throwIfAborted();
+    return invoke("gemini_live_send", { sessionId: connection.id, input });
+  }
+
+  private close(connection: Connection): Promise<void> {
+    return invoke<void>("gemini_live_close", { sessionId: connection.id }).catch(() => undefined);
+  }
+
+  private retryUnsent(turn: Turn): void {
+    if (turn.retried) {
+      this.queue.shift();
+      turn.frames.length = 0;
+      this.options.onError(
+        new Error("Gemini Live に接続できなかったため、今回の発話をスキップしました。"),
+      );
+    }
+    turn.retried = true;
+  }
+
+  private disconnect(connection: Connection): void {
+    if (this.connection !== connection) return;
+    this.connection = undefined;
+    clearTimeout(connection.expiry);
+    this.closing = this.close(connection);
+    const active = this.active;
+    if (active) {
+      clearTimeout(active.finalTimeout);
+      this.active = undefined;
+      if (!this.stopped && !this.options.signal.aborted && !active.audioAttempted) {
+        this.retryUnsent(active.turn);
+      } else {
+        this.queue.shift();
+        active.turn.frames.length = 0;
+      }
+      if (!this.stopped && !this.options.signal.aborted && active.audioAttempted) {
+        this.options.onError(
+          new Error("Gemini Live の発話結果を確定できませんでした。次の発話から再接続します。"),
+        );
+      }
+    }
+    this.schedule();
+  }
+
+  private setExpiry(connection: Connection): void {
+    clearTimeout(connection.expiry);
+    connection.expiry = setTimeout(
+      () => this.disconnect(connection),
+      Math.max(0, connection.expiresAt - performance.now()),
+    );
+  }
+
+  private handleEvent(connection: Connection, event: LiveEvent): void {
+    if (this.connection !== connection || this.options.signal.aborted) return;
+    if (event.type === "closed") {
+      this.disconnect(connection);
+      return;
+    }
+    if (event.type === "goAway") {
+      connection.rotateAt = performance.now();
+      connection.expiresAt = Math.min(
+        connection.expiresAt,
+        connection.rotateAt + (event.timeLeftMs ?? 5000),
+      );
+      this.setExpiry(connection);
+      if (!this.active) this.disconnect(connection);
+      return;
+    }
+
+    // Equal snapshots carry no new words and can be repeated by the server.
+    if (event.text && event.text === connection.transcript) return;
+    const active = this.active;
+    if (!active) {
+      this.disconnect(connection);
+    } else if (active.phase === "streaming" || !event.afterActivityEnd) {
+      active.unexpectedFinal = true;
+    } else {
+      if (active.finalText !== undefined && active.finalText !== event.text)
+        active.unexpectedFinal = true;
+      active.finalText = event.text;
+      this.schedule();
+    }
+  }
+
+  private removeActive(active: ActiveTurn): void {
+    clearTimeout(active.finalTimeout);
+    this.active = undefined;
+    this.queue.shift();
+  }
+
+  private finishTurn(connection: Connection, active: ActiveTurn): void {
+    const text = active.finalText ?? "";
+    const added = active.unexpectedFinal ? "" : appendedTranscript(connection.transcript, text);
+    this.removeActive(active);
+    if (!added) {
+      // Start with a fresh transcript after an edit, empty result, or ambiguous boundary.
+      this.disconnect(connection);
+      return;
+    }
+    connection.transcript = text;
+    this.options.onResult(added);
+  }
+}
+
+export async function openGeminiLiveRecognition(
+  options: RecognitionOptions,
+): Promise<{ stop: () => Promise<void> }> {
+  const { openInput, signal, readVolumeThreshold } = options;
+  const microphone = await openInput(signal);
+  signal.throwIfAborted();
+  microphone.resetPreprocessing();
+  const vad = new Vad();
+  const session = new LiveSession(options);
+  const preRollSamples = (vad.RECOGNITION_TARGET_DURATION_MS * DEFAULT_PCM_SAMPLE_RATE) / 1000;
+  let preRoll: Frame[] = [];
+  let bufferedSamples = 0;
+  let silentTail: Frame[] = [];
+  let speaking = false;
+  let turn: Turn | undefined;
+  let durationMs = 0;
+
+  vad.onSpeechStart(() => {
+    speaking = true;
+    durationMs = (bufferedSamples / DEFAULT_PCM_SAMPLE_RATE) * 1000;
+    turn = session.startTurn(preRoll);
+    preRoll = [];
+    bufferedSamples = 0;
+  });
+  vad.onSpeechEnd(() => {
+    speaking = false;
+    session.endTurn(turn);
+    turn = undefined;
+    silentTail = [];
+  });
+
+  const unsubscribe = microphone.subscribe((frame) => {
+    if (signal.aborted || !frame.length) return;
+    const wasSpeaking = speaking;
+    if (!wasSpeaking) {
+      preRoll.push(frame);
+      bufferedSamples += frame.length;
+      while (preRoll.length > 1) {
+        const first = preRoll[0];
+        if (!first || bufferedSamples - first.length < preRollSamples) break;
+        bufferedSamples -= first.length;
+        preRoll.shift();
+      }
+    }
+    const audible = vad.processFrame(frame, readVolumeThreshold?.());
+    if (!wasSpeaking) return;
+    durationMs += calculateFrameDurationMs(frame);
+    if (!audible) {
+      silentTail.push(frame);
+      return;
+    }
+    if (durationMs >= MAX_TURN_MS) {
+      session.endTurn(turn);
+      turn = session.startTurn([frame]);
+      durationMs = calculateFrameDurationMs(frame);
+    } else {
+      session.addFrames(turn, [...silentTail, frame]);
+    }
+    silentTail = [];
+  });
+
+  function stop(): Promise<void> {
+    unsubscribe();
+    vad.destroy();
+    signal.removeEventListener("abort", abort);
+    return session.stop();
+  }
+
+  const abort = () => void stop();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await finishBeforeAbort(microphone.resume(), signal);
+    signal.throwIfAborted();
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+  return { stop };
+}

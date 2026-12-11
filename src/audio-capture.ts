@@ -317,6 +317,10 @@ export class AudioCapture {
   }
 
   static float32FramesToPcm16Blob(frames: readonly Float32Array[]): Blob {
+    return new Blob([AudioCapture.float32FramesToPcm16(frames)], { type: "audio/l16;rate=16000" });
+  }
+
+  static float32FramesToPcm16(frames: readonly Float32Array[]): ArrayBuffer {
     const totalLength = frames.reduce((sum, frame) => sum + frame.length, 0);
     const buffer = new ArrayBuffer(totalLength * 2);
     const view = new DataView(buffer);
@@ -331,6 +335,6 @@ export class AudioCapture {
       }
     }
 
-    return new Blob([buffer], { type: "audio/l16;rate=16000" });
+    return buffer;
   }
 }

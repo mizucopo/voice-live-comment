@@ -1,4 +1,7 @@
-use crate::jev::{self, Engine, ScoreError, ScoreRequest};
+use crate::{
+    gemini_live::{self, ProbeError},
+    jev::{self, Engine, ScoreError, ScoreRequest},
+};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tauri_plugin_http::reqwest::{self, Response, StatusCode};
@@ -6,7 +9,6 @@ use url::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_METADATA_BYTES: usize = 64 * 1024;
-const GOOGLE_DISCOVERY: &str = "https://speech.googleapis.com/$discovery/rest?version=v1";
 const GROK_KEY_INFO: &str = "https://api.x.ai/v1/api-key";
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
@@ -20,7 +22,8 @@ pub enum Auth {
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Service {
-    Google,
+    #[serde(rename = "gemini-live")]
+    GeminiLive,
     Grok,
     Score,
     Gemini,
@@ -32,7 +35,7 @@ impl Service {
 
     pub fn index(self) -> usize {
         match self {
-            Self::Google => 0,
+            Self::GeminiLive => 0,
             Self::Grok => 1,
             Self::Score => 2,
             Self::Gemini => 3,
@@ -48,7 +51,8 @@ impl Service {
     rename_all_fields = "camelCase"
 )]
 pub enum Config {
-    Google {
+    #[serde(rename = "gemini-live")]
+    GeminiLive {
         api_key: String,
     },
     Grok {
@@ -71,7 +75,7 @@ pub enum Config {
 impl Config {
     pub fn service(&self) -> Service {
         match self {
-            Self::Google { .. } => Service::Google,
+            Self::GeminiLive { .. } => Service::GeminiLive,
             Self::Grok { .. } => Service::Grok,
             Self::Score { .. } => Service::Score,
             Self::Gemini { .. } => Service::Gemini,
@@ -81,7 +85,7 @@ impl Config {
 
     pub fn normalized(self) -> Self {
         match self {
-            Self::Google { api_key } => Self::Google {
+            Self::GeminiLive { api_key } => Self::GeminiLive {
                 api_key: api_key.trim().into(),
             },
             Self::Grok { api_key } => Self::Grok {
@@ -141,48 +145,32 @@ impl TestResult {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ProbeKind {
-    GoogleDiscovery,
-    GrokKey,
-}
-
 struct Probe<'a> {
-    kind: ProbeKind,
     url: Url,
-    key: Option<&'a str>,
+    key: &'a str,
 }
 
 impl<'a> Probe<'a> {
-    fn new(config: &'a Config) -> Result<Self, TestResult> {
-        let from_url = |value| Url::parse(value).map_err(|_| TestResult::InvalidSettings);
-        let (kind, url, key) = match config {
-            Config::Google { api_key } if !api_key.is_empty() => (
-                ProbeKind::GoogleDiscovery,
-                from_url(GOOGLE_DISCOVERY)?,
-                None,
-            ),
-            Config::Grok { api_key } if !api_key.is_empty() => (
-                ProbeKind::GrokKey,
-                from_url(GROK_KEY_INFO)?,
-                Some(api_key.as_str()),
-            ),
-            _ => return Err(TestResult::InvalidSettings),
-        };
-        Ok(Self { kind, url, key })
+    fn new(key: &'a str) -> Result<Self, TestResult> {
+        if key.is_empty() {
+            return Err(TestResult::InvalidSettings);
+        }
+        let url = Url::parse(GROK_KEY_INFO).map_err(|_| TestResult::InvalidSettings)?;
+        Ok(Self { url, key })
     }
 
     async fn run(self, client: &reqwest::Client) -> Result<TestResult, TestResult> {
-        let mut request = client.get(self.url);
-        if let Some(key) = self.key {
-            request = request.bearer_auth(key);
-        }
-        let response = request.send().await.map_err(request_error)?;
+        let response = client
+            .get(self.url)
+            .bearer_auth(self.key)
+            .send()
+            .await
+            .map_err(request_error)?;
         let status = response.status();
-        if self.key.is_some()
-            && (matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-                || (matches!(self.kind, ProbeKind::GrokKey) && status == StatusCode::BAD_REQUEST))
-        {
+        if matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST
+        ) {
             return Ok(TestResult::AuthenticationFailed);
         }
 
@@ -190,16 +178,11 @@ impl<'a> Probe<'a> {
             return Ok(TestResult::ConnectionFailed);
         }
 
-        match self.kind {
-            ProbeKind::GoogleDiscovery => Ok(TestResult::Connected),
-            ProbeKind::GrokKey => {
-                let info: GrokKey = metadata(response).await?;
-                if info.api_key_blocked || info.api_key_disabled || info.team_blocked {
-                    Ok(TestResult::AuthenticationFailed)
-                } else {
-                    Ok(TestResult::Authenticated)
-                }
-            }
+        let info: GrokKey = metadata(response).await?;
+        if info.api_key_blocked || info.api_key_disabled || info.team_blocked {
+            Ok(TestResult::AuthenticationFailed)
+        } else {
+            Ok(TestResult::Authenticated)
         }
     }
 }
@@ -234,7 +217,15 @@ fn request_error(error: reqwest::Error) -> TestResult {
 
 pub async fn check(config: &Config) -> TestResult {
     match config {
-        Config::Google { .. } | Config::Grok { .. } => check_recognition(config).await,
+        Config::GeminiLive { api_key } => match gemini_live::verify(api_key).await {
+            Ok(()) => TestResult::Authenticated,
+            Err(ProbeError::InvalidSettings) => TestResult::InvalidSettings,
+            Err(ProbeError::AuthenticationFailed) => TestResult::AuthenticationFailed,
+            Err(ProbeError::Timeout) => TestResult::Timeout,
+            Err(ProbeError::RateLimited) => TestResult::RateLimited,
+            Err(ProbeError::ConnectionFailed) => TestResult::ConnectionFailed,
+        },
+        Config::Grok { api_key } => check_grok(api_key).await,
         Config::Score {
             endpoint,
             model,
@@ -253,8 +244,8 @@ pub async fn check(config: &Config) -> TestResult {
     }
 }
 
-async fn check_recognition(config: &Config) -> TestResult {
-    let probe = match Probe::new(config) {
+async fn check_grok(api_key: &str) -> TestResult {
+    let probe = match Probe::new(api_key) {
         Ok(probe) => probe,
         Err(result) => return result,
     };
@@ -338,22 +329,12 @@ mod tests {
     }
 
     #[test]
-    fn uses_only_fixed_free_metadata_endpoints_for_supported_providers() {
-        let google = Config::Google {
-            api_key: "google-secret".into(),
-        };
-        let probe = Probe::new(&google).unwrap();
-        assert_eq!(probe.url.as_str(), GOOGLE_DISCOVERY);
-        assert_eq!(probe.key, None);
-
-        let grok = Config::Grok {
-            api_key: "grok-secret".into(),
-        };
-        let probe = Probe::new(&grok).unwrap();
+    fn uses_the_fixed_grok_key_metadata_endpoint() {
+        let probe = Probe::new("grok-secret").unwrap();
         assert_eq!(probe.url.as_str(), GROK_KEY_INFO);
-        assert_eq!(probe.key, Some("grok-secret"));
+        assert_eq!(probe.key, "grok-secret");
 
-        let missing = Config::Google {
+        let missing = Config::Grok {
             api_key: String::new(),
         };
         assert_eq!(
@@ -454,23 +435,20 @@ mod tests {
     fn requires_provider_authentication_evidence_and_rejects_disabled_grok_keys() {
         let cases = [
             (
-                ProbeKind::GrokKey,
                 r#"{"api_key_blocked":false,"api_key_disabled":false,"team_blocked":false}"#,
                 TestResult::Authenticated,
             ),
             (
-                ProbeKind::GrokKey,
                 r#"{"api_key_blocked":false,"api_key_disabled":true,"team_blocked":false}"#,
                 TestResult::AuthenticationFailed,
             ),
-            (ProbeKind::GrokKey, "OK", TestResult::ConnectionFailed),
+            ("OK", TestResult::ConnectionFailed),
         ];
-        for (kind, response, expected) in cases {
+        for (response, expected) in cases {
             let (url, server) = mock_api("200 OK", String::new(), response);
             let probe = Probe {
-                kind,
                 url,
-                key: Some("fixture-key"),
+                key: "fixture-key",
             };
             let client = jev::client(true, TIMEOUT).unwrap();
             assert_eq!(

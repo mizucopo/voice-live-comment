@@ -91,7 +91,7 @@ const provider = element<HTMLSelectElement>("#provider");
 const providerStatus = element("#provider-status");
 const languageField = element("#language-field");
 const wordBoostField = element("#word-boost-field");
-const googleOption = element<HTMLOptionElement>('#provider option[value="google"]');
+const geminiLiveOption = element<HTMLOptionElement>('#provider option[value="gemini-live"]');
 const grokOption = element<HTMLOptionElement>('#provider option[value="grok"]');
 const appleOption = element<HTMLOptionElement>('#provider option[value="apple"]');
 const windowsOption = element<HTMLOptionElement>('#provider option[value="windows"]');
@@ -1070,8 +1070,8 @@ async function populateMicrophones(): Promise<void> {
 }
 
 function cloudKey(name: string, settings = appSettings.recognition): string {
-  const { googleKey, googleVerification, grokKey, grokVerification } = settings;
-  if (name === "google" && googleVerification) return googleKey;
+  const { geminiKey, geminiLiveVerification, grokKey, grokVerification } = settings;
+  if (name === "gemini-live" && geminiLiveVerification === "authenticated") return geminiKey;
   if (name === "grok" && grokVerification) return grokKey;
   return "";
 }
@@ -1079,10 +1079,14 @@ function cloudKey(name: string, settings = appSettings.recognition): string {
 function restoreProvider(): void {
   const savedProvider = localStorage.getItem(provider.id);
   if (!savedProvider) return;
-  const option = [googleOption, grokOption, appleOption, windowsOption].find(
+  const option = [geminiLiveOption, grokOption, appleOption, windowsOption].find(
     ({ value }) => value === savedProvider,
   );
-  if (!option) {
+  if (savedProvider === "google") {
+    localStorage.removeItem(provider.id);
+    unavailableProviderMessage =
+      "Gemini API キーの疎通テストを実行し、Gemini Transcribe Live 1 を選んでください。";
+  } else if (!option) {
     unavailableProviderMessage = "保存した音声認識サービスを利用できません。";
   } else if (option.parentElement !== provider) {
     unavailableProviderMessage = `この OS では、保存した ${option.text} を利用できません。`;
@@ -1101,7 +1105,7 @@ function updateRecognitionControls(): void {
   microphone.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
   provider.disabled = !idle || acquiringRecognitionSettings || providerEditingBlocked;
   refreshMics.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
-  for (const option of [googleOption, grokOption]) {
+  for (const option of [geminiLiveOption, grokOption]) {
     const verified = Boolean(cloudKey(option.value, dialogRecognitionSettings));
     option.disabled = !verified;
     if (idle && !verified && provider.value === option.value) {
@@ -1118,7 +1122,7 @@ function updateRecognitionControls(): void {
   const unsupported = appleModel?.type === "unsupported";
   const needsSelection = idle && selectedProvider === "";
   const modelUnavailable = idle && appleSelected && appleModel?.type !== "ready";
-  languageField.hidden = selectedProvider !== "google" && selectedProvider !== "grok";
+  languageField.hidden = selectedProvider !== "gemini-live" && selectedProvider !== "grok";
   wordBoostField.hidden = selectedProvider !== "grok";
   showMessage(providerStatus, unavailableProviderMessage);
   appleOption.disabled = !appleModel || unsupported;
@@ -1221,7 +1225,7 @@ async function toggleRecognition(): Promise<void> {
 async function startRecognition(): Promise<void> {
   const selectedProvider = provider.value;
   if (
-    selectedProvider !== "google" &&
+    selectedProvider !== "gemini-live" &&
     selectedProvider !== "grok" &&
     selectedProvider !== "apple"
   ) {
