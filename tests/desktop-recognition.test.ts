@@ -351,6 +351,7 @@ describe("DesktopRecognition", () => {
 
 type LiveEvent =
   | { type: "final"; text: string; afterActivityEnd: boolean }
+  | { type: "turnComplete"; afterActivityEnd: boolean }
   | { type: "closed" }
   | { type: "goAway"; timeLeftMs: number };
 
@@ -472,6 +473,7 @@ describe("Gemini Transcribe Live 1", () => {
     await live.play(0.2, 5);
     await live.end();
     await live.final("ヤグラに乗ります。");
+    await vi.advanceTimersByTimeAsync(4000);
     await live.final("ヤグラに乗ります。ボトルガイザーを使います。");
     expect(live.sessions).toHaveLength(1);
     expect(live.callbacks.onResult.mock.calls).toEqual([
@@ -506,6 +508,35 @@ describe("Gemini Transcribe Live 1", () => {
       ["次は左に行きます。"],
     ]);
     expect(live.sessions).toHaveLength(4);
+    await live.recognition.close();
+  });
+
+  it("完了通知が文字起こしより先に届く場合と、追記がない場合を処理する", async () => {
+    const live = await startLive();
+    const say = async () => {
+      await live.play(0.2, 5);
+      await live.end();
+    };
+    await say();
+    live.sessions[0]?.emit({ type: "turnComplete", afterActivityEnd: true });
+    await vi.advanceTimersByTimeAsync(700);
+    await live.final("ボトルガイザーを使います。");
+    expect(live.callbacks.onResult).toHaveBeenCalledOnce();
+
+    await say();
+    await live.final("ボトルガイザーを使います。");
+    live.sessions[0]?.emit({ type: "turnComplete", afterActivityEnd: true });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(live.closed).toEqual([live.sessions[0]?.id]);
+    expect(live.callbacks.onResult).toHaveBeenCalledOnce();
+
+    await say();
+    await live.final("次はヤグラに乗ります。");
+    expect(live.callbacks.onResult.mock.calls).toEqual([
+      ["ボトルガイザーを使います。"],
+      ["次はヤグラに乗ります。"],
+    ]);
+    expect(live.callbacks.onError).not.toHaveBeenCalled();
     await live.recognition.close();
   });
 

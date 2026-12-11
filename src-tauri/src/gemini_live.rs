@@ -119,6 +119,9 @@ pub enum Event {
         text: String,
         after_activity_end: bool,
     },
+    TurnComplete {
+        after_activity_end: bool,
+    },
     GoAway {
         time_left_ms: Option<u64>,
     },
@@ -140,6 +143,8 @@ struct ServerMessage {
 #[serde(rename_all = "camelCase")]
 struct Content {
     input_transcription: Option<Transcription>,
+    turn_complete: Option<bool>,
+    generation_complete: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -169,6 +174,13 @@ fn go_away_time(time_left: &str) -> Option<u64> {
 
 impl ServerMessage {
     fn events(self, after_activity_end: bool) -> impl Iterator<Item = Event> {
+        let complete = self
+            .server_content
+            .as_ref()
+            .is_some_and(|content| {
+                content.turn_complete == Some(true) || content.generation_complete == Some(true)
+            })
+            .then_some(Event::TurnComplete { after_activity_end });
         let final_text = self
             .server_content
             .and_then(|content| content.input_transcription)
@@ -180,7 +192,7 @@ impl ServerMessage {
         let go_away = self.go_away.map(|go_away| Event::GoAway {
             time_left_ms: go_away.time_left.as_deref().and_then(go_away_time),
         });
-        final_text.into_iter().chain(go_away)
+        final_text.into_iter().chain(complete).chain(go_away)
     }
 }
 
@@ -500,7 +512,7 @@ mod tests {
                 .next(),
             None
         );
-        server.send(Message::text(r#"{"serverContent":{"inputTranscription":{"text":"確定した文"}},"goAway":{"timeLeft":"2.250s"}}"#)).await.unwrap();
+        server.send(Message::text(r#"{"serverContent":{"inputTranscription":{"text":"確定した文"},"turnComplete":true},"goAway":{"timeLeft":"2.250s"}}"#)).await.unwrap();
         assert_eq!(
             read_server_message(&mut client)
                 .await
@@ -510,6 +522,9 @@ mod tests {
             vec![
                 Event::Final {
                     text: "確定した文".into(),
+                    after_activity_end: true,
+                },
+                Event::TurnComplete {
                     after_activity_end: true,
                 },
                 Event::GoAway {

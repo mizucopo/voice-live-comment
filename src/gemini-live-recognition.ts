@@ -6,6 +6,7 @@ import { Vad } from "./vad.js";
 
 type LiveEvent =
   | { type: "final"; text: string; afterActivityEnd: boolean }
+  | { type: "turnComplete"; afterActivityEnd: boolean }
   | { type: "goAway"; timeLeftMs: number | null }
   | { type: "closed"; message: string };
 
@@ -35,12 +36,14 @@ type ActiveTurn = {
   unexpectedFinal: boolean;
   finalText?: string;
   finalTimeout?: ReturnType<typeof setTimeout>;
+  noNewTextTimeout?: ReturnType<typeof setTimeout>;
 };
 
 const SESSION_LIMIT_MS = 10 * 60_000;
 const ROTATE_BEFORE_LIMIT_MS = 60_000;
 const MAX_TURN_MS = 30_000;
 const FINAL_TIMEOUT_MS = 15_000;
+const NO_NEW_TEXT_WAIT_MS = 3000;
 const MAX_QUEUED_TURNS = 4;
 
 type RecognitionOptions = {
@@ -256,6 +259,7 @@ class LiveSession {
     clearTimeout(connection.expiry);
     this.closing = this.close(connection);
     clearTimeout(this.active?.finalTimeout);
+    clearTimeout(this.active?.noNewTextTimeout);
     this.schedule();
   }
 
@@ -284,14 +288,33 @@ class LiveSession {
       return;
     }
 
-    // Equal snapshots carry no new words and can be repeated by the server.
-    if (event.text && event.text === connection.transcript) return;
     const active = this.active;
+    if (event.type === "turnComplete") {
+      // Completion signals and the final transcript can arrive in either order.
+      if (
+        active &&
+        active.phase !== "streaming" &&
+        event.afterActivityEnd &&
+        !active.noNewTextTimeout &&
+        active.finalText === undefined
+      ) {
+        active.noNewTextTimeout = setTimeout(() => {
+          active.finalText ??= "";
+          this.schedule();
+        }, NO_NEW_TEXT_WAIT_MS);
+      }
+      return;
+    }
+
+    // A repeat of the previous snapshot does not prove that this turn finished.
+    if (event.text && event.text === connection.transcript) return;
+
     if (!active) {
       this.disconnect(connection);
     } else if (active.phase === "streaming" || !event.afterActivityEnd) {
       active.unexpectedFinal = true;
     } else {
+      clearTimeout(active.noNewTextTimeout);
       if (active.finalText !== undefined && active.finalText !== event.text)
         active.unexpectedFinal = true;
       active.finalText = event.text;
@@ -301,6 +324,7 @@ class LiveSession {
 
   private removeActive(active: ActiveTurn): void {
     clearTimeout(active.finalTimeout);
+    clearTimeout(active.noNewTextTimeout);
     this.active = undefined;
     this.queue.shift();
     active.turn.frames.length = 0;
