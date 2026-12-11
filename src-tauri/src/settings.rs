@@ -120,12 +120,15 @@ struct BannedUserView {
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Credentials {
-    google: Credential,
+    // Keep the old key available to installed versions that still support Google Cloud STT.
+    #[serde(rename = "google", skip_serializing_if = "Option::is_none")]
+    legacy_google: Option<Credential>,
     grok: Credential,
     score: Credential,
     score_endpoint: Option<String>,
     score_verified_model: Option<String>,
     gemini: Credential,
+    gemini_live_verification: Option<Verification>,
     openai: Credential,
 }
 
@@ -222,8 +225,8 @@ impl From<Legacy> for Preferences {
 pub struct RecognitionInput {
     #[serde(flatten)]
     values: Recognition,
-    google_key: String,
-    grok_key: String,
+    gemini_key: Option<String>,
+    grok_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -253,9 +256,9 @@ pub struct Snapshot {
 struct RecognitionView {
     #[serde(flatten)]
     values: Recognition,
-    google_key: String,
+    gemini_key: String,
     grok_key: String,
-    google_verification: Option<Verification>,
+    gemini_live_verification: Option<Verification>,
     grok_verification: Option<Verification>,
 }
 
@@ -543,10 +546,22 @@ impl SettingsData {
     ) -> Result<T, String> {
         let _write_lock = lock_preferences(path)?;
         let previous_score = self.score_view();
+        let previous_gemini_key = self
+            .credentials
+            .as_ref()
+            .map(|saved| saved.gemini.key.clone());
         self.preferences = None;
         self.credentials = None;
         self.initialize(path, vault, legacy)?;
         self.refresh_scoring(previous_score);
+        if previous_gemini_key.as_deref()
+            != self
+                .credentials
+                .as_ref()
+                .map(|saved| saved.gemini.key.as_str())
+        {
+            self.discard_gemini_tests();
+        }
         action(self, path, vault)
     }
 
@@ -587,11 +602,19 @@ impl SettingsData {
         &mut self,
         path: &Path,
         vault: &impl Vault,
-        preferences: Preferences,
-        credentials: Credentials,
+        mut preferences: Preferences,
+        mut credentials: Credentials,
     ) -> Result<Snapshot, String> {
         let previous_score = self.score_view();
         let previous_credentials = self.credential_values();
+        let gemini_key_changed = previous_credentials.gemini.key != credentials.gemini.key;
+        if gemini_key_changed {
+            credentials.gemini.verification = None;
+            credentials.gemini_live_verification = None;
+            if preferences.score.engine == Engine::Gemini {
+                preferences.score.enabled = false;
+            }
+        }
         let changed_credentials = previous_credentials != credentials;
         let staged = if &preferences != self.preferences()? {
             Some(staged_preferences(path, &preferences).map_err(|_| STORE_ERROR.to_owned())?)
@@ -614,6 +637,9 @@ impl SettingsData {
         self.preferences = Some(preferences);
         if changed_credentials {
             self.credentials = Some(credentials);
+        }
+        if gemini_key_changed {
+            self.discard_gemini_tests();
         }
         self.refresh_scoring(previous_score);
         self.snapshot()
@@ -645,9 +671,9 @@ impl SettingsData {
         Ok(Snapshot {
             recognition: RecognitionView {
                 values: preferences.recognition.clone(),
-                google_key: credentials.google.key,
+                gemini_key: credentials.gemini.key,
                 grok_key: credentials.grok.key,
-                google_verification: credentials.google.verification,
+                gemini_live_verification: credentials.gemini_live_verification,
                 grok_verification: credentials.grok.verification,
             },
             score,
@@ -674,6 +700,11 @@ impl SettingsData {
     fn begin_test(&mut self, config: Config) -> Result<u32, String> {
         let service = config.service();
         if self.inactive_scoring_service(service)? {
+            return Err(STALE_TEST.into());
+        }
+        if let Config::GeminiLive { api_key } | Config::Gemini { api_key } = &config
+            && !self.has_gemini_key(api_key)
+        {
             return Err(STALE_TEST.into());
         }
         if self.slot(service).running {
@@ -707,9 +738,22 @@ impl SettingsData {
         slot.accepted = None;
     }
 
+    fn discard_gemini_tests(&mut self) {
+        self.discard_test(Service::GeminiLive);
+        self.discard_test(Service::Gemini);
+    }
+
+    fn has_gemini_key(&self, key: &str) -> bool {
+        !key.is_empty()
+            && self
+                .credentials
+                .as_ref()
+                .is_some_and(|saved| saved.gemini.key == key)
+    }
+
     fn inactive_scoring_service(&self, service: Service) -> Result<bool, String> {
         Ok(match service {
-            Service::Google | Service::Grok => false,
+            Service::GeminiLive | Service::Grok => false,
             _ => service != scoring_service(self.preferences()?.score.engine),
         })
     }
@@ -740,8 +784,11 @@ impl SettingsData {
         let mut credentials = self.credential_values();
         let score = &mut preferences.score;
         let matches_saved = match &config {
-            Config::Google { api_key } if &credentials.google.key == api_key => {
-                credentials.google.verification = verification;
+            Config::GeminiLive { api_key } => {
+                if !self.has_gemini_key(api_key) {
+                    return Err(STALE_TEST.into());
+                }
+                credentials.gemini_live_verification = verification;
                 true
             }
             Config::Grok { api_key } if &credentials.grok.key == api_key => {
@@ -797,7 +844,7 @@ impl SettingsData {
         &mut self,
         path: &Path,
         vault: &impl Vault,
-        mut input: RecognitionInput,
+        input: RecognitionInput,
         save_keys: bool,
     ) -> Result<Snapshot, String> {
         if save_keys && self.credentials.is_none() {
@@ -805,11 +852,20 @@ impl SettingsData {
         }
         let mut preferences = self.preferences()?.clone();
         let mut credentials = self.credential_values();
-        input.google_key = input.google_key.trim().into();
-        input.grok_key = input.grok_key.trim().into();
-        let keys_changed = save_keys
-            && (input.google_key != credentials.google.key
-                || input.grok_key != credentials.grok.key);
+        let gemini_key = input
+            .gemini_key
+            .filter(|_| save_keys)
+            .map(|key| key.trim().to_owned());
+        let grok_key = input
+            .grok_key
+            .filter(|_| save_keys)
+            .map(|key| key.trim().to_owned());
+        let keys_changed = gemini_key
+            .as_ref()
+            .is_some_and(|key| *key != credentials.gemini.key)
+            || grok_key
+                .as_ref()
+                .is_some_and(|key| *key != credentials.grok.key);
         if self.recognition_active
             && (keys_changed
                 || input.values.threshold != preferences.recognition.threshold
@@ -819,26 +875,21 @@ impl SettingsData {
             return Err("音声認識を停止してから設定を変更してください。".into());
         }
         preferences.recognition = input.values;
-        if !save_keys {
-            return self.commit(path, vault, preferences, credentials);
+        if let Some(key) = gemini_key {
+            credentials.gemini.key = key;
         }
-        let google = Config::Google {
-            api_key: input.google_key.clone(),
+        let Some(grok_key) = grok_key else {
+            return self.commit(path, vault, preferences, credentials);
         };
         let grok = Config::Grok {
-            api_key: input.grok_key.clone(),
+            api_key: grok_key.clone(),
         };
-        for (config, key, saved) in [
-            (&google, input.google_key, &mut credentials.google),
-            (&grok, input.grok_key, &mut credentials.grok),
-        ] {
-            let old_verification = saved.verification.filter(|_| saved.key == key);
-            saved.verification = self.accepted(config).unwrap_or(old_verification);
-            saved.key = key;
-        }
+        let saved = &mut credentials.grok;
+        let old_verification = saved.verification.filter(|_| saved.key == grok_key);
+        saved.verification = self.accepted(&grok).unwrap_or(old_verification);
+        saved.key = grok_key;
         let result = self.commit(path, vault, preferences, credentials);
         if result.is_ok() {
-            self.consume_accepted(&google);
             self.consume_accepted(&grok);
         }
         result
@@ -874,7 +925,14 @@ impl SettingsData {
         }
 
         match score.engine {
-            Engine::Gemini => credentials.gemini.key = api_key.unwrap_or(credentials.gemini.key),
+            Engine::Gemini => {
+                if let Some(key) = api_key {
+                    if self.recognition_active && key != credentials.gemini.key {
+                        return Err("音声認識を停止してから設定を変更してください。".into());
+                    }
+                    credentials.gemini.key = key;
+                }
+            }
             Engine::Openai => credentials.openai.key = api_key.unwrap_or(credentials.openai.key),
             Engine::TypeSafe => {
                 let endpoint = input.endpoint.trim();
@@ -1394,11 +1452,11 @@ mod tests {
         }
     }
 
-    fn recognition(google_key: &str, grok_key: &str) -> RecognitionInput {
+    fn recognition(gemini_key: &str, grok_key: &str) -> RecognitionInput {
         RecognitionInput {
             values: Recognition::default(),
-            google_key: google_key.into(),
-            grok_key: grok_key.into(),
+            gemini_key: Some(gemini_key.into()),
+            grok_key: Some(grok_key.into()),
         }
     }
 
@@ -1766,87 +1824,147 @@ mod tests {
     }
 
     #[test]
-    fn verifies_providers_independently_and_restores_only_matching_secrets() {
+    fn gemini_live_and_scoring_share_one_key_and_verify_independently() {
         let mut fixture = Fixture::new();
-        let google = Config::Google {
-            api_key: "google-test-key".into(),
+        let live = Config::GeminiLive {
+            api_key: "gemini-key".into(),
+        };
+        let scoring = Config::Gemini {
+            api_key: "gemini-key".into(),
         };
         let grok = Config::Grok {
-            api_key: "grok-test-key".into(),
+            api_key: "grok-key".into(),
         };
-        let draft = fixture.accept(google.clone(), TestResult::Connected);
-        assert!(draft.recognition.google_key.is_empty());
-        assert_eq!(draft.recognition.google_verification, None);
-        let stored = fixture
-            .data
-            .save_recognition(
-                &fixture.path,
-                &fixture.vault,
-                recognition("google-test-key", "grok-test-key"),
-                true,
-            )
-            .unwrap();
-        assert_eq!(
-            stored.recognition.google_verification,
-            Some(Verification::Connected)
-        );
-        assert_eq!(stored.recognition.grok_verification, None);
-        assert_eq!(stored.score.verification, None);
-        let id = fixture.data.begin_test(google.clone()).unwrap();
-        assert!(fixture.data.begin_test(google.clone()).is_err());
-        fixture.data.discard_test(Service::Google);
+        assert!(fixture.data.begin_test(live.clone()).is_err());
         fixture
             .data
-            .finish_test(Service::Google, id, TestResult::ConnectionFailed);
-        assert!(
-            fixture
-                .data
-                .accept_test(&fixture.path, &fixture.vault, google.clone(), id)
-                .is_err()
-        );
-        fixture.accept(grok, TestResult::AuthenticationFailed);
-        assert_eq!(
-            fixture.restart().recognition.google_verification,
-            Some(Verification::Connected)
-        );
-        assert_eq!(
-            fixture
-                .data
-                .snapshot()
-                .unwrap()
-                .recognition
-                .grok_verification,
-            None
-        );
-        let changed = fixture
-            .data
             .save_recognition(
                 &fixture.path,
                 &fixture.vault,
-                recognition("changed-key", ""),
+                recognition("gemini-key", "grok-key"),
                 true,
             )
             .unwrap();
-        assert_eq!(changed.recognition.google_verification, None);
-        assert!(changed.recognition.grok_key.is_empty());
+        let checked = fixture.accept(live.clone(), TestResult::Authenticated);
+        assert_eq!(
+            checked.recognition.gemini_live_verification,
+            Some(Verification::Authenticated)
+        );
+        assert_eq!(checked.score.verification, None);
+        assert_eq!(checked.recognition.grok_verification, None);
+        fixture.accept(grok, TestResult::Authenticated);
+
+        let selected = fixture
+            .data
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Gemini)
+            .unwrap();
+        assert_eq!(selected.score.api_key, selected.recognition.gemini_key);
+        assert_eq!(selected.score.verification, None);
+        let checked = fixture.accept(scoring.clone(), TestResult::AuthenticationFailed);
+        assert_eq!(
+            checked.recognition.gemini_live_verification,
+            Some(Verification::Authenticated)
+        );
+        assert_eq!(checked.score.verification, None);
+        fixture.accept(scoring.clone(), TestResult::Authenticated);
+        let stored = fixture.restart();
+        assert_eq!(
+            stored.recognition.gemini_live_verification,
+            Some(Verification::Authenticated)
+        );
+        assert_eq!(stored.score.verification, Some(Verification::Authenticated));
+        assert_eq!(
+            stored.recognition.grok_verification,
+            Some(Verification::Authenticated)
+        );
+
+        let live_test = fixture.data.begin_test(live.clone()).unwrap();
+        let score_test = fixture.data.begin_test(scoring.clone()).unwrap();
+        let mut input = recognition("changed-key", "");
+        input.grok_key = None;
+        let changed = fixture
+            .data
+            .save_recognition(&fixture.path, &fixture.vault, input, true)
+            .unwrap();
+        assert_eq!(changed.recognition.gemini_live_verification, None);
+        assert_eq!(changed.score.verification, None);
+        assert_eq!(changed.score.api_key, "changed-key");
+        assert_eq!(changed.recognition.grok_key, "grok-key");
+        assert_eq!(
+            changed.recognition.grok_verification,
+            Some(Verification::Authenticated)
+        );
         let reverted = fixture
             .data
             .save_recognition(
                 &fixture.path,
                 &fixture.vault,
-                recognition("google-test-key", ""),
+                recognition("gemini-key", "grok-key"),
                 true,
             )
             .unwrap();
-        assert_eq!(reverted.recognition.google_verification, None);
-        fixture.accept(google, TestResult::Connected);
-        let removed = fixture
+        assert_eq!(reverted.recognition.gemini_live_verification, None);
+        assert_eq!(reverted.score.verification, None);
+        for (config, id) in [(live, live_test), (scoring, score_test)] {
+            fixture
+                .data
+                .finish_test(config.service(), id, TestResult::Authenticated);
+            assert!(
+                fixture
+                    .data
+                    .accept_test(&fixture.path, &fixture.vault, config, id)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_the_legacy_google_key_and_retains_existing_gemini_scoring_verification() {
+        let mut fixture = Fixture::new();
+        fixture.vault.credentials.replace(
+            serde_json::from_value(serde_json::json!({
+                "google": {"key": "legacy-google-key", "verification": "connected"},
+                "gemini": {"key": "scoring-key", "verification": "authenticated"}
+            }))
+            .unwrap(),
+        );
+        fixture.restart();
+        let selected = fixture
             .data
-            .save_recognition(&fixture.path, &fixture.vault, recognition("", ""), true)
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Gemini)
             .unwrap();
-        assert!(removed.recognition.google_key.is_empty());
-        assert_eq!(removed.recognition.google_verification, None);
-        assert!(*fixture.vault.credentials.borrow() == Credentials::default());
+        assert_eq!(selected.score.api_key, "scoring-key");
+        assert_eq!(selected.recognition.gemini_key, "scoring-key");
+        assert_eq!(
+            selected.score.verification,
+            Some(Verification::Authenticated)
+        );
+        assert_eq!(selected.recognition.gemini_live_verification, None);
+        assert!(
+            !serde_json::to_string(&selected)
+                .unwrap()
+                .contains("legacy-google-key")
+        );
+        assert!(
+            fixture
+                .data
+                .begin_test(Config::GeminiLive {
+                    api_key: "legacy-google-key".into()
+                })
+                .is_err()
+        );
+        fixture
+            .data
+            .save_recognition(
+                &fixture.path,
+                &fixture.vault,
+                recognition("new-gemini-key", ""),
+                true,
+            )
+            .unwrap();
+        let stored = serde_json::to_value(&*fixture.vault.credentials.borrow()).unwrap();
+        assert_eq!(stored["google"]["key"], "legacy-google-key");
+        assert_eq!(stored["gemini"]["key"], "new-gemini-key");
     }
 
     #[test]
@@ -1913,7 +2031,7 @@ mod tests {
     #[test]
     fn saves_only_the_threshold_during_recognition_and_restores_it() {
         let mut fixture = Fixture::new();
-        let mut initial = recognition("google-key", "grok-key");
+        let mut initial = recognition("gemini-key", "grok-key");
         initial.values.language = "en-US".into();
         fixture
             .data
@@ -1927,14 +2045,14 @@ mod tests {
         assert!(saved.recognition_active);
         assert_eq!(saved.recognition.values.threshold, "0.00");
         assert_eq!(saved.recognition.values.language, "en-US");
-        assert_eq!(saved.recognition.google_key, "google-key");
+        assert_eq!(saved.recognition.gemini_key, "gemini-key");
         assert!(
             fixture
                 .data
                 .save_recognition_threshold(&fixture.path, &fixture.vault, 21)
                 .is_err()
         );
-        let mut changed = recognition("google-key", "grok-key");
+        let mut changed = recognition("gemini-key", "grok-key");
         changed.values.threshold = "0.00".into();
         assert!(
             fixture
@@ -2315,7 +2433,7 @@ mod tests {
             .save_recognition(
                 &fixture.path,
                 &fixture.vault,
-                recognition("saved-google-key", "saved-grok-key"),
+                recognition("saved-gemini-key", "saved-grok-key"),
                 true,
             )
             .unwrap();
@@ -2334,7 +2452,7 @@ mod tests {
             .data
             .save_recognition(&fixture.path, &fixture.vault, details, false)
             .unwrap();
-        assert_eq!(populated.recognition.google_key, "saved-google-key");
+        assert_eq!(populated.recognition.gemini_key, "saved-gemini-key");
         assert_eq!(populated.recognition.grok_key, "saved-grok-key");
 
         fixture.vault.unavailable = true;
@@ -2364,7 +2482,7 @@ mod tests {
             .unwrap();
         fixture.vault.unavailable = false;
         let restored = fixture.restart();
-        assert_eq!(restored.recognition.google_key, "saved-google-key");
+        assert_eq!(restored.recognition.gemini_key, "saved-gemini-key");
         assert_eq!(restored.recognition.grok_key, "saved-grok-key");
         assert_eq!(restored.score.api_key, "saved-score-key");
         assert_eq!(
@@ -2430,6 +2548,6 @@ mod tests {
                 .dictionary
                 .is_empty()
         );
-        assert!(fixture.vault.credentials.borrow().google.key.is_empty());
+        assert!(fixture.vault.credentials.borrow().gemini.key.is_empty());
     }
 }

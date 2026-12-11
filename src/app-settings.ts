@@ -14,9 +14,12 @@ export type RecognitionSettings = {
   threshold: string;
   wordBoost: string;
   dictionary: string;
-  googleKey: string;
+  geminiKey: string;
   grokKey: string;
 };
+
+export type RecognitionUpdate = Omit<RecognitionSettings, "geminiKey" | "grokKey"> &
+  Partial<Pick<RecognitionSettings, "geminiKey" | "grokKey">>;
 
 export type ScoreConfig = {
   engine: ScoreEngine;
@@ -42,7 +45,7 @@ export type BanSettings = {
 
 export type Settings = BanSettings & {
   recognition: RecognitionSettings & {
-    googleVerification: Verification | null;
+    geminiLiveVerification: Verification | null;
     grokVerification: Verification | null;
   };
   score: ScoreConfig & { enabled: boolean; verification: Verification | null };
@@ -51,7 +54,7 @@ export type Settings = BanSettings & {
 };
 
 export type TestConfig =
-  | { service: "google" | "grok" | "gemini" | "openai"; apiKey: string }
+  | { service: "gemini-live" | "grok" | "gemini" | "openai"; apiKey: string }
   | {
       service: "score";
       endpoint: string;
@@ -86,9 +89,9 @@ export function defaultSettings(): Settings {
       threshold: String(DEFAULT_RECOGNITION_VOLUME_THRESHOLD),
       wordBoost: "",
       dictionary: "",
-      googleKey: "",
+      geminiKey: "",
       grokKey: "",
-      googleVerification: null,
+      geminiLiveVerification: null,
       grokVerification: null,
     },
     score: {
@@ -120,7 +123,7 @@ export async function loadSettings(migrate = false): Promise<Settings> {
 }
 
 export function saveRecognitionSettings(
-  settings: RecognitionSettings,
+  settings: RecognitionUpdate,
   saveKeys: boolean,
 ): Promise<Settings> {
   return invoke("save_recognition_settings", { settings, saveKeys });

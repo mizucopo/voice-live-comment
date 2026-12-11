@@ -64,17 +64,11 @@ describe("DesktopRecognition", () => {
     expect(recognition.state).toBe("idle");
   });
 
-  it.each([
-    {
-      provider: "google" as const,
-      response: (text: string) => ({ results: [{ alternatives: [{ transcript: text }] }] }),
-    },
-    { provider: "grok" as const, response: (text: string) => ({ text }) },
-  ])("$provider で稼働中のしきい値を変更する", async ({ provider, response }) => {
+  it("Grok で稼働中のしきい値を変更する", async () => {
     vi.useFakeTimers();
     const { recognition, callbacks, fetchClient, track } = createSession();
     const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
-    fetchClient.mockResolvedValueOnce(Response.json(response("こんにちは")));
+    fetchClient.mockResolvedValueOnce(Response.json({ text: "こんにちは" }));
     let respond: (response: Response) => void = () => undefined;
     fetchClient.mockImplementationOnce(
       () =>
@@ -85,7 +79,7 @@ describe("DesktopRecognition", () => {
 
     let threshold = 0.2;
     await recognition.selectMicrophone(settings.deviceId);
-    await recognition.start({ ...settings, provider, readVolumeThreshold: () => threshold });
+    await recognition.start({ ...settings, readVolumeThreshold: () => threshold });
 
     expect(mockGetUserMedia).toHaveBeenCalledExactlyOnceWith({
       audio: {
@@ -131,7 +125,7 @@ describe("DesktopRecognition", () => {
     expect(track.stop).not.toHaveBeenCalled();
     expect(recognition.state).toBe("idle");
 
-    respond(Response.json(response("停止後に返った文字")));
+    respond(Response.json({ text: "停止後に返った文字" }));
     await vi.advanceTimersByTimeAsync(0);
     expect(callbacks.onResult).toHaveBeenCalledExactlyOnceWith("こんにちは");
     const cachedLevels = callbacks.onLevel.mock.calls.length;
@@ -352,5 +346,321 @@ describe("DesktopRecognition", () => {
     grant();
     await vi.waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
     expect(fetchClient).not.toHaveBeenCalled();
+  });
+});
+
+type LiveEvent =
+  | { type: "final"; text: string; afterActivityEnd: boolean }
+  | { type: "turnComplete"; afterActivityEnd: boolean }
+  | { type: "closed" }
+  | { type: "goAway"; timeLeftMs: number };
+
+const liveInvoke = vi.hoisted(() =>
+  vi.fn<(command: string, args: Record<string, unknown>) => Promise<"notSent" | void>>(),
+);
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: liveInvoke,
+  Channel: class {
+    constructor(readonly onmessage: (event: LiveEvent) => void) {}
+  },
+}));
+
+async function startLive(readVolumeThreshold?: () => number) {
+  vi.useFakeTimers();
+  const sessions: { id: string; emit: (event: LiveEvent) => void }[] = [];
+  const sent: { id: string; type: string; bytes: number }[] = [];
+  const closed: string[] = [];
+  let beforeSend = (_type: string) => undefined as "notSent" | void;
+  liveInvoke.mockImplementation(async (command, args) => {
+    const id = String(args.sessionId);
+    switch (command) {
+      case "gemini_live_open": {
+        const channel = args.events as { onmessage: (event: LiveEvent) => void };
+        sessions.push({ id, emit: channel.onmessage });
+        break;
+      }
+      case "gemini_live_send": {
+        const { type, data } = args.input as { type: string; data?: string };
+        if (beforeSend(type) === "notSent") return "notSent";
+        sent.push({ id, type, bytes: data ? atob(data).length : 0 });
+        break;
+      }
+      case "gemini_live_close":
+        closed.push(id);
+        break;
+      default:
+        throw new Error(`Unexpected native command ${command}`);
+    }
+  });
+  const { recognition, callbacks, fetchClient } = createSession();
+  const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
+  await recognition.start({
+    ...settings,
+    provider: "gemini-live",
+    ...(readVolumeThreshold ? { readVolumeThreshold } : {}),
+  });
+  const processor = createProcessor.mock.results[0];
+  if (processor?.type !== "return") throw new Error("音声入力が初期化されていません");
+  const audioProcessor = processor.value;
+  async function play(volume: number, frames: number): Promise<void> {
+    const frame = voiceFrame(volume);
+    for (let index = 0; index < frames; index++) {
+      audioProcessor.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
+      await vi.advanceTimersByTimeAsync(86);
+    }
+  }
+  async function end(): Promise<void> {
+    await play(0, 1);
+    await vi.advanceTimersByTimeAsync(2914);
+  }
+  async function final(
+    text: string,
+    index = sessions.length - 1,
+    afterActivityEnd = true,
+  ): Promise<void> {
+    const session = sessions[index];
+    if (!session) throw new Error("Gemini Live のテスト接続がありません");
+    session.emit({ type: "final", text, afterActivityEnd });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  const types = () => sent.map(({ type }) => type);
+  const rawBytes = () => sent.reduce((total, { bytes }) => total + bytes, 0);
+  return {
+    recognition,
+    callbacks,
+    fetchClient,
+    sessions,
+    sent,
+    closed,
+    play,
+    end,
+    final,
+    types,
+    rawBytes,
+    interruptSend: (intercept: (type: string) => "notSent" | void) => {
+      beforeSend = intercept;
+    },
+  };
+}
+
+describe("Gemini Transcribe Live 1", () => {
+  it("しきい値と3秒の無音待ちを維持し、発話中だけPCMを送って確定した追記を渡す", async () => {
+    let threshold = 0.2;
+    const live = await startLive(() => threshold);
+    await live.play(0, 40);
+    await live.play(0.2, 6);
+    await live.end();
+    expect(live.sessions).toHaveLength(0);
+
+    threshold = 0.05;
+    await live.play(0.2, 5);
+    expect(live.types()[0]).toBe("activityStart");
+    expect(live.types()).toContain("audio");
+    const voicedBytes = live.rawBytes();
+    await live.play(0, 20);
+    expect(live.rawBytes()).toBe(voicedBytes);
+    expect(live.types()).not.toContain("activityEnd");
+    expect(live.callbacks.onResult).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1280);
+    expect(live.types().at(-1)).toBe("activityEnd");
+    expect(live.rawBytes()).toBe(voicedBytes);
+
+    await live.final("ヤグラに乗ります。");
+    await live.final("ヤグラに乗ります。");
+    await live.play(0, 40);
+    expect(live.rawBytes()).toBe(voicedBytes);
+
+    await live.play(0.2, 5);
+    await live.end();
+    await live.final("ヤグラに乗ります。");
+    await vi.advanceTimersByTimeAsync(4000);
+    await live.final("ヤグラに乗ります。ボトルガイザーを使います。");
+    expect(live.sessions).toHaveLength(1);
+    expect(live.callbacks.onResult.mock.calls).toEqual([
+      ["ヤグラに乗ります。"],
+      ["ボトルガイザーを使います。"],
+    ]);
+    expect(live.fetchClient).not.toHaveBeenCalled();
+    await live.recognition.close();
+  });
+
+  it("前文の修正、途中の確定、空の結果を投稿候補にせず次の接続に持ち越さない", async () => {
+    const live = await startLive();
+    const say = async () => {
+      await live.play(0.2, 5);
+      await live.end();
+    };
+    await say();
+    await live.final("右の坂に行きます。");
+    await say();
+    await live.final("左の坂に行きます。ナメロウ金属です。");
+    await live.play(0.2, 5);
+    await live.final("区間終了前の文。", 1, false);
+    await live.end();
+    await live.final("区間終了前の文。続き。");
+    await say();
+    await live.final("");
+    await say();
+    await live.final("次は左に行きます。");
+
+    expect(live.callbacks.onResult.mock.calls).toEqual([
+      ["右の坂に行きます。"],
+      ["次は左に行きます。"],
+    ]);
+    expect(live.sessions).toHaveLength(4);
+    await live.recognition.close();
+  });
+
+  it("完了通知が文字起こしより先に届く場合と、追記がない場合を処理する", async () => {
+    const live = await startLive();
+    const say = async () => {
+      await live.play(0.2, 5);
+      await live.end();
+    };
+    await say();
+    live.sessions[0]?.emit({ type: "turnComplete", afterActivityEnd: true });
+    await vi.advanceTimersByTimeAsync(700);
+    await live.final("ボトルガイザーを使います。");
+    expect(live.callbacks.onResult).toHaveBeenCalledOnce();
+
+    await say();
+    await live.final("ボトルガイザーを使います。");
+    live.sessions[0]?.emit({ type: "turnComplete", afterActivityEnd: true });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(live.closed).toEqual([live.sessions[0]?.id]);
+    expect(live.callbacks.onResult).toHaveBeenCalledOnce();
+
+    await say();
+    await live.final("次はヤグラに乗ります。");
+    expect(live.callbacks.onResult.mock.calls).toEqual([
+      ["ボトルガイザーを使います。"],
+      ["次はヤグラに乗ります。"],
+    ]);
+    expect(live.callbacks.onError).not.toHaveBeenCalled();
+    await live.recognition.close();
+  });
+
+  it("接続上限前に発話を挟んで張り直し、10分をまたいでも発話を重複送信しない", async () => {
+    const live = await startLive();
+    const say = async () => {
+      await live.play(0.2, 5);
+      await live.end();
+    };
+    await say();
+    await live.final("前の発話。");
+    const first = live.sessions[0]?.id;
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    await say();
+    const second = live.sessions[1]?.id;
+    await live.final("前の接続からの遅延応答。", 0);
+    await live.final("張り直し後の発話。");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await say();
+    await live.final("張り直し後の発話。10分を過ぎました。");
+
+    const ends = live.sent.filter(({ type }) => type === "activityEnd");
+    expect(ends.map(({ id }) => id)).toEqual([first, second, second]);
+    expect(live.closed).toEqual([first]);
+    expect(live.callbacks.onResult.mock.calls).toEqual([
+      ["前の発話。"],
+      ["張り直し後の発話。"],
+      ["10分を過ぎました。"],
+    ]);
+    await live.recognition.close();
+  });
+
+  it("通信断では送信済みの発話を再送せず、待機中の次の発話だけを新しい接続に送る", async () => {
+    const live = await startLive();
+    await live.play(0.2, 5);
+    await live.end();
+    await live.play(0.3, 5);
+    await live.end();
+    expect(live.types().filter((type) => type === "activityStart")).toHaveLength(1);
+
+    live.sessions[0]?.emit({ type: "closed" });
+    await vi.advanceTimersByTimeAsync(0);
+    await live.final("結果不明だった発話。", 0);
+    await live.final("再開後の発話。");
+    expect(live.sent.filter(({ type }) => type === "activityStart").map(({ id }) => id)).toEqual(
+      live.sessions.map(({ id }) => id),
+    );
+    expect(live.callbacks.onError).toHaveBeenCalledOnce();
+    expect(live.callbacks.onResult).toHaveBeenCalledExactlyOnceWith("再開後の発話。");
+
+    await live.play(0.2, 5);
+    await live.end();
+    await live.recognition.stop();
+    await live.final("認識停止後の遅延応答。");
+    expect(live.callbacks.onResult).toHaveBeenCalledOnce();
+    await live.recognition.close();
+  });
+
+  it("PCMを送る前に切断した場合は同じ発話を新しい接続で処理する", async () => {
+    const live = await startLive();
+    live.interruptSend((type) => {
+      if (type !== "activityStart") return;
+      live.interruptSend(() => undefined);
+      throw new Error("socket closed");
+    });
+    await live.play(0.2, 5);
+    await live.end();
+    await live.final("送信前の接続切れから復帰しました。");
+    expect(live.sessions).toHaveLength(2);
+    expect(live.sent.every(({ id }) => id === live.sessions[1]?.id)).toBe(true);
+    expect(live.callbacks.onResult).toHaveBeenCalledExactlyOnceWith(
+      "送信前の接続切れから復帰しました。",
+    );
+    expect(live.callbacks.onError).not.toHaveBeenCalled();
+    await live.recognition.close();
+  });
+
+  it("開始通知の直後に最初のPCMが未送信と判明した場合はそのフレームから再送する", async () => {
+    const live = await startLive();
+    live.interruptSend((type) => {
+      if (type !== "audio") return;
+      live.interruptSend(() => undefined);
+      live.sessions[0]?.emit({ type: "closed" });
+      return "notSent";
+    });
+    await live.play(0.2, 5);
+    await live.end();
+    await live.final("最初のフレームも復帰しました。");
+    const firstSend = liveInvoke.mock.calls.find(
+      ([command, args]) =>
+        command === "gemini_live_send" && (args.input as { type: string }).type === "audio",
+    )?.[1].input;
+    const secondSession = live.sessions[1]?.id;
+    expect(firstSend).toBeDefined();
+    expect(liveInvoke.mock.calls).toContainEqual([
+      "gemini_live_send",
+      { sessionId: secondSession, input: firstSend },
+    ]);
+    expect(
+      live.sent.filter(({ id }) => id === live.sessions[0]?.id).map(({ type }) => type),
+    ).toEqual(["activityStart"]);
+    expect(live.callbacks.onResult).toHaveBeenCalledExactlyOnceWith(
+      "最初のフレームも復帰しました。",
+    );
+    expect(live.callbacks.onError).not.toHaveBeenCalled();
+    await live.recognition.close();
+  });
+
+  it("GoAwayを受けても送信中の発話を確定まで待ち、次の発話から新しい接続を使う", async () => {
+    const live = await startLive();
+    await live.play(0.2, 5);
+    live.sessions[0]?.emit({ type: "goAway", timeLeftMs: 7000 });
+    await live.end();
+    await live.final("張り直し前の確定。");
+    await live.play(0.2, 5);
+    await live.end();
+    await live.final("張り直し後の確定。");
+
+    expect(live.closed).toEqual([live.sessions[0]?.id]);
+    expect(live.callbacks.onResult.mock.calls).toEqual([
+      ["張り直し前の確定。"],
+      ["張り直し後の確定。"],
+    ]);
+    expect(live.callbacks.onError).not.toHaveBeenCalled();
+    await live.recognition.close();
   });
 });

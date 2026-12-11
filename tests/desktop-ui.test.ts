@@ -5,8 +5,9 @@ import { defaultSettings, type RecognitionSettings, type Settings } from "../src
 import type { ChatMessage, ChatSnapshot } from "../src/chat-readout.js";
 import type { DesktopRecognitionSettings, RecognitionState } from "../src/desktop-recognition.js";
 import { createExternalPipeline } from "../src/external-pipeline.js";
+import { openGeminiLiveRecognition } from "../src/gemini-live-recognition.js";
+import { MicrophoneInput } from "../src/microphone-input.js";
 import type { MicrophoneLevels, MicrophoneState } from "../src/microphone-monitor.js";
-import { GoogleSttProvider } from "../src/stt/google-stt-provider.js";
 import { GrokSttProvider } from "../src/stt/grok-stt-provider.js";
 import { Vad } from "../src/vad.js";
 import { MockAudioContext } from "./setup.js";
@@ -33,7 +34,14 @@ const mocks = vi.hoisted(() => ({
   recognitionState: (_state: RecognitionState) => undefined as void,
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, isTauri: () => mocks.isTauri }));
+type LiveFinal = { type: "final"; text: string; afterActivityEnd: boolean };
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+  isTauri: () => mocks.isTauri,
+  Channel: class {
+    constructor(readonly onmessage: (event: LiveFinal) => void) {}
+  },
+}));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, listener: () => void) => {
     if (event === "toggle-recognition") mocks.toggleRecognition = listener;
@@ -314,9 +322,9 @@ describe("アプリのアップデート", () => {
   });
 
   it("音声認識の停止と設定ロックの解除が終わるまで待つ", async () => {
-    settings.recognition.googleKey = "test-key";
-    settings.recognition.googleVerification = "connected";
-    localStorage.setItem("provider", "google");
+    settings.recognition.geminiKey = "test-key";
+    settings.recognition.geminiLiveVerification = "authenticated";
+    localStorage.setItem("provider", "gemini-live");
     mocks.startRecognition.mockImplementation(async () => mocks.recognitionState("listening"));
     mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "check_app_update") {
@@ -475,9 +483,9 @@ describe("アプリのアップデート", () => {
 
 describe("音声認識サービスの選択", () => {
   it.each([
-    ["Windows NT 10.0", ["google", "grok", "windows"]],
-    ["Macintosh", ["google", "grok", "apple"]],
-    ["X11; Linux x86_64", ["google", "grok"]],
+    ["Windows NT 10.0", ["gemini-live", "grok", "windows"]],
+    ["Macintosh", ["gemini-live", "grok", "apple"]],
+    ["X11; Linux x86_64", ["gemini-live", "grok"]],
   ])(
     "shows the options for %s and blocks unverified cloud services",
     async (userAgent, expected) => {
@@ -489,11 +497,11 @@ describe("音声認識サービスの選択", () => {
       expect(options.map((option) => option.value)).toEqual(expected);
       expect(options.every((option) => !option.hidden)).toBe(true);
       expect(provider.value).toBe("");
-      const google = find<HTMLOptionElement>('#provider option[value="google"]');
+      const live = find<HTMLOptionElement>('#provider option[value="gemini-live"]');
       const grok = find<HTMLOptionElement>('#provider option[value="grok"]');
-      expect(google.text).toBe("Google Cloud STT");
+      expect(live.text).toBe("Gemini Transcribe Live 1");
       expect(grok.text).toBe("Grok STT");
-      expect(google.disabled).toBe(true);
+      expect(live.disabled).toBe(true);
       expect(grok.disabled).toBe(true);
       expect(find("#provider-status").hidden).toBe(true);
       expect(find("#language-field").hidden).toBe(true);
@@ -511,7 +519,7 @@ describe("音声認識サービスの選択", () => {
     ["X11; Linux x86_64", "windows", "保存した Windows（ローカル・実験機能）"],
     ["Macintosh", "apple", "macOS 26 以降が必要です"],
     ["Macintosh", "other", "保存した音声認識サービスを利用できません"],
-    ["X11; Linux x86_64", "google", "疎通テストを確認してください"],
+    ["X11; Linux x86_64", "gemini-live", "疎通テストを確認してください"],
   ])("requires a new choice on %s when %s is unavailable", async (userAgent, saved, reason) => {
     mocks.invoke.mockImplementation(async (command) => {
       if (command === "apple_model")
@@ -576,8 +584,8 @@ describe("音声認識サービスの選択", () => {
     mocks.invoke.mockImplementation(async (command, args) =>
       command === "apple_model" ? { type: "ready" } : desktopCommand(command, args),
     );
-    settings.recognition.googleKey = "google-test-key";
-    settings.recognition.googleVerification = "connected";
+    settings.recognition.geminiKey = "gemini-test-key";
+    settings.recognition.geminiLiveVerification = "authenticated";
     settings.recognition.grokKey = "grok-test-key";
     settings.recognition.grokVerification = "authenticated";
     await openOnDesktop("Macintosh");
@@ -593,7 +601,7 @@ describe("音声認識サービスの選択", () => {
     for (const [engine, languageVisible, boostVisible] of [
       ["grok", true, true],
       ["apple", false, false],
-      ["google", true, false],
+      ["gemini-live", true, false],
       ["grok", true, true],
     ] as const) {
       selectProvider(engine);
@@ -632,35 +640,36 @@ describe("音声認識サービスの選択", () => {
     await openOnDesktop("X11; Linux x86_64");
 
     const provider = find<HTMLSelectElement>("#provider");
-    const google = find<HTMLOptionElement>('#provider option[value="google"]');
+    const live = find<HTMLOptionElement>('#provider option[value="gemini-live"]');
     const grok = find<HTMLOptionElement>('#provider option[value="grok"]');
     expect(provider.value).toBe("");
+    expect(localStorage.getItem("provider")).toBeNull();
     expect(mocks.invoke).toHaveBeenCalledWith("load_settings", {
       legacy: expect.objectContaining({ language: "en-US" }),
     });
 
-    settings.recognition.googleKey = "google-test-key";
+    settings.recognition.geminiKey = "gemini-test-key";
     mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "test_api") return { result: "connected", testId: 1 };
+      if (command === "test_api") return { result: "authenticated", testId: 1 };
       if (command === "accept_api_test") {
-        settings.recognition.googleVerification = "connected";
+        settings.recognition.geminiLiveVerification = "authenticated";
         return structuredClone(settings);
       }
       return desktopCommand(command, args);
     });
     await openOptions();
-    expect(google.disabled).toBe(true);
-    find<HTMLButtonElement>("#test-google").click();
-    await vi.waitFor(() => expect(google.disabled).toBe(false));
+    expect(live.disabled).toBe(true);
+    find<HTMLButtonElement>("#test-gemini-live").click();
+    await vi.waitFor(() => expect(live.disabled).toBe(false));
     expect(grok.disabled).toBe(true);
     expect(provider.value).toBe("");
 
-    selectProvider("google");
+    selectProvider("gemini-live");
     await closeOptions();
     await restartDesktop();
-    expect(find<HTMLSelectElement>("#provider").value).toBe("google");
+    expect(find<HTMLSelectElement>("#provider").value).toBe("gemini-live");
 
-    settings.recognition.googleVerification = null;
+    settings.recognition.geminiLiveVerification = null;
     await openOptions();
     mocks.toggleRecognition?.();
     expect(mocks.startRecognition).not.toHaveBeenCalled();
@@ -1059,8 +1068,8 @@ describe("メイン画面の設定", () => {
   it("配信とコメント一覧を維持し、読み上げと認識を停止して現在の設定で再開する", async () => {
     settings.recognition.grokKey = "test-key";
     settings.recognition.grokVerification = "authenticated";
-    settings.recognition.googleKey = "google-test-key";
-    settings.recognition.googleVerification = "connected";
+    settings.recognition.geminiKey = "gemini-test-key";
+    settings.recognition.geminiLiveVerification = "authenticated";
     localStorage.setItem("provider", "grok");
     await openOnDesktop("X11; Linux x86_64");
     let speechFinished: (() => void) | undefined;
@@ -1113,14 +1122,14 @@ describe("メイン画面の設定", () => {
     expect(mocks.startRecognition).toHaveBeenCalledOnce();
 
     comment("閉じる直前のコメント");
-    selectProvider("google");
+    selectProvider("gemini-live");
     mocks.microphoneState("unavailable");
     settings.recognition.language = "en-US";
     settings.recognition.dictionary = "誤認識→修正";
     await closeOptions();
     await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledTimes(2));
     expect(mocks.startRecognition).toHaveBeenLastCalledWith(
-      expect.objectContaining({ provider: "google", language: "en-US" }),
+      expect.objectContaining({ provider: "gemini-live", language: "en-US" }),
     );
     mocks.recognize("誤認識");
     expect(find<HTMLTextAreaElement>("#comment").value).toBe("修正");
@@ -2483,7 +2492,7 @@ describe("ログイン状態に応じたライブチャットの読み上げ", (
   });
 });
 
-describe.each(["google", "grok"] as const)("%s のクラウド認識と自動投稿", (name) => {
+describe("Grok のクラウド認識と自動投稿", () => {
   const firstPart = "次の配信では";
   const lastPart = "青葉スタジオを紹介します。";
   const fullText = firstPart + lastPart;
@@ -2508,15 +2517,10 @@ describe.each(["google", "grok"] as const)("%s のクラウド認識と自動投
       for (const text of afterEnd) {
         fetchClient.mockImplementationOnce(async () => {
           await new Promise((resolve) => setTimeout(resolve, responseTimeMs));
-          return Response.json(
-            name === "google" ? { results: [{ alternatives: [{ transcript: text }] }] } : { text },
-          );
+          return Response.json({ text });
         });
       }
-      const provider =
-        name === "google"
-          ? new GoogleSttProvider("test-key", "ja-JP", fetchClient)
-          : new GrokSttProvider("test-key", "ja-JP", [], fetchClient);
+      const provider = new GrokSttProvider("test-key", "ja-JP", [], fetchClient);
       provider.onResult(mocks.recognize);
       const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
       const pipeline = await createExternalPipeline(provider, {
@@ -2568,6 +2572,73 @@ describe.each(["google", "grok"] as const)("%s のクラウド認識と自動投
 });
 
 describe("Voice Live Comment の投稿操作", () => {
+  it("Gemini Liveの確定した追記だけを既存の自動投稿に渡す", async () => {
+    confirmSend = true;
+    await connect();
+    await enableAutomatic();
+    let final = (_event: LiveFinal) => undefined as void;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "gemini_live_open") {
+        const channel = args?.events as { onmessage: typeof final } | undefined;
+        if (!channel) throw new Error("Gemini Live の通知が初期化されていません");
+        final = channel.onmessage;
+        return;
+      }
+      return desktopCommand(command, args);
+    });
+    const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
+    const microphone = new MicrophoneInput();
+    await microphone.start();
+    const processor = createProcessor.mock.results[0];
+    if (processor?.type !== "return") throw new Error("音声入力が初期化されていません");
+    const audioProcessor = processor.value;
+    const pipeline = await openGeminiLiveRecognition({
+      openInput: async () => microphone,
+      signal: new AbortController().signal,
+      apiKey: "test-key",
+      language: "ja-JP",
+      onResult: mocks.recognize,
+      onError: vi.fn(),
+    });
+    const voice = Float32Array.from(
+      { length: 1440 },
+      (_, index) => 0.2 * Math.sin((2 * Math.PI * index) / 48),
+    );
+    const frame = (data: Float32Array<ArrayBuffer>) => {
+      audioProcessor.onaudioprocess?.({ inputBuffer: { getChannelData: () => data } });
+    };
+    const speak = async () => {
+      for (let index = 0; index < 10; index++) {
+        frame(voice);
+        await vi.advanceTimersByTimeAsync(30);
+      }
+      frame(new Float32Array(1440));
+      await vi.advanceTimersByTimeAsync(3000);
+    };
+    const posted = () =>
+      mocks.invoke.mock.calls
+        .filter(([command, args]) => command === "submit_comment" && args?.automatic === true)
+        .map(([, args]) => args?.text);
+    try {
+      await speak();
+      expect(posted()).toEqual([]);
+      final({ type: "final", text: "右に行きます。", afterActivityEnd: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await speak();
+      final({ type: "final", text: "右に行きます。ヤグラに乗ります。", afterActivityEnd: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await speak();
+      final({ type: "final", text: "左に行きます。ヤグラに乗ります。", afterActivityEnd: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posted()).toEqual(["右に行きます。", "ヤグラに乗ります。"]);
+    } finally {
+      await pipeline.stop();
+      microphone.stop();
+    }
+  });
+
   it("初回起動では認識結果を下書きにして、編集した本文を手動で送信できる", async () => {
     confirmSend = true;
     const automatic = find<HTMLInputElement>("#automatic");

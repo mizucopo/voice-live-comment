@@ -51,7 +51,7 @@ export class Vad {
     this.speechEndCallbacks.push(callback);
   }
 
-  processFrame(pcmData: ArrayLike<number>, threshold?: number): void {
+  processFrame(pcmData: ArrayLike<number>, threshold?: number): boolean {
     const gate = this.recognitionVolumeGate;
     if (threshold !== undefined) gate.setThreshold(threshold);
     const rms = calculateRms(pcmData);
@@ -60,6 +60,7 @@ export class Vad {
       ? rms >= boundary
       : gate.processRms(rms, calculateFrameDurationMs(pcmData));
     this.updateState(rms, boundary, isRecognitionTarget);
+    return rms >= boundary;
   }
 
   private updateState(energy: number, boundary: number, isRecognitionTarget: boolean): void {

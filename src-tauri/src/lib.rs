@@ -3,6 +3,7 @@ mod app_update;
 mod apple_speech;
 mod chat_avatar;
 mod chrome;
+mod gemini_live;
 mod jev;
 #[cfg(target_os = "macos")]
 mod macos_app_update;
@@ -311,6 +312,7 @@ pub fn run() {
         .manage(app_update::AppUpdate::default())
         .manage(Arc::new(settings::Settings::default()))
         .manage(apple_speech::Native::default())
+        .manage(gemini_live::Sessions::default())
         .plugin(tauri_plugin_http::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -339,6 +341,9 @@ pub fn run() {
             apple_speech::apple_start,
             apple_speech::apple_feed,
             apple_speech::apple_stop,
+            gemini_live::gemini_live_open,
+            gemini_live::gemini_live_send,
+            gemini_live::gemini_live_close,
             connect_chat,
             posting_destination_fingerprint,
             open_login,

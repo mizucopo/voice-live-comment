@@ -1,10 +1,10 @@
 import { openAppleRecognition } from "./apple-recognition.js";
 import { createExternalPipeline } from "./external-pipeline.js";
+import { openGeminiLiveRecognition } from "./gemini-live-recognition.js";
 import { MicrophoneMonitor, isPermissionDenied } from "./microphone-monitor.js";
 import type { OpenMicrophoneInput } from "./microphone-input.js";
 import type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
 import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
-import { GoogleSttProvider } from "./stt/google-stt-provider.js";
 import { GrokSttProvider } from "./stt/grok-stt-provider.js";
 
 export type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
@@ -12,7 +12,7 @@ export type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js"
 export type RecognitionState = "idle" | "starting" | "listening" | "stopping";
 
 export type DesktopRecognitionSettings = {
-  provider: "google" | "grok" | "apple";
+  provider: "gemini-live" | "grok" | "apple";
   apiKey: string;
   language: string;
   deviceId: string;
@@ -126,7 +126,7 @@ export class DesktopRecognition {
 
     const apiKey = settings.apiKey.trim();
     if (settings.provider !== "apple" && !apiKey) {
-      const service = settings.provider === "google" ? "Google Cloud" : "xAI";
+      const service = settings.provider === "gemini-live" ? "Gemini" : "xAI";
       this.callbacks.onError(new Error(`${service}のAPIキーを入力してください。`));
       return;
     }
@@ -209,18 +209,28 @@ export class DesktopRecognition {
     signal: AbortSignal,
     openInput: OpenMicrophoneInput,
   ): Promise<RecognitionPipeline> {
-    const fetchClient = fetchSpeech(this.fetchClient, signal);
-    const provider =
-      name === "google"
-        ? new GoogleSttProvider(apiKey, language, fetchClient, signal)
-        : new GrokSttProvider(apiKey, language, boostPhrases, fetchClient, signal);
-    provider.onResult((text) => {
+    const onResult = (text: string) => {
       if (!signal.aborted) this.callbacks.onResult(text);
-    });
-    provider.onError((error) => {
+    };
+    const onError = (error: Error) => {
       if (!signal.aborted)
         this.callbacks.onError(new Error(error.message.replaceAll(apiKey, "[APIキー]")));
-    });
+    };
+    if (name === "gemini-live") {
+      return openGeminiLiveRecognition({
+        apiKey,
+        language,
+        openInput,
+        signal,
+        readVolumeThreshold,
+        onResult,
+        onError,
+      });
+    }
+    const fetchClient = fetchSpeech(this.fetchClient, signal);
+    const provider = new GrokSttProvider(apiKey, language, boostPhrases, fetchClient, signal);
+    provider.onResult(onResult);
+    provider.onError(onError);
     return createExternalPipeline(provider, {
       openInput,
       signal,

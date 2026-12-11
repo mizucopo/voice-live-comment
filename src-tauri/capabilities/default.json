@@ -7,10 +7,7 @@
     "core:default",
     {
       "identifier": "http:default",
-      "allow": [
-        { "url": "https://speech.googleapis.com/v1/speech\\:recognize" },
-        { "url": "https://api.x.ai/v1/stt" }
-      ]
+      "allow": [{ "url": "https://api.x.ai/v1/stt" }]
     }
   ]
 }
