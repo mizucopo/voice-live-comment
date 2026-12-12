@@ -1,4 +1,4 @@
-_commit: 0a3248b
+_commit: 32b6c52
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -47,8 +47,4 @@ use_python: false
 use_rust: false
 use_tauri: true
 use_version_management: true
-vitest_coverage: true
-vitest_environment: node
-vitest_setup_files:
-- ./tests/setup.ts
 repo_template_tauri_branding_assets_created: true
