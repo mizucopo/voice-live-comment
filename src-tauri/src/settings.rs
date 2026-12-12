@@ -121,7 +121,11 @@ struct BannedUserView {
 #[serde(default)]
 struct Credentials {
     // Keep the old key available to installed versions that still support Google Cloud STT.
-    #[serde(rename = "google", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "google",
+        deserialize_with = "deserialize_legacy_google",
+        skip_serializing_if = "Option::is_none"
+    )]
     legacy_google: Option<Credential>,
     grok: Credential,
     score: Credential,
@@ -137,6 +141,14 @@ struct Credentials {
 struct Credential {
     key: String,
     verification: Option<Verification>,
+}
+
+fn deserialize_legacy_google<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Credential>, D::Error> {
+    // Older versions serialized this field even when the Google key was unset.
+    Ok(Option::<Credential>::deserialize(deserializer)?
+        .filter(|credential| *credential != Credential::default()))
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -459,40 +471,12 @@ fn staged_preferences(
     Ok(staged)
 }
 
+mod system_vault;
+use system_vault::SystemVault;
+
 trait Vault {
     fn read(&self) -> Result<Credentials, String>;
-    fn write(&self, credentials: &Credentials) -> Result<(), String>;
-}
-
-struct SystemVault<'a>(&'a str);
-
-impl Vault for SystemVault<'_> {
-    fn read(&self) -> Result<Credentials, String> {
-        let entry = keyring::Entry::new(self.0, "api-credentials")
-            .map_err(|_| CREDENTIAL_ERROR.to_owned())?;
-        match entry.get_secret() {
-            Ok(value) => serde_json::from_slice(&value).map_err(|_| CREDENTIAL_ERROR.into()),
-            Err(keyring::Error::NoEntry) => Ok(Credentials::default()),
-            Err(_) => Err(CREDENTIAL_ERROR.into()),
-        }
-    }
-
-    fn write(&self, credentials: &Credentials) -> Result<(), String> {
-        let entry = keyring::Entry::new(self.0, "api-credentials")
-            .map_err(|_| CREDENTIAL_ERROR.to_owned())?;
-        if *credentials == Credentials::default() {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(_) => Err(CREDENTIAL_ERROR.into()),
-            }
-        } else {
-            let secret =
-                serde_json::to_vec(credentials).map_err(|_| CREDENTIAL_ERROR.to_owned())?;
-            entry
-                .set_secret(&secret)
-                .map_err(|_| CREDENTIAL_ERROR.into())
-        }
-    }
+    fn write(&self, previous: &Credentials, credentials: &Credentials) -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -598,6 +582,27 @@ impl SettingsData {
         self.credentials.clone().unwrap_or_default()
     }
 
+    fn write_credentials(
+        &mut self,
+        vault: &impl Vault,
+        previous: &Credentials,
+        next: &Credentials,
+    ) -> Result<(), String> {
+        vault.write(previous, next).inspect_err(|_| {
+            // A failed Windows batch may also have lost access during rollback.
+            let stored = vault.read().ok();
+            if self.credentials != stored {
+                let previous_score = self.score_view();
+                self.credentials = stored;
+                for slot in &mut self.tests {
+                    slot.pending = None;
+                    slot.accepted = None;
+                }
+                self.refresh_scoring(previous_score);
+            }
+        })
+    }
+
     fn commit(
         &mut self,
         path: &Path,
@@ -625,12 +630,11 @@ impl SettingsData {
             if self.credentials.is_none() {
                 return Err(CREDENTIAL_ERROR.into());
             }
-            vault.write(&credentials)?;
+            self.write_credentials(vault, &previous_credentials, &credentials)?;
         }
         if staged.is_some_and(|staged| staged.persist(path).is_err()) {
-            if changed_credentials && vault.write(&previous_credentials).is_err() {
-                self.credentials = None;
-                return Err(CREDENTIAL_ERROR.into());
+            if changed_credentials {
+                self.write_credentials(vault, &credentials, &previous_credentials)?;
             }
             return Err(STORE_ERROR.into());
         }
@@ -1090,7 +1094,11 @@ async fn with_data<T: Send + 'static>(
     let path = preferences_path(&app)?;
     worker(move || {
         let mut data = lock(&state.data)?;
-        let vault = SystemVault(&app.config().identifier);
+        let vault = SystemVault {
+            service: &app.config().identifier,
+            open: &keyring::Entry::new,
+            windows: cfg!(target_os = "windows"),
+        };
         if persists || legacy.is_some() {
             data.update_from_storage(&path, &vault, legacy, action)
         } else {
@@ -1382,6 +1390,9 @@ impl Settings {
     }
 }
 
+#[cfg(feature = "credential-contract-test")]
+pub(super) mod credential_contract;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,7 +1413,7 @@ mod tests {
             Ok(self.credentials.borrow().clone())
         }
 
-        fn write(&self, credentials: &Credentials) -> Result<(), String> {
+        fn write(&self, _previous: &Credentials, credentials: &Credentials) -> Result<(), String> {
             if self.unavailable {
                 return Err(CREDENTIAL_ERROR.into());
             }
@@ -1916,6 +1927,26 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn clears_the_last_key_after_upgrading_with_no_google_key() {
+        let mut fixture = Fixture::new();
+        fixture.vault.credentials.replace(
+            serde_json::from_value(serde_json::json!({
+                "google": {"key": "", "verification": null},
+                "grok": {"key": "test-grok-key", "verification": null}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(fixture.restart().recognition.grok_key, "test-grok-key");
+
+        fixture
+            .data
+            .save_recognition(&fixture.path, &fixture.vault, recognition("", ""), true)
+            .unwrap();
+
+        assert!(*fixture.vault.credentials.borrow() == Credentials::default());
     }
 
     #[test]

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -515,7 +517,7 @@ describe("音声認識サービスの選択", () => {
 
   it.each([
     ["Windows NT 10.0", "apple", "保存した Apple（ローカル）"],
-    ["Windows NT 10.0", "windows", "この ZIP 版では利用できません"],
+    ["Windows NT 10.0", "windows", "インストーラー版と ZIP 版では利用できません"],
     ["X11; Linux x86_64", "windows", "保存した Windows（ローカル・実験機能）"],
     ["Macintosh", "apple", "macOS 26 以降が必要です"],
     ["Macintosh", "other", "保存した音声認識サービスを利用できません"],

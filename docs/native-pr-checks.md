@@ -1,14 +1,13 @@
 # ネイティブ PR 検証
 
-`use_gh_actions_native_pr=true` で既存の Linux 品質ジョブに
-`native-pr-checks` のマトリクスを追加します。PR と手動実行に対応し、
+Linux 品質ジョブに加えて、対象 OS ごとに配布物を自動検証します。PR と手動実行に対応し、
 読み取り権限のみで動作します。Release・タグ・レジストリは更新しません。
 
 対象は `tauri_native_pr_targets` です。Windows x64 / ARM64、macOS ARM64
 が初期値です。Linux x86_64 を追加で選択できます。既存の Linux 品質ジョブも動作します。
 コミット済みの `package-lock.json` と `src-tauri/Cargo.lock` を用意し、
 `npm ci`、frontend build、`cargo clippy --locked` と `cargo test --locked` でネイティブの Rust 回帰を検証します。
-`tauri_native_pr_distribution=true` にすると共通の配布 ZIP を作り、展開済みのアプリを起動してから
+配布 ZIP を作り、展開済みのアプリを起動してから
 検証用 artifact を保持します。公開対象は `tauri_release_targets` で別に指定します。
 
 ## 製品固有の拡張

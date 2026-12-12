@@ -1,6 +1,6 @@
 [package]
 name = "voice-live-comment"
-version = "4.0.0"
+version = "4.1.1"
 description = "Voice Live Comment"
 authors = ["\u307f\u305a"]
 edition = "2024"
@@ -8,6 +8,9 @@ edition = "2024"
 [lib]
 name = "voice_live_comment_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+credential-contract-test = []
 
 [build-dependencies]
 tauri-build = { version = "~2.8.0", features = [] }
@@ -32,6 +35,10 @@ tungstenite = "0.30"
 unicode-segmentation = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+# Enable the fake Keychain adapter for integration tests.
+voice-live-comment = { path = ".", features = ["credential-contract-test"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", features = ["apple-native"] }

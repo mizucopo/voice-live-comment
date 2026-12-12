@@ -4,8 +4,9 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 
 ## インストール
 
-1. [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) で、OS に合うデスクトップ配布 ZIP を選んで展開します。
-   - Windows は Intel・AMD 搭載機なら `windows-x64.zip`、Arm 搭載機なら `windows-arm64.zip` を選びます。展開した `voice-live-comment.exe` を開きます。Microsoft Edge WebView2 Runtime が必要です。
+1. [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) から、OS に合う配布ファイルをダウンロードします。
+   - Windows x64（Intel・AMD）でアプリ内アップデートを使う場合は、安定版の `voice-live-comment-<version>-windows-x86_64-setup.exe` を実行します。Windows では Microsoft Edge WebView2 Runtime が必要です。
+   - Windows で ZIP 版を使う場合は、Intel・AMD 搭載機では `windows-x64.zip`、Arm 搭載機では `windows-arm64.zip` を選びます。展開した `voice-live-comment.exe` を開きます。
    - Apple シリコンの Mac は `macos-arm64.zip` を選びます。展開した `Voice Live Comment.app` を「アプリケーション」へ移動して開きます。
    - Linux x86_64 は対応後の安定版から `voice-live-comment-<version>-linux-x86_64.zip` を選べます。必要なパッケージと起動手順は [Linux での起動](#linux-での起動) を参照してください。
 2. Google Chrome をインストールします。アプリはライブチャットの閲覧・投稿に専用 Chrome を使います。
@@ -13,11 +14,15 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 
 起動するアプリは、ミント色の吹き出しに音声波形が入ったアイコンが目印です。
 
+**Windows 版を更新する方へ**　API キーの保存先が用途別に変わります。旧版にまとめて保存したキーは引き継がれないため、更新前に再入力できることを確認してください。更新後は「API設定」で使うキーを入力し直し、疎通テストを実行します。[更新時と旧版に戻すときの注意](docs/settings.md#windows-版の更新と旧版への復帰)
+
 拡張機能版から移行する場合は、Chrome の拡張機能一覧から旧版を削除し、使用する API キーと必要な認識設定をアプリに入力し直してください。
 
 ### アプリ内アップデート
 
-署名付きの Updater 対応版が公開されたら、Windows x64 では初回だけ GitHub Releases の対応インストーラーを実行します。Apple シリコンの Homebrew 版では、初回だけ `brew upgrade --cask voice-live-comment` で対応版へ更新します。Windows の ZIP 版、Windows ARM64、Linux では、引き続き Releases から更新します。
+- **Windows x64**　初回だけ上記のインストーラーを実行し、以降はインストールしたアプリを起動します。ZIP 版から移行する場合は、先に ZIP 版を終了してください。
+- **Apple シリコンの Homebrew 版**　旧版からの移行時に一度だけ `brew upgrade --cask voice-live-comment` で対応版へ更新します。
+- **Windows の ZIP 版、Windows ARM64、Linux**　アプリ内アップデートの対象外です。引き続き GitHub Releases から手動で更新してください。
 
 対応版は起動時に安定版をバックグラウンドで確認します。新版があるときは、配信接続・音声認識・コメント送信が終わってから、現在版と新版をダイアログに表示します。「更新して再起動」を選ぶと、署名を検証して更新します。「あとで」、Esc、閉じるを選ぶと次回起動時に同じ版を再確認します。「このバージョンはスキップ」を選ぶと、その版の通知だけを止めます。
 
@@ -47,7 +52,7 @@ sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
 
 Grok STT を使うと、文字起こし時にフィラー（「えーと」など）を除外するよう API に指定します。
 
-Windows の ZIP 版では、パッケージ ID が必要な「Windows（ローカル・実験機能）」は選べません。利用できるエンジンが選ばれていない場合は、「認識を開始」にポインターを合わせると設定への案内を確認できます。
+Windows のインストーラー版と ZIP 版では、パッケージ ID が必要な「Windows（ローカル・実験機能）」は選べません。利用できるエンジンが選ばれていない場合は、「認識を開始」にポインターを合わせると設定への案内を確認できます。
 
 未接続時は「接続」、接続中は「切断」が表示されます。接続中の配信タイトルは、取得できると配信 URL 欄の下に表示されます。URL は選択してコピーできます。別の配信に切り替えるには、「切断」が完了してから URL を入力し直して接続します。公開ライブの閲覧は、設定で Google にログインまたはログアウトしている間も続けられます。
 
