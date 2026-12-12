@@ -20,7 +20,7 @@ path = "tests/credential_contract/contract.rs"
 tauri-build = { version = "~2.8.0", features = [] }
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 futures-util = { version = "0.3", features = ["sink"] }
 png = "0.18"
 semver = "1"
