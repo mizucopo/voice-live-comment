@@ -48,7 +48,7 @@ use_rust: false
 use_tauri: true
 use_version_management: true
 vitest_coverage: true
-vitest_environment: jsdom
+vitest_environment: node
 vitest_setup_files:
 - ./tests/setup.ts
 repo_template_tauri_branding_assets_created: true
