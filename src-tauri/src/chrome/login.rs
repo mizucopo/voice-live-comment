@@ -1,5 +1,6 @@
 use super::{
-    CDP_TIMEOUT, Cdp, ProfileLock, START_TIMEOUT, chrome_error, read_endpoint, start_chrome,
+    ACCOUNT_URL, CDP_TIMEOUT, Cdp, ProfileLock, START_TIMEOUT, chrome_error, read_endpoint,
+    start_chrome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -129,10 +130,16 @@ impl Destination {
                 .is_some_and(|callback| self.callback(&callback))
     }
 
-    fn returned(&self, url: &Url) -> bool {
+    fn marked_return(&self, url: &Url) -> bool {
         at_host(url, YOUTUBE)
             && url.path() == "/feed/you"
             && query_is(url, ATTEMPT_PARAMETER, &self.marker)
+    }
+
+    // YouTube can remove the query on return. Only accept the bare account URL
+    // after the redirect chain has established this attempt's marked callback.
+    fn return_page(&self, url: &Url) -> bool {
+        url.as_str() == ACCOUNT_URL || self.marked_return(url)
     }
 }
 
@@ -224,7 +231,7 @@ impl LoginFlow {
             Self::Google if at_host(&url, GOOGLE) || google_session_redirect(&url) => {}
             Self::Callback(id)
                 if request == Some(id.as_str())
-                    && destination.returned(&url)
+                    && destination.return_page(&url)
                     && from.as_ref().is_some_and(|url| destination.callback(url)) =>
             {
                 *self = event["loaderId"]
@@ -238,7 +245,7 @@ impl LoginFlow {
     fn returned(&self, destination: &Destination, frame: &Frame) -> bool {
         matches!(self, Self::Returning(loader) if *loader == frame.loader_id)
             && frame.unreachable_url.is_none()
-            && Url::parse(&frame.url).is_ok_and(|url| destination.returned(&url))
+            && Url::parse(&frame.url).is_ok_and(|url| destination.return_page(&url))
     }
 }
 
@@ -270,7 +277,7 @@ impl LoginPage {
                     .is_some_and(|url| {
                         destination.sign_in(&url)
                             || destination.google_entry(&url)
-                            || destination.returned(&url)
+                            || destination.marked_return(&url)
                     })
         });
         let target = candidates.next()?["targetId"].as_str()?;
@@ -486,6 +493,48 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_a_clean_account_url_only_after_the_current_callback() {
+        let mut attempt = Attempt::new();
+        attempt.returned.url = ACCOUNT_URL.into();
+        let mut flow = LoginFlow::Waiting;
+        flow.document(&attempt.destination, &attempt.google);
+        attempt.redirected(&mut flow, "https://accounts.youtube.com/accounts/SetSID");
+        flow.document(&attempt.destination, &attempt.returned);
+        assert!(flow.returned(&attempt.destination, &attempt.returned));
+
+        for invalid in [
+            "https://www.youtube.com/feed/you?vlc_login=other",
+            "https://www.youtube.com/feed/you?error=cancelled",
+            "https://www.youtube.com/feed/you#other",
+            "https://m.youtube.com/feed/you",
+        ] {
+            attempt.returned.url = invalid.into();
+            assert!(!flow.returned(&attempt.destination, &attempt.returned));
+        }
+        attempt.returned.url = ACCOUNT_URL.into();
+        attempt.returned.loader_id = "different-document".into();
+        assert!(!flow.returned(&attempt.destination, &attempt.returned));
+    }
+
+    #[test]
+    fn a_clean_url_does_not_prove_a_login_on_its_own() {
+        let mut attempt = Attempt::new();
+        attempt.returned.url = ACCOUNT_URL.into();
+        let mut flow = LoginFlow::Waiting;
+        attempt.redirected(&mut flow, "https://accounts.google.com/SetSID");
+        assert!(!flow.returned(&attempt.destination, &attempt.returned));
+
+        flow.document(&attempt.destination, &attempt.google);
+        flow.document(&attempt.destination, &attempt.returned);
+        assert!(!flow.returned(&attempt.destination, &attempt.returned));
+
+        flow.document(&attempt.destination, &attempt.google);
+        attempt.callback = Attempt::new().callback;
+        attempt.redirected(&mut flow, "https://accounts.google.com/SetSID");
+        assert!(!flow.returned(&attempt.destination, &attempt.returned));
+    }
+
+    #[test]
     fn saved_session_and_cancellation_cannot_close_the_browser() {
         let attempt = Attempt::new();
         let mut flow = LoginFlow::Waiting;
@@ -545,7 +594,8 @@ mod tests {
         let frame = json!({ "frameTree": { "frame": {
             "id": attempt.returned.id,
             "loaderId": attempt.returned.loader_id,
-            "url": attempt.returned.url,
+            // The same document can drop the attempt query before the next poll.
+            "url": ACCOUNT_URL,
         } }});
         let mut navigated_away = frame.clone();
         navigated_away["frameTree"]["frame"]["loaderId"] = json!("different-loader");
