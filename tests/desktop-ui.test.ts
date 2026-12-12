@@ -264,7 +264,7 @@ afterEach(() => {
 });
 
 describe("アプリのアップデート", () => {
-  const newRelease = { currentVersion: "3.13.1", version: "3.14.0" };
+  const newRelease = { currentVersion: "3.13.1", version: "3.14.0", macosLaunchApproval: false };
 
   it.each([null, new Error("offline")])(
     "起動時の確認を一度だけ行い、新版がなければ表示しない (%s)",
@@ -320,6 +320,7 @@ describe("アプリのアップデート", () => {
     expect(dialog.open).toBe(true);
     expect(find("#app-update-current-version").textContent).toBe(newRelease.currentVersion);
     expect(find("#app-update-new-version").textContent).toBe(newRelease.version);
+    expect(find("#app-update-launch-approval").hidden).toBe(true);
     expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
   });
 
@@ -438,20 +439,35 @@ describe("アプリのアップデート", () => {
     expect(status.textContent).toContain("現在のバージョンを引き続き使用できます");
   });
 
-  it("macOSの起動許可を事前に案内し、起動を要求できなくても適用済みとして扱う", async () => {
+  it("macOS の更新失敗時は起動許可を促さず、再試行で適用できたら再び案内する", async () => {
+    const install = vi
+      .fn()
+      .mockRejectedValueOnce("署名を検証できませんでした。")
+      .mockResolvedValue(false);
     mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "check_app_update") return { ...newRelease, macosLaunchApproval: true };
-      if (command === "install_app_update") return false;
+      if (command === "install_app_update") return install();
       return desktopCommand(command, args);
     });
     await openOnDesktop("Macintosh");
 
-    expect(find("#app-update-launch-approval").hidden).toBe(false);
+    const approval = find("#app-update-launch-approval");
+    const feedback = find("#app-update-feedback");
+    expect(approval.hidden).toBe(false);
+    expect(approval.textContent).toContain("インストール済み");
+    expect(approval.textContent).toContain("このまま開く");
     const button = find<HTMLButtonElement>("#app-update-install");
     button.click();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(find("#app-update-feedback").textContent).toContain("更新が完了しました");
+    expect(approval.hidden).toBe(true);
+    expect(feedback.textContent).toContain("署名を検証できませんでした");
+    expect(button.disabled).toBe(false);
+    button.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(approval.hidden).toBe(false);
+    expect(feedback.textContent).toContain("更新が完了しました");
     expect(button.disabled).toBe(true);
     expect(find<HTMLButtonElement>("#app-update-close").disabled).toBe(false);
   });
