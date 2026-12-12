@@ -1,8 +1,9 @@
-use super::{CDP_TIMEOUT, Cdp, START_TIMEOUT, chrome_error, read_endpoint, start_chrome};
+use super::{
+    CDP_TIMEOUT, Cdp, ProfileLock, START_TIMEOUT, chrome_error, read_endpoint, start_chrome,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs::File,
     net::{Ipv4Addr, TcpListener},
     path::Path,
     process::Child,
@@ -19,7 +20,7 @@ const ATTEMPT_PARAMETER: &str = "vlc_login";
 
 pub(super) struct LoginWindow {
     process: Child,
-    profile_lock: File,
+    profile_lock: ProfileLock,
     monitor: Option<LoginMonitor>,
 }
 
@@ -31,7 +32,7 @@ struct LoginMonitor {
 }
 
 impl LoginWindow {
-    pub(super) fn start(profile: &Path, profile_lock: File) -> Result<Self, String> {
+    pub(super) fn start(profile: &Path, profile_lock: ProfileLock) -> Result<Self, String> {
         let destination = Destination::new();
         let mut sign_in = Url::parse(SIGN_IN).expect("valid sign-in URL");
         sign_in
@@ -64,7 +65,7 @@ impl LoginWindow {
         Ok(self.process.try_wait().map_err(chrome_error)?.is_some())
     }
 
-    pub(super) fn into_profile_lock(self) -> File {
+    pub(super) fn into_profile_lock(self) -> ProfileLock {
         self.profile_lock
     }
 
@@ -593,6 +594,9 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let path = &profile.path().join("chrome");
         let profile_lock = lock_profile(path).unwrap();
+        // A concurrent Unix spawn can retain a duplicate until exec closes it.
+        #[cfg(unix)]
+        let inherited_file = profile_lock.0.try_clone().unwrap();
         #[cfg(windows)]
         let process = std::process::Command::new("cmd.exe")
             .args(["/C", "exit 0"])
@@ -620,5 +624,7 @@ mod tests {
         assert!(lock_profile(path).is_err());
         drop(handed_off);
         assert!(lock_profile(path).is_ok());
+        #[cfg(unix)]
+        drop(inherited_file);
     }
 }

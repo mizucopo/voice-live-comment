@@ -189,8 +189,8 @@ impl Chrome {
     fn release_account_profile(
         &mut self,
         profile: &Path,
-        previous_lock: Option<File>,
-    ) -> Result<File, String> {
+        previous_lock: Option<ProfileLock>,
+    ) -> Result<ProfileLock, String> {
         if let Some(session) = &self.session
             && !session.is_guest()
         {
@@ -278,7 +278,7 @@ impl Chrome {
         result
     }
 
-    fn take_exited_login(&mut self) -> Result<Option<File>, String> {
+    fn take_exited_login(&mut self) -> Result<Option<ProfileLock>, String> {
         if let Some(login) = &mut self.login
             && login.has_exited()?
         {
@@ -401,7 +401,16 @@ fn chrome_error(error: impl std::fmt::Display) -> String {
     format!("専用 Chrome と通信できません。接続し直してください。({error})")
 }
 
-fn lock_profile(profile: &Path) -> Result<File, String> {
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // Closing this descriptor alone can leave the lock held by a child before exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_profile(profile: &Path) -> Result<ProfileLock, String> {
     fs::create_dir_all(
         profile
             .parent()
@@ -417,7 +426,7 @@ fn lock_profile(profile: &Path) -> Result<File, String> {
         .map_err(chrome_error)?;
     file.try_lock()
         .map_err(|_| "別の Voice Live Comment が専用 Chrome を使っています。".to_owned())?;
-    Ok(file)
+    Ok(ProfileLock(file))
 }
 
 fn reset_profile(profile: &Path) -> std::io::Result<()> {
@@ -491,11 +500,11 @@ struct HeadlessChrome {
     process: Child,
     cdp: Option<Cdp>,
     account: Option<AccountPage>,
-    profile_lock: Option<File>,
+    profile_lock: Option<ProfileLock>,
 }
 
 impl HeadlessChrome {
-    fn start(profile: &Path, previous_lock: Option<File>) -> Result<Self, String> {
+    fn start(profile: &Path, previous_lock: Option<ProfileLock>) -> Result<Self, String> {
         let profile_lock = match previous_lock {
             Some(lock) => lock,
             None => lock_profile(profile)?,
@@ -540,7 +549,7 @@ impl HeadlessChrome {
         Ok(browser)
     }
 
-    fn into_profile_lock(mut self) -> File {
+    fn into_profile_lock(mut self) -> ProfileLock {
         self.profile_lock.take().unwrap()
     }
 
