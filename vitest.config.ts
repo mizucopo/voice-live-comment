@@ -1,10 +1,14 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+
+const setupFile = fileURLToPath(new URL("./tests/setup.ts", import.meta.url));
 
 export default defineConfig({
   test: {
     environment: "node",
     globals: false,
-    setupFiles: ["./tests/setup.ts"],
+    setupFiles: existsSync(setupFile) ? [setupFile] : [],
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
