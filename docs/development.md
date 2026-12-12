@@ -93,6 +93,14 @@ npm run tauri -- dev --config '{"identifier":"dev.mizu.voice-live-comment.dev"}'
 - **Linux**　Secret Service 対応ストアで同じアプリ・保存領域の項目が 1 件にまとまることを確認します。ストアが利用できないときはエラーが表示され、復旧後も以前の値が残ることを確認します。
 - **Windows**　資格情報マネージャーで設定済みの用途ごとに 1 件だけ作られることを確認します。キーと検証情報などを含む保存データが 1 件 2,560 バイトを超えると保存に失敗し、以前の値が残ることも確認します。[旧版との切り替え](settings.md#windows-版の更新と旧版への復帰)では、旧項目だけがある状態から新版を起動し、再入力・削除後も旧項目が変化しないことを確認します。
 
+Windows x64・ARM64 の GitHub ホストランナーでは、共通テストとは別に `windows_credential_manager_round_trip` が実際の資格情報マネージャーを使います。毎回異なるテスト専用 ID で Gemini と TypeSafe / OpenJev のダミー値を保存し、別プロセスでの復元と差し替え、2,560 バイトの境界、個別削除、旧項目の保持を確認します。テスト終了時にその ID の検証用項目を削除します。
+
+通常のローカルテストでは実ストアの操作をスキップします。Windows のテスト用プロファイルで確認する場合は、リポジトリのルートから Git Bash で次のコマンドを実行します。
+
+```bash
+VLC_TEST_WINDOWS_CREDENTIALS=1 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib windows_credential_manager_round_trip
+```
+
 ## 実装の入口
 
 - `src/main.ts` が GUI と Tauri コマンドの境界です。音声の取得と STT は `src/desktop-recognition.ts` から呼び出します。
