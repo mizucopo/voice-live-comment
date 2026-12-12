@@ -1,5 +1,6 @@
 use super::{
-    CDP_TIMEOUT, Cdp, ProfileLock, START_TIMEOUT, chrome_error, read_endpoint, start_chrome,
+    ACCOUNT_URL, CDP_TIMEOUT, Cdp, ProfileLock, START_TIMEOUT, chrome_error, read_endpoint,
+    start_chrome,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -129,10 +130,16 @@ impl Destination {
                 .is_some_and(|callback| self.callback(&callback))
     }
 
-    fn returned(&self, url: &Url) -> bool {
+    fn marked_return(&self, url: &Url) -> bool {
         at_host(url, YOUTUBE)
             && url.path() == "/feed/you"
             && query_is(url, ATTEMPT_PARAMETER, &self.marker)
+            && !url.query_pairs().any(|(key, _)| key == "error")
+    }
+
+    // YouTube can remove the query from the already verified document.
+    fn return_page(&self, url: &Url) -> bool {
+        url.as_str() == ACCOUNT_URL || self.marked_return(url)
     }
 }
 
@@ -159,6 +166,12 @@ fn google_session_redirect(url: &Url) -> bool {
         && matches!(url.path(), "/SetSID" | "/accounts/SetSID")
 }
 
+fn session_relay(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        !matches!(host, GOOGLE | YOUTUBE | "accounts.youtube.com") && at_host(url, host)
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Frame {
@@ -168,12 +181,20 @@ struct Frame {
     unreachable_url: Option<String>,
 }
 
+#[derive(PartialEq)]
+struct RedirectChain {
+    request_id: String,
+    loader_id: String,
+}
+
 #[derive(Default)]
 enum LoginFlow {
     #[default]
     Waiting,
     Google,
-    Callback(String),
+    Session(RedirectChain),
+    Relay(RedirectChain),
+    Callback(RedirectChain),
     Returning(String),
 }
 
@@ -202,43 +223,72 @@ impl LoginFlow {
             *self = Self::Waiting;
             return;
         };
-        let request = event["requestId"].as_str();
+        let (Some(request), Some(loader)) = (
+            event["requestId"].as_str().filter(|id| !id.is_empty()),
+            event["loaderId"].as_str().filter(|id| !id.is_empty()),
+        ) else {
+            *self = Self::Waiting;
+            return;
+        };
+        let chain = RedirectChain {
+            request_id: request.to_owned(),
+            loader_id: loader.to_owned(),
+        };
         let redirect = &event["redirectResponse"];
         let from = redirect["url"]
             .as_str()
             .and_then(|url| Url::parse(url).ok())
             .filter(|_| {
-                redirect["status"]
-                    .as_f64()
-                    .is_some_and(|status| (300.0..400.0).contains(&status))
+                matches!(
+                    redirect["status"].as_f64(),
+                    Some(301.0 | 302.0 | 303.0 | 307.0 | 308.0)
+                )
             });
-        // Require both HTTP redirects on the login tab. Back, direct navigation, and a
-        // signed-in page from saved cookies cannot establish this sequence.
-        match self {
-            Self::Google
-                if destination.callback(&url)
-                    && from.as_ref().is_some_and(google_session_redirect) =>
-            {
-                *self = request.map_or(Self::Waiting, |id| Self::Callback(id.to_owned()));
+        let from_session = from.as_ref().is_some_and(google_session_redirect);
+
+        // A session may pass through one more HTTP redirect before the callback.
+        // Only CheckCookie -> SetSID can start that path. The relay itself is
+        // never proof of success and must not commit a document.
+        *self = match self {
+            _ if url.query_pairs().any(|(key, _)| key == "error") => Self::Waiting,
+            Self::Session(id) | Self::Relay(id) | Self::Callback(id) if *id != chain => {
+                Self::Waiting
             }
-            Self::Google if at_host(&url, GOOGLE) || google_session_redirect(&url) => {}
-            Self::Callback(id)
-                if request == Some(id.as_str())
-                    && destination.returned(&url)
+            Self::Google
+                if google_session_redirect(&url)
+                    && from.as_ref().is_some_and(|url| {
+                        at_host(url, GOOGLE) && url.path() == "/CheckCookie"
+                    }) =>
+            {
+                Self::Session(chain)
+            }
+            Self::Google if at_host(&url, GOOGLE) || google_session_redirect(&url) => Self::Google,
+            Self::Session(_) if from_session && google_session_redirect(&url) => {
+                Self::Session(chain)
+            }
+            Self::Session(_) if from_session && session_relay(&url) => Self::Relay(chain),
+            Self::Google | Self::Session(_) if from_session && destination.callback(&url) => {
+                Self::Callback(chain)
+            }
+            Self::Relay(_)
+                if from.as_ref().is_some_and(session_relay) && destination.callback(&url) =>
+            {
+                Self::Callback(chain)
+            }
+            Self::Callback(_)
+                if destination.marked_return(&url)
                     && from.as_ref().is_some_and(|url| destination.callback(url)) =>
             {
-                *self = event["loaderId"]
-                    .as_str()
-                    .map_or(Self::Waiting, |id| Self::Returning(id.to_owned()));
+                Self::Returning(chain.loader_id)
             }
-            _ => *self = Self::Waiting,
-        }
+            _ => Self::Waiting,
+        };
     }
 
     fn returned(&self, destination: &Destination, frame: &Frame) -> bool {
         matches!(self, Self::Returning(loader) if *loader == frame.loader_id)
             && frame.unreachable_url.is_none()
-            && Url::parse(&frame.url).is_ok_and(|url| destination.returned(&url))
+            && Url::parse(&frame.url).is_ok_and(|url| destination.return_page(&url))
     }
 }
 
@@ -270,7 +320,7 @@ impl LoginPage {
                     .is_some_and(|url| {
                         destination.sign_in(&url)
                             || destination.google_entry(&url)
-                            || destination.returned(&url)
+                            || destination.marked_return(&url)
                     })
         });
         let target = candidates.next()?["targetId"].as_str()?;
@@ -485,6 +535,156 @@ mod tests {
         assert!(!flow.returned(&attempt.destination, &old_document));
     }
 
+    const CHECK: &str = "https://accounts.google.com/CheckCookie";
+    const SETTER: &str = "https://accounts.youtube.com/accounts/SetSID";
+    const RELAY: &str = "https://relay.example.test/transfer";
+
+    #[test]
+    fn still_accepts_consecutive_google_and_youtube_session_setters() {
+        let attempt = Attempt::new();
+        let mut flow = LoginFlow::Waiting;
+        let google = "https://accounts.google.com/SetSID";
+        flow.document(&attempt.destination, &attempt.google);
+        attempt.navigate(&mut flow, "request", CHECK, google);
+        attempt.navigate(&mut flow, "request", google, SETTER);
+        attempt.navigate(&mut flow, "request", SETTER, &attempt.callback);
+        attempt.navigate(
+            &mut flow,
+            "request",
+            &attempt.callback,
+            &attempt.returned.url,
+        );
+        assert!(flow.returned(&attempt.destination, &attempt.returned));
+    }
+
+    #[test]
+    fn follows_one_session_redirect_before_the_marked_callback() {
+        let mut attempt = Attempt::new();
+        let mut flow = LoginFlow::Waiting;
+        flow.document(&attempt.destination, &attempt.google);
+        attempt.navigate(&mut flow, "request", CHECK, SETTER);
+        attempt.navigate(&mut flow, "request", SETTER, RELAY);
+        attempt.navigate(&mut flow, "request", RELAY, &attempt.callback);
+        attempt.navigate(
+            &mut flow,
+            "request",
+            &attempt.callback,
+            &attempt.returned.url,
+        );
+        flow.document(&attempt.destination, &attempt.returned);
+        assert!(flow.returned(&attempt.destination, &attempt.returned));
+
+        // YouTube removed the query in the same document on Windows.
+        attempt.returned.url = ACCOUNT_URL.into();
+        assert!(flow.returned(&attempt.destination, &attempt.returned));
+        attempt.returned.loader_id = "different-document".into();
+        assert!(!flow.returned(&attempt.destination, &attempt.returned));
+    }
+
+    #[test]
+    fn rejects_broken_or_unrelated_session_redirects() {
+        for (check, relay, request, loader) in [
+            (
+                "https://example.test/CheckCookie",
+                RELAY,
+                "request",
+                "new-document",
+            ),
+            (
+                CHECK,
+                "http://relay.example.test/transfer",
+                "request",
+                "new-document",
+            ),
+            (
+                CHECK,
+                "https://relay.example.test/?error=cancel",
+                "request",
+                "new-document",
+            ),
+            (CHECK, RELAY, "other-request", "new-document"),
+            (CHECK, RELAY, "request", "other-document"),
+        ] {
+            let mut attempt = Attempt::new();
+            let mut flow = LoginFlow::Waiting;
+            flow.document(&attempt.destination, &attempt.google);
+            attempt.navigate(&mut flow, "request", check, SETTER);
+            attempt.navigate(&mut flow, "request", SETTER, relay);
+            attempt.returned.loader_id = loader.into();
+            attempt.navigate(&mut flow, request, relay, &attempt.callback);
+            attempt.navigate(&mut flow, request, &attempt.callback, &attempt.returned.url);
+            assert!(!flow.returned(&attempt.destination, &attempt.returned));
+        }
+    }
+
+    #[test]
+    fn a_committed_page_or_an_extra_redirect_breaks_the_chain() {
+        for commit in [true, false] {
+            let attempt = Attempt::new();
+            let mut flow = LoginFlow::Waiting;
+            flow.document(&attempt.destination, &attempt.google);
+            attempt.navigate(&mut flow, "request", CHECK, SETTER);
+            attempt.navigate(&mut flow, "request", SETTER, RELAY);
+            let next = if commit {
+                let intermediate = Frame {
+                    id: attempt.google.id.clone(),
+                    loader_id: attempt.returned.loader_id.clone(),
+                    url: RELAY.into(),
+                    unreachable_url: None,
+                };
+                flow.document(&attempt.destination, &intermediate);
+                RELAY
+            } else {
+                let extra = "https://another.example.test/transfer";
+                attempt.navigate(&mut flow, "request", RELAY, extra);
+                extra
+            };
+            attempt.navigate(&mut flow, "request", next, &attempt.callback);
+            attempt.navigate(
+                &mut flow,
+                "request",
+                &attempt.callback,
+                &attempt.returned.url,
+            );
+            assert!(!flow.returned(&attempt.destination, &attempt.returned));
+        }
+    }
+
+    #[test]
+    fn the_relay_cannot_replace_the_callback_for_this_attempt() {
+        let attempt = Attempt::new();
+        for callback in [
+            Attempt::new().callback,
+            format!("{}&error=cancel", attempt.callback),
+        ] {
+            let mut flow = LoginFlow::Waiting;
+            flow.document(&attempt.destination, &attempt.google);
+            attempt.navigate(&mut flow, "request", CHECK, SETTER);
+            attempt.navigate(&mut flow, "request", SETTER, RELAY);
+            attempt.navigate(&mut flow, "request", RELAY, &callback);
+            attempt.navigate(&mut flow, "request", &callback, &attempt.returned.url);
+            assert!(!flow.returned(&attempt.destination, &attempt.returned));
+        }
+    }
+
+    #[test]
+    fn the_http_return_still_requires_the_current_marker() {
+        for invalid in [
+            ACCOUNT_URL,
+            "https://www.youtube.com/feed/you?vlc_login=other",
+            "https://www.youtube.com/feed/you?error=cancelled",
+            "https://www.youtube.com/feed/you#other",
+            "https://m.youtube.com/feed/you",
+        ] {
+            let mut attempt = Attempt::new();
+            attempt.returned.url = invalid.into();
+            let mut flow = LoginFlow::Waiting;
+            flow.document(&attempt.destination, &attempt.google);
+            attempt.redirected(&mut flow, SETTER);
+            assert!(!flow.returned(&attempt.destination, &attempt.returned));
+        }
+    }
+
     #[test]
     fn saved_session_and_cancellation_cannot_close_the_browser() {
         let attempt = Attempt::new();
@@ -545,7 +745,8 @@ mod tests {
         let frame = json!({ "frameTree": { "frame": {
             "id": attempt.returned.id,
             "loaderId": attempt.returned.loader_id,
-            "url": attempt.returned.url,
+            // The same document can drop the attempt query before the next poll.
+            "url": ACCOUNT_URL,
         } }});
         let mut navigated_away = frame.clone();
         navigated_away["frameTree"]["frame"]["loaderId"] = json!("different-loader");
