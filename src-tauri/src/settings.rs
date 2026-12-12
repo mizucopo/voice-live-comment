@@ -121,7 +121,11 @@ struct BannedUserView {
 #[serde(default)]
 struct Credentials {
     // Keep the old key available to installed versions that still support Google Cloud STT.
-    #[serde(rename = "google", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "google",
+        deserialize_with = "deserialize_legacy_google",
+        skip_serializing_if = "Option::is_none"
+    )]
     legacy_google: Option<Credential>,
     grok: Credential,
     score: Credential,
@@ -137,6 +141,14 @@ struct Credentials {
 struct Credential {
     key: String,
     verification: Option<Verification>,
+}
+
+fn deserialize_legacy_google<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Credential>, D::Error> {
+    // Older versions serialized this field even when the Google key was unset.
+    Ok(Option::<Credential>::deserialize(deserializer)?
+        .filter(|credential| *credential != Credential::default()))
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -1916,6 +1928,26 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn clears_the_last_key_after_upgrading_with_no_google_key() {
+        let mut fixture = Fixture::new();
+        fixture.vault.credentials.replace(
+            serde_json::from_value(serde_json::json!({
+                "google": {"key": "", "verification": null},
+                "grok": {"key": "test-grok-key", "verification": null}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(fixture.restart().recognition.grok_key, "test-grok-key");
+
+        fixture
+            .data
+            .save_recognition(&fixture.path, &fixture.vault, recognition("", ""), true)
+            .unwrap();
+
+        assert!(*fixture.vault.credentials.borrow() == Credentials::default());
     }
 
     #[test]
