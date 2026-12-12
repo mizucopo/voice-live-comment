@@ -87,6 +87,8 @@ npm run tauri -- dev --config '{"identifier":"dev.mizu.voice-live-comment.dev"}'
 
 キーチェーンの項目は、サービス名にあたるアプリ識別子とアカウント `api-credentials` の組み合わせで確認します。複数のテスト用キーを追加・差し替えし、同じ組み合わせの項目が 1 件で、再ビルド後もキーが復元されることを確認します。旧版からの更新は専用の macOS ユーザーで確認し、最後のキーを削除した後は該当する項目が 0 件になることを確認します。
 
+macOS の保存契約は、偽キーチェーンを使う `python3 .github/scripts/check-credential-contract.py` でも確認できます。PR CI では必須テストの欠落と失敗を検出します。[認証情報の保管と移行](tauri-credentials.md)
+
 ## 実装の入口
 
 - `src/main.ts` が GUI と Tauri コマンドの境界です。音声の取得と STT は `src/desktop-recognition.ts` から呼び出します。

@@ -476,12 +476,22 @@ trait Vault {
     fn write(&self, credentials: &Credentials) -> Result<(), String>;
 }
 
-struct SystemVault<'a>(&'a str);
+type OpenCredential<'a> = dyn Fn(&str, &str) -> keyring::Result<keyring::Entry> + 'a;
+
+struct SystemVault<'a> {
+    service: &'a str,
+    open: &'a OpenCredential<'a>,
+}
+
+impl SystemVault<'_> {
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        (self.open)(self.service, "api-credentials").map_err(|_| CREDENTIAL_ERROR.to_owned())
+    }
+}
 
 impl Vault for SystemVault<'_> {
     fn read(&self) -> Result<Credentials, String> {
-        let entry = keyring::Entry::new(self.0, "api-credentials")
-            .map_err(|_| CREDENTIAL_ERROR.to_owned())?;
+        let entry = self.entry()?;
         match entry.get_secret() {
             Ok(value) => serde_json::from_slice(&value).map_err(|_| CREDENTIAL_ERROR.into()),
             Err(keyring::Error::NoEntry) => Ok(Credentials::default()),
@@ -490,8 +500,7 @@ impl Vault for SystemVault<'_> {
     }
 
     fn write(&self, credentials: &Credentials) -> Result<(), String> {
-        let entry = keyring::Entry::new(self.0, "api-credentials")
-            .map_err(|_| CREDENTIAL_ERROR.to_owned())?;
+        let entry = self.entry()?;
         if *credentials == Credentials::default() {
             match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -1102,7 +1111,10 @@ async fn with_data<T: Send + 'static>(
     let path = preferences_path(&app)?;
     worker(move || {
         let mut data = lock(&state.data)?;
-        let vault = SystemVault(&app.config().identifier);
+        let vault = SystemVault {
+            service: &app.config().identifier,
+            open: &keyring::Entry::new,
+        };
         if persists || legacy.is_some() {
             data.update_from_storage(&path, &vault, legacy, action)
         } else {
@@ -1393,6 +1405,9 @@ impl Settings {
         Ok(data.scoring_generation == generation && !is_banned(preferences, author_channel_id))
     }
 }
+
+#[cfg(feature = "credential-contract-test")]
+pub(super) mod credential_contract;
 
 #[cfg(test)]
 mod tests {

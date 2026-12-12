@@ -10,6 +10,10 @@ mod macos_app_update;
 mod settings;
 mod speech;
 
+#[cfg(feature = "credential-contract-test")]
+#[doc(hidden)]
+pub use settings::credential_contract::MacosHarness;
+
 use chrome::{AccountStatus, ChatSnapshot, Chrome, SendOutcome};
 use serde::Serialize;
 use std::path::PathBuf;
