@@ -14,7 +14,14 @@ use std::{
 const PRODUCTION: &str = "dev.mizu.voice-live-comment";
 const DEVELOPMENT: &str = "dev.mizu.voice-live-comment.dev";
 const OTHER_APP: &str = "dev.mizu.other-app";
-const LEGACY_ACCOUNT: &str = "legacy-api-credentials";
+
+fn legacy_account(windows: bool) -> &'static str {
+    if windows {
+        "api-credentials"
+    } else {
+        "legacy-api-credentials"
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Provider {
@@ -88,9 +95,12 @@ type ItemId = (String, String);
 #[derive(Default)]
 struct FakeKeychain {
     items: HashMap<ItemId, Vec<u8>>,
+    windows: bool,
     unavailable: bool,
     legacy_accesses: usize,
     read_race: Option<Arc<ReadRace>>,
+    #[cfg(test)]
+    fail_set: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -123,7 +133,7 @@ impl FakeCredential {
         operation: impl FnOnce(&mut FakeKeychain) -> keyring::Result<T>,
     ) -> keyring::Result<T> {
         let mut keychain = self.keychain.lock().unwrap();
-        if self.id.1 == LEGACY_ACCOUNT {
+        if self.id.1 == legacy_account(keychain.windows) {
             keychain.legacy_accesses += 1;
         } else if keychain.unavailable {
             return Err(Error::NoStorageAccess(Box::new(io::Error::other(
@@ -150,6 +160,15 @@ impl CredentialApi for FakeCredential {
 
     fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
         self.access(|keychain| {
+            #[cfg(test)]
+            if keychain.fail_set.contains(&self.id.1.as_str()) {
+                return Err(Error::NoStorageAccess(Box::new(io::Error::other(
+                    "test write failure",
+                ))));
+            }
+            if keychain.windows && secret.len() > 2560 {
+                return Err(Error::TooLong("secret".into(), 2560));
+            }
             keychain.items.insert(self.id.clone(), secret.to_vec());
             Ok(())
         })
@@ -176,34 +195,37 @@ fn entry_factory(
     }
 }
 
-pub struct MacosHarness {
+pub struct CredentialHarness {
     directory: tempfile::TempDir,
+    windows: bool,
     service: &'static str,
     keychain: Arc<Mutex<FakeKeychain>>,
     data: SettingsData,
 }
 
-impl Default for MacosHarness {
-    fn default() -> Self {
-        let mut harness = Self::empty();
+impl CredentialHarness {
+    pub fn new(windows: bool) -> Self {
+        let mut harness = Self::empty(windows);
         harness.restart();
         harness
     }
-}
 
-impl MacosHarness {
-    pub fn new_with_legacy_only(field: &str, value: &str) -> Self {
-        let mut harness = Self::empty();
+    pub fn new_with_legacy_only(windows: bool, field: &str, value: &str) -> Self {
+        let mut harness = Self::empty(windows);
         harness.seed_legacy(field, value);
         harness.restart();
         harness
     }
 
-    fn empty() -> Self {
+    fn empty(windows: bool) -> Self {
         Self {
             directory: tempfile::tempdir().unwrap(),
             service: PRODUCTION,
-            keychain: Arc::default(),
+            windows,
+            keychain: Arc::new(Mutex::new(FakeKeychain {
+                windows,
+                ..Default::default()
+            })),
             data: SettingsData::default(),
         }
     }
@@ -223,6 +245,7 @@ impl MacosHarness {
         let open = entry_factory(&self.keychain);
         let vault = SystemVault {
             service: self.service,
+            windows: self.windows,
             open: &open,
         };
         self.data.update_from_storage(&path, &vault, None, action)
@@ -246,6 +269,7 @@ impl MacosHarness {
     pub fn race_new_version_updates(&mut self) -> Result<(), String> {
         let path = self.path();
         let service = self.service;
+        let windows = self.windows;
         let keychain = &self.keychain;
         keychain.lock().unwrap().read_race = Some(Arc::new(ReadRace::default()));
         let start = Barrier::new(2);
@@ -254,6 +278,7 @@ impl MacosHarness {
                 let open = entry_factory(keychain);
                 let vault = SystemVault {
                     service,
+                    windows,
                     open: &open,
                 };
                 start.wait();
@@ -289,6 +314,7 @@ impl MacosHarness {
         let open = entry_factory(&self.keychain);
         let vault = SystemVault {
             service: self.service,
+            windows: self.windows,
             open: &open,
         };
         self.data = SettingsData::default();
@@ -300,7 +326,7 @@ impl MacosHarness {
     }
 
     fn legacy_id(&self) -> ItemId {
-        (self.service.into(), LEGACY_ACCOUNT.into())
+        (self.service.into(), legacy_account(self.windows).into())
     }
 
     fn seed_legacy(&self, field: &str, value: &str) {
@@ -400,5 +426,87 @@ impl MacosHarness {
     pub fn set_unavailable(&mut self, unavailable: bool) {
         self.keychain.lock().unwrap().unavailable = unavailable;
         self.restart();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Credential, Verification};
+
+    #[test]
+    fn windows_keeps_each_key_with_its_verification_data() {
+        let mut harness = CredentialHarness::new(true);
+        harness.set("provider-a", Some("gemini-key")).unwrap();
+        let key = |name: &str| Credential {
+            key: name.to_owned(),
+            verification: Some(Verification::Authenticated),
+        };
+        let saved = Credentials {
+            gemini: key("gemini-key"),
+            gemini_live_verification: Some(Verification::Connected),
+            grok: key("grok-key"),
+            openai: key("openai-key"),
+            score: key("typesafe-key"),
+            score_endpoint: Some("endpoint-hash".into()),
+            score_verified_model: Some("example-model".into()),
+            ..Default::default()
+        };
+        harness
+            .edit(|data, path, vault| {
+                data.commit(path, vault, data.preferences()?.clone(), saved.clone())
+            })
+            .unwrap();
+        harness.restart();
+        assert!(harness.data.credentials.as_ref() == Some(&saved));
+        let store = harness.keychain.lock().unwrap();
+        assert_eq!(store.items.len(), 4);
+        for (account, name) in [
+            ("api-gemini", "gemini-key"),
+            ("api-grok", "grok-key"),
+            ("api-openai", "openai-key"),
+            ("api-typesafe", "typesafe-key"),
+        ] {
+            let bytes = &store.items[&(PRODUCTION.into(), account.into())];
+            let value = std::str::from_utf8(bytes).unwrap();
+            assert!(value.contains(name));
+            assert_eq!(value.matches("-key").count(), 1);
+        }
+    }
+
+    #[test]
+    fn windows_restores_both_recognition_keys_on_failed_batch() {
+        let mut harness = CredentialHarness::new(true);
+        let save = |harness: &mut CredentialHarness, gemini: &str, grok: &str| {
+            harness.edit(|data, path, vault| {
+                data.save_recognition(
+                    path,
+                    vault,
+                    RecognitionInput {
+                        values: data.preferences()?.recognition.clone(),
+                        gemini_key: Some(gemini.into()),
+                        grok_key: Some(grok.into()),
+                    },
+                    true,
+                )
+            })
+        };
+        save(&mut harness, "old-gemini", "old-grok").unwrap();
+        let before = harness.keychain.lock().unwrap().items.clone();
+        // Under 2,560 characters, but over the limit once encoded as UTF-8.
+        assert!(save(&mut harness, "new-gemini", &"あ".repeat(900)).is_err());
+        assert_eq!(harness.keychain.lock().unwrap().items, before);
+        harness.keychain.lock().unwrap().fail_set = vec!["api-grok"];
+        assert!(save(&mut harness, "", "new-grok").is_err());
+        harness.restart();
+        let restored = harness.data.credentials.as_ref().unwrap();
+        assert_eq!(restored.gemini.key, "old-gemini");
+        assert_eq!(restored.grok.key, "old-grok");
+
+        // A second failure during rollback must not leave a deleted key usable in memory.
+        harness.keychain.lock().unwrap().fail_set.push("api-gemini");
+        assert!(save(&mut harness, "", "new-grok").is_err());
+        assert!(harness.get("provider-a").unwrap().is_none());
+        assert_eq!(harness.data.credentials.unwrap().grok.key, "old-grok");
     }
 }

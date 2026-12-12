@@ -87,6 +87,10 @@ SOURCES = {
 EXACT.add("vitest.config.ts")
 
 
+class PolicyViolation(ValueError):
+    """A confirmed violation, distinct from an incomplete check."""
+
+
 def git_result(repo, *parts, check=True):
     executable = shutil.which("git")
     if executable is None:
@@ -166,11 +170,11 @@ def answers(tree):
         raise ValueError("invalid Copier answers")
     rev, src = value.get("_commit"), value.get("_src_path")
     if not isinstance(src, str) or src not in SOURCES:
-        raise ValueError("Copier source differs from the canonical template repository")
+        raise PolicyViolation("Copier source differs from the canonical template repository")
     if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-f]{7,40}", rev):
         raise ValueError("Copier revision must be a hexadecimal commit")
-    if value.get("use_repo_template_policy") is not True:
-        raise ValueError("the active repo-template policy cannot be disabled in a candidate PR")
+    if value.get("use_repo_template_policy", True) is not True:
+        raise PolicyViolation("the active repo-template policy cannot be disabled in a candidate PR")
     return rev, {key: v for key, v in value.items() if not key.startswith("_")}
 
 
@@ -180,8 +184,9 @@ def sha_at(repo, name):
 
 def ancestor(repo, earlier, later):
     run = git_result(repo, "merge-base", "--is-ancestor", earlier, later, check=False)
-    if run.returncode:
-        raise ValueError("template commit must advance on canonical main, not a separate branch")
+    if run.returncode == 1:
+        raise PolicyViolation("template commit must advance on canonical main, not a separate branch")
+    run.check_returncode()
 
 
 def render(repo, rev, values, dest):
@@ -363,7 +368,7 @@ def check(base_path, head_path, canonical, head_commit=None):
         proposed - current for current, proposed in zip(rules, candidate_rules, strict=True)
     )))
     if added_exceptions:
-        raise ValueError("new downstream exceptions are not allowed; update repo-template first:\n- " +
+        raise PolicyViolation("new downstream exceptions are not allowed; update repo-template first:\n- " +
                          "\n- ".join(added_exceptions))
     before, old_values = answers(base)
     after, new_values = answers(head)
@@ -386,7 +391,7 @@ def check(base_path, head_path, canonical, head_commit=None):
             updated_base = render(canonical, new_sha, old_values, root / "updated-base")
         failures = differences(base, head, old, new, updated_base, rules)
     if failures:
-        raise ValueError("unapproved local changes; update repo-template first:\n- " +
+        raise PolicyViolation("unapproved local changes; update repo-template first:\n- " +
                          "\n- ".join(failures))
 
 
@@ -400,7 +405,8 @@ def main():
         check(args.base, args.head, args.template, args.head_commit)
     except (OSError, ValueError, TypeError, yaml.YAMLError, subprocess.SubprocessError) as exc:
         print(f"Template policy: {exc}", file=sys.stderr)
-        return 1
+        # Reserve 3 for confirmed violations. Python itself can exit with 1 or 2.
+        return 3 if isinstance(exc, PolicyViolation) else 2
     print("Template policy: no unapproved managed changes")
     return 0
 

@@ -1,4 +1,4 @@
-// Each selected platform is simulated by an isolated fake backend, including on Linux CI.
+// Each platform is simulated by an isolated fake backend, including on Linux CI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Macos,
@@ -8,11 +8,9 @@ pub enum Platform {
 
 #[path = "credential_contract/adapter.rs"]
 mod adapter;
-#[path = "../src/credential_retirement.rs"]
-mod credential_retirement;
 use adapter::Harness;
 
-const PLATFORMS: [Platform; 1] = [Platform::Macos];
+const PLATFORMS: [Platform; 3] = [Platform::Macos, Platform::Linux, Platform::Windows];
 
 #[test]
 fn platform_storage_layout_and_restore() {
@@ -162,4 +160,16 @@ fn unavailable_store_preserves_values() {
         assert_eq!(store.get("provider-a").unwrap().as_deref(), Some("dummy-a"));
         assert_eq!(store.get("provider-b").unwrap().as_deref(), Some("dummy-b"));
     }
+}
+
+#[test]
+fn windows_oversize_preserves_existing_values() {
+    let mut store = Harness::new(Platform::Windows);
+    store.set("provider-a", Some("dummy-a")).unwrap();
+    store.set("provider-b", Some("dummy-b")).unwrap();
+    assert!(store.set("provider-b", Some(&"x".repeat(2561))).is_err());
+    store.restart();
+    assert_eq!(store.get("provider-a").unwrap().as_deref(), Some("dummy-a"));
+    assert_eq!(store.get("provider-b").unwrap().as_deref(), Some("dummy-b"));
+    assert_eq!(store.item_count(), 2);
 }
