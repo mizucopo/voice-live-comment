@@ -1,4 +1,4 @@
-_commit: ed9cdb5
+_commit: b85ee58
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -9,8 +9,12 @@ node_version: '24'
 project_description: 音声認識でYouTube Liveにコメント投稿
 project_name: voice-live-comment
 project_version: 2.1.1
-repo_template_policy_ruleset_source: false
 rust_version: stable
+tauri_credential_contract: true
+tauri_credential_contract_platforms:
+- macos
+tauri_credential_legacy_migration: false
+tauri_credential_retired_cleanup: false
 tauri_distribution_licenses:
 - LICENSE.txt
 tauri_distribution_smoke: true
