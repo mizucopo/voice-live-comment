@@ -80,6 +80,23 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     expect(page.read()).toEqual({ status: "checking" });
   });
 
+  it("ログインと無関係なリンクではログアウトと確定しない", () => {
+    const page = accountPage();
+    page.loggedIn(false);
+    const link = page.signIn();
+    for (const href of [
+      "https://example.test/signin",
+      "https://accounts.google.com/Logout",
+      "/signin-help",
+      "/watch?next=/signin",
+    ]) {
+      link.setAttribute("href", href);
+      expect(page.read()).toEqual({ status: "checking" });
+    }
+    link.setAttribute("href", "/signin?next=%2Ffeed%2Fyou");
+    expect(page.read()).toEqual({ status: "signedOut" });
+  });
+
   it("メニューが描画されなければ上限まで間隔をあけて開き直す", () => {
     const page = accountPage();
     page.loggedIn(true);

@@ -2242,6 +2242,89 @@ describe("YouTube アカウントの状態表示", () => {
     expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
   });
 
+  it("再起動直後の一時的な未ログインでハンドルを消さず、新しいページで確認する", async () => {
+    remember("@original");
+    account = { status: "signedOut" };
+    await openOnDesktop("Windows");
+    expectStatus("アカウント確認中");
+    expectAccountAction();
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@original");
+    expect(find<HTMLButtonElement>("#send").disabled).toBe(true);
+
+    account = signedIn("@renamed");
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@renamed");
+    expect(requests()).toHaveLength(2);
+    expect(requests()[1]?.requestId).not.toBe(requests()[0]?.requestId);
+    expect(JSON.parse(localStorage.getItem(cacheSetting)!).handle).toBe("@renamed");
+  });
+
+  it("再起動後も未ログインなら再確認でキャッシュを破棄する", async () => {
+    remember("@original");
+    account = { status: "signedOut" };
+    await openOnDesktop("Windows");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests()).toHaveLength(2);
+    expectStatus("ログアウト中");
+    expectAccountAction("login");
+    expect(localStorage.getItem(cacheSetting)).toBe(JSON.stringify("signedOut"));
+  });
+
+  it("再起動時の再確認に失敗してもキャッシュだけでログイン済みにしない", async () => {
+    remember("@original");
+    account = { status: "signedOut" };
+    await openOnDesktop("Windows");
+    account = { status: "unavailable" };
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("アカウントを確認できません");
+    expectAccountAction("recover");
+    account = signedIn(null, selectedKey);
+    focusWindow();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expect(localStorage.getItem(cacheSetting)).toBe("null");
+  });
+
+  it("前面に戻るたびに確認し直しても最初の期限を超えない", async () => {
+    account = new Promise(() => {});
+    await openOnDesktop("Macintosh");
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(4000);
+      focusWindow();
+    }
+    await vi.advanceTimersByTimeAsync(3000);
+    expectStatus("アカウントを確認できません");
+    expectAccountAction("recover");
+  });
+
+  it("確認の途中でログアウトに失敗してもチャンネル確認中のままにしない", async () => {
+    account = signedIn(null, null, true);
+    await openOnDesktop("Macintosh");
+    await openOptions();
+    expectStatus("ログイン中（チャンネル確認中）");
+    mocks.invoke.mockRejectedValueOnce(new Error("ログアウトに失敗しました"));
+    find<HTMLButtonElement>("#logout").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中（チャンネル取得不可）");
+    expectAccountAction("logout");
+  });
+
+  it("配信接続で確認を中断したときはチャンネル確認中のままにしない", async () => {
+    account = signedIn(null, null, true);
+    await openOnDesktop("Macintosh");
+    expectStatus("ログイン中（チャンネル確認中）");
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "connect_chat") return new Promise(() => {});
+      return desktopCommand(command, args);
+    });
+    find<HTMLInputElement>("#stream-url").value = streamUrl;
+    find<HTMLFormElement>("#connection-form").dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.advanceTimersByTimeAsync(15_000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+  });
+
   it("再起動時の取得失敗では照合できたキャッシュだけを表示し、取得できれば更新する", async () => {
     remember("@original");
     account = signedIn();
