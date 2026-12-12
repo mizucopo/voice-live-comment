@@ -16,14 +16,24 @@
   const masthead = document.querySelector("ytd-masthead");
   const avatar = masthead?.querySelector("#avatar-btn");
   const signedIn = window.ytcfg?.get?.("LOGGED_IN");
+  const signInLink = (link) => {
+    if (!shown(link)) return false;
+    try {
+      const url = new URL(link.href);
+      if (url.username || url.password) return false;
+      if (url.origin === origin) return url.pathname === "/signin";
+      return (
+        url.origin === "https://accounts.google.com" &&
+        (url.pathname === "/ServiceLogin" || /^\/(?:v\d+\/)?signin(?:\/|$)/u.test(url.pathname))
+      );
+    } catch {
+      return false;
+    }
+  };
   if (
     signedIn === false &&
     !shown(avatar) &&
-    [
-      ...(masthead?.querySelectorAll(
-        'a[href*="/signin"], a[href^="https://accounts.google.com/"]',
-      ) ?? []),
-    ].some(shown)
+    [...(masthead?.querySelectorAll("a[href]") ?? [])].some(signInLink)
   ) {
     return { status: "signedOut" };
   }
