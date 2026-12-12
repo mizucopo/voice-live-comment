@@ -34,7 +34,8 @@ pub fn install(app: &AppHandle, update: &Update, bytes: &[u8]) -> Result<PathBuf
     // path only sees the replacement after its quarantine information is in place.
     let staging = tempfile::Builder::new()
         .prefix(".voice-live-comment-update-")
-        .tempdir_in(bundle.parent().ok_or("missing application directory")?)?;
+        .tempdir_in(bundle.parent().ok_or("missing application directory")?)
+        .map_err(staging_error)?;
     let replacement = staging.path().join("update.app");
     fs::create_dir(&replacement)?;
     let updater = app
@@ -50,6 +51,16 @@ pub fn install(app: &AppHandle, update: &Update, bytes: &[u8]) -> Result<PathBuf
     quarantine_bundle(&replacement, update.download_url.as_str())?;
     install_staged_bundle(staging, &replacement, bundle, update.download_url.as_str())?;
     Ok(bundle.to_path_buf())
+}
+
+fn staging_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::ReadOnlyFilesystem {
+        return io::Error::new(
+            error.kind(),
+            "アプリの起動元が読み取り専用です。アプリを終了し、Homebrew 版は「brew upgrade --cask voice-live-comment」で、ZIP 版は GitHub Releases から手動で更新してください。",
+        );
+    }
+    error
 }
 
 fn install_staged_bundle(
@@ -294,6 +305,15 @@ exec /usr/bin/open -n -g "$2""#,
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, symlink};
+
+    #[test]
+    fn only_read_only_staging_failures_suggest_a_manual_update() {
+        let error = staging_error(io::Error::from_raw_os_error(libc::EROFS));
+        assert!(error.to_string().contains("手動で更新"));
+
+        let full = staging_error(io::Error::from_raw_os_error(libc::ENOSPC));
+        assert_eq!(full.raw_os_error(), Some(libc::ENOSPC));
+    }
 
     #[test]
     fn atomically_exchanges_the_quarantined_bundle_and_rollback_copy() {
