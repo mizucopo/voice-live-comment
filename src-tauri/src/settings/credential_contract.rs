@@ -11,6 +11,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(test, windows))]
+mod windows;
+
 const PRODUCTION: &str = "dev.mizu.voice-live-comment";
 const DEVELOPMENT: &str = "dev.mizu.voice-live-comment.dev";
 const OTHER_APP: &str = "dev.mizu.other-app";
