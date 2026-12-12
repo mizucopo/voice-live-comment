@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import stat
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tarfile
 import tempfile
@@ -62,8 +62,10 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+# Use the runner's gh, cargo and minisign binaries with argument lists.
+# Release data and file paths are never interpolated into shell commands.
 def gh_api(*arguments):
-    return json.loads(subprocess.check_output(["gh", "api", *arguments]))
+    return json.loads(subprocess.check_output(["gh", "api", *arguments]))  # nosec B603, B607
 
 
 def public_key(version):
@@ -107,7 +109,7 @@ def asset_name(prefix, target):
 def stage_assets(prefix, directory):
     target = os.environ["RUST_TARGET"]
     _, bundle, pattern, _ = TARGETS[target]
-    metadata = subprocess.check_output([
+    metadata = subprocess.check_output([  # nosec B603, B607
         "cargo", "metadata", "--manifest-path", "src-tauri/Cargo.toml",
         "--no-deps", "--format-version", "1",
     ])
@@ -135,7 +137,7 @@ def verify_signature(package, signature, key, version):
         signed = Path(scratch) / "updater.minisig"
         public.write_bytes(key)
         signed.write_bytes(decoded)
-        subprocess.run(
+        subprocess.run(  # nosec B603, B607
             ["minisign", "-Vm", str(package), "-p", str(public), "-x", str(signed), "-q"],
             check=True,
         )
@@ -261,7 +263,7 @@ class ReleaseUpdater:
         require(asset, f"Missing uploaded updater asset: {name}")
         path = directory / name
         with path.open("wb") as output:
-            subprocess.run(
+            subprocess.run(  # nosec B603, B607
                 ["gh", "api", f"/repos/{REPOSITORY}/releases/assets/{asset['id']}",
                  "-H", "Accept: application/octet-stream"],
                 stdout=output,
@@ -303,7 +305,7 @@ class ReleaseUpdater:
             if asset["name"] == path.name:
                 self.delete_draft_asset(release_id, asset)
         url = f"https://uploads.github.com/repos/{REPOSITORY}/releases/{release_id}/assets"
-        subprocess.run(
+        subprocess.run(  # nosec B603, B607
             ["gh", "api", "--method", "POST", f"{url}?name={quote(path.name, safe='')}",
              "-H", "Content-Type: application/octet-stream", "--input", str(path)],
             stdout=subprocess.DEVNULL,
@@ -313,7 +315,7 @@ class ReleaseUpdater:
     def delete_draft_asset(self, release_id, asset):
         require(type(asset.get("id")) is int and asset["id"] > 0, "Invalid draft asset ID")
         self.read_release(release_id, draft=True)
-        subprocess.run(
+        subprocess.run(  # nosec B603, B607
             ["gh", "api", "--method", "DELETE", f"/repos/{REPOSITORY}/releases/assets/{asset['id']}"],
             check=True,
         )
@@ -377,7 +379,7 @@ def read_release_api(path, *, missing=False):
     command = [sys.executable, "-I", ".github/scripts/release.py", "read-api", "--path", path]
     if missing:
         command.append("--missing")
-    return json.loads(subprocess.check_output(command))
+    return json.loads(subprocess.check_output(command))  # nosec B603
 
 
 def main():
