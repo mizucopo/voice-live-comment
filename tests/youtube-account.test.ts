@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://www.youtube.com/feed/you"}
 
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
@@ -87,6 +88,8 @@ describe("専用 Chrome の表示用アカウント確認", () => {
     for (const href of [
       "https://example.test/signin",
       "https://accounts.google.com/Logout",
+      "signin",
+      "./signin",
       "/signin-help",
       "/watch?next=/signin",
     ]) {

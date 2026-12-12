@@ -19,7 +19,7 @@
   const signInLink = (link) => {
     if (!shown(link)) return false;
     try {
-      const url = new URL(link.getAttribute("href"), origin);
+      const url = new URL(link.href);
       if (url.username || url.password) return false;
       if (url.origin === origin) return url.pathname === "/signin";
       return (
