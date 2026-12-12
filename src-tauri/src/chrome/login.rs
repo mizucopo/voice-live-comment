@@ -181,7 +181,10 @@ enum LoginFlow {
     Waiting,
     Google,
     Callback(String),
-    Returning(String),
+    Returning {
+        request_id: String,
+        loader_id: String,
+    },
 }
 
 impl LoginFlow {
@@ -234,16 +237,30 @@ impl LoginFlow {
                     && destination.return_page(&url)
                     && from.as_ref().is_some_and(|url| destination.callback(url)) =>
             {
-                *self = event["loaderId"]
-                    .as_str()
-                    .map_or(Self::Waiting, |id| Self::Returning(id.to_owned()));
+                *self = match event["loaderId"].as_str() {
+                    Some(loader) => Self::Returning {
+                        request_id: std::mem::take(id),
+                        loader_id: loader.to_owned(),
+                    },
+                    None => Self::Waiting,
+                };
             }
+            // A final HTTP redirect may strip the query before the document commits.
+            Self::Returning {
+                request_id,
+                loader_id,
+            } if request == Some(request_id.as_str())
+                && event["loaderId"] == loader_id.as_str()
+                && from
+                    .as_ref()
+                    .is_some_and(|url| destination.marked_return(url))
+                && url.as_str() == ACCOUNT_URL => {}
             _ => *self = Self::Waiting,
         }
     }
 
     fn returned(&self, destination: &Destination, frame: &Frame) -> bool {
-        matches!(self, Self::Returning(loader) if *loader == frame.loader_id)
+        matches!(self, Self::Returning { loader_id, .. } if *loader_id == frame.loader_id)
             && frame.unreachable_url.is_none()
             && Url::parse(&frame.url).is_ok_and(|url| destination.return_page(&url))
     }
@@ -514,6 +531,28 @@ mod tests {
         attempt.returned.url = ACCOUNT_URL.into();
         attempt.returned.loader_id = "different-document".into();
         assert!(!flow.returned(&attempt.destination, &attempt.returned));
+    }
+
+    #[test]
+    fn follows_a_redirect_stripping_the_marker_only_in_the_same_request() {
+        for (request, loader, expected) in [
+            ("return-request", "new-document", true),
+            ("other-request", "new-document", false),
+            ("return-request", "other-document", false),
+        ] {
+            let mut attempt = Attempt::new();
+            let mut flow = LoginFlow::Waiting;
+            flow.document(&attempt.destination, &attempt.google);
+            attempt.redirected(&mut flow, "https://accounts.google.com/SetSID");
+            attempt.returned.loader_id = loader.into();
+            attempt.navigate(&mut flow, request, &attempt.returned.url, ACCOUNT_URL);
+            attempt.returned.url = ACCOUNT_URL.into();
+            flow.document(&attempt.destination, &attempt.returned);
+            assert_eq!(
+                flow.returned(&attempt.destination, &attempt.returned),
+                expected
+            );
+        }
     }
 
     #[test]
