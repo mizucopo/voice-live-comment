@@ -12,7 +12,7 @@ mod speech;
 
 #[cfg(feature = "credential-contract-test")]
 #[doc(hidden)]
-pub use settings::credential_contract::MacosHarness;
+pub use settings::credential_contract::CredentialHarness;
 
 use chrome::{AccountStatus, ChatSnapshot, Chrome, SendOutcome};
 use serde::Serialize;

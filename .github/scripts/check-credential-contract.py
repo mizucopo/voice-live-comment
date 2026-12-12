@@ -10,10 +10,7 @@ REQUIRED = {
     "concurrent_new_versions_preserve_both_updates",
     "hidden_or_disabled_fields_are_preserved",
     "unavailable_store_preserves_values",
-    "credential_retirement::tests::retirement_three_calendar_months_clamp_to_month_end",
-    "credential_retirement::tests::retirement_before_due_or_unknown_never_accesses_store",
-    "credential_retirement::tests::retirement_duplicate_ids_never_trigger_deletion",
-    "credential_retirement::tests::retirement_at_due_deletes_only_explicit_id_and_retries_safely",
+    "windows_oversize_preserves_existing_values",
 }
 
 

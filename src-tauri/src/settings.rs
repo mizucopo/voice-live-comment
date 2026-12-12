@@ -471,49 +471,12 @@ fn staged_preferences(
     Ok(staged)
 }
 
+mod system_vault;
+use system_vault::SystemVault;
+
 trait Vault {
     fn read(&self) -> Result<Credentials, String>;
-    fn write(&self, credentials: &Credentials) -> Result<(), String>;
-}
-
-type OpenCredential<'a> = dyn Fn(&str, &str) -> keyring::Result<keyring::Entry> + 'a;
-
-struct SystemVault<'a> {
-    service: &'a str,
-    open: &'a OpenCredential<'a>,
-}
-
-impl SystemVault<'_> {
-    fn entry(&self) -> Result<keyring::Entry, String> {
-        (self.open)(self.service, "api-credentials").map_err(|_| CREDENTIAL_ERROR.to_owned())
-    }
-}
-
-impl Vault for SystemVault<'_> {
-    fn read(&self) -> Result<Credentials, String> {
-        let entry = self.entry()?;
-        match entry.get_secret() {
-            Ok(value) => serde_json::from_slice(&value).map_err(|_| CREDENTIAL_ERROR.into()),
-            Err(keyring::Error::NoEntry) => Ok(Credentials::default()),
-            Err(_) => Err(CREDENTIAL_ERROR.into()),
-        }
-    }
-
-    fn write(&self, credentials: &Credentials) -> Result<(), String> {
-        let entry = self.entry()?;
-        if *credentials == Credentials::default() {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(_) => Err(CREDENTIAL_ERROR.into()),
-            }
-        } else {
-            let secret =
-                serde_json::to_vec(credentials).map_err(|_| CREDENTIAL_ERROR.to_owned())?;
-            entry
-                .set_secret(&secret)
-                .map_err(|_| CREDENTIAL_ERROR.into())
-        }
-    }
+    fn write(&self, previous: &Credentials, credentials: &Credentials) -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -619,6 +582,27 @@ impl SettingsData {
         self.credentials.clone().unwrap_or_default()
     }
 
+    fn write_credentials(
+        &mut self,
+        vault: &impl Vault,
+        previous: &Credentials,
+        next: &Credentials,
+    ) -> Result<(), String> {
+        vault.write(previous, next).inspect_err(|_| {
+            // A failed Windows batch may also have lost access during rollback.
+            let stored = vault.read().ok();
+            if self.credentials != stored {
+                let previous_score = self.score_view();
+                self.credentials = stored;
+                for slot in &mut self.tests {
+                    slot.pending = None;
+                    slot.accepted = None;
+                }
+                self.refresh_scoring(previous_score);
+            }
+        })
+    }
+
     fn commit(
         &mut self,
         path: &Path,
@@ -646,12 +630,11 @@ impl SettingsData {
             if self.credentials.is_none() {
                 return Err(CREDENTIAL_ERROR.into());
             }
-            vault.write(&credentials)?;
+            self.write_credentials(vault, &previous_credentials, &credentials)?;
         }
         if staged.is_some_and(|staged| staged.persist(path).is_err()) {
-            if changed_credentials && vault.write(&previous_credentials).is_err() {
-                self.credentials = None;
-                return Err(CREDENTIAL_ERROR.into());
+            if changed_credentials {
+                self.write_credentials(vault, &credentials, &previous_credentials)?;
             }
             return Err(STORE_ERROR.into());
         }
@@ -1114,6 +1097,7 @@ async fn with_data<T: Send + 'static>(
         let vault = SystemVault {
             service: &app.config().identifier,
             open: &keyring::Entry::new,
+            windows: cfg!(target_os = "windows"),
         };
         if persists || legacy.is_some() {
             data.update_from_storage(&path, &vault, legacy, action)
@@ -1429,7 +1413,7 @@ mod tests {
             Ok(self.credentials.borrow().clone())
         }
 
-        fn write(&self, credentials: &Credentials) -> Result<(), String> {
+        fn write(&self, _previous: &Credentials, credentials: &Credentials) -> Result<(), String> {
             if self.unavailable {
                 return Err(CREDENTIAL_ERROR.into());
             }
