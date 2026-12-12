@@ -263,6 +263,9 @@ impl LoginFlow {
                 Self::Session(chain)
             }
             Self::Google if at_host(&url, GOOGLE) || google_session_redirect(&url) => Self::Google,
+            Self::Session(_) if from_session && google_session_redirect(&url) => {
+                Self::Session(chain)
+            }
             Self::Session(_) if from_session && session_relay(&url) => Self::Relay(chain),
             Self::Google | Self::Session(_) if from_session && destination.callback(&url) => {
                 Self::Callback(chain)
@@ -535,6 +538,24 @@ mod tests {
     const CHECK: &str = "https://accounts.google.com/CheckCookie";
     const SETTER: &str = "https://accounts.youtube.com/accounts/SetSID";
     const RELAY: &str = "https://relay.example.test/transfer";
+
+    #[test]
+    fn still_accepts_consecutive_google_and_youtube_session_setters() {
+        let attempt = Attempt::new();
+        let mut flow = LoginFlow::Waiting;
+        let google = "https://accounts.google.com/SetSID";
+        flow.document(&attempt.destination, &attempt.google);
+        attempt.navigate(&mut flow, "request", CHECK, google);
+        attempt.navigate(&mut flow, "request", google, SETTER);
+        attempt.navigate(&mut flow, "request", SETTER, &attempt.callback);
+        attempt.navigate(
+            &mut flow,
+            "request",
+            &attempt.callback,
+            &attempt.returned.url,
+        );
+        assert!(flow.returned(&attempt.destination, &attempt.returned));
+    }
 
     #[test]
     fn follows_one_session_redirect_before_the_marked_callback() {
