@@ -30,6 +30,7 @@ tauri_release_targets:
 tauri_updater_public_key: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUwRkUwNTFENEM2QTYwNzYKUldSMllHcE1IUVgrNEtGeXp0bExRVW84TUJQWnZUMFZBY0xxeUJtYlVITndSRkowVHFnQU1NVlMK
 tauri_updater_repository: mizucopo/voice-live-comment
 tauri_updater_targets:
+- x86_64-pc-windows-msvc
 - aarch64-apple-darwin
 tauri_version: 2.1.1
 use_chrome_extension: false
@@ -51,4 +52,3 @@ vitest_environment: jsdom
 vitest_setup_files:
 - ./tests/setup.ts
 repo_template_tauri_branding_assets_created: true
-use_repo_template_policy: true

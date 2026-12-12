@@ -21,6 +21,8 @@ REPOSITORY = "mizucopo/voice-live-comment"
 ENDPOINT = f"https://github.com/{REPOSITORY}/releases/latest/download/latest.json"
 TARGETS = {
 
+    "x86_64-pc-windows-msvc": ("windows-x86_64", "nsis", "*-setup.exe", "-setup.exe"),
+
     "aarch64-apple-darwin": ("darwin-aarch64", "macos", "*.app.tar.gz", ".app.tar.gz"),
 
 }

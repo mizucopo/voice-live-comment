@@ -138,7 +138,7 @@ jobs:
           INSPECT_DRAFT_RELEASES: "true"
         run: |
           if [ "$IS_PRERELEASE" = "false" ]; then
-            RELEASE_ASSET_NAMES+="|$ZIP_PREFIX-darwin-aarch64.app.tar.gz|$ZIP_PREFIX-darwin-aarch64.app.tar.gz.sig|latest.json"
+            RELEASE_ASSET_NAMES+="|$ZIP_PREFIX-windows-x86_64-setup.exe|$ZIP_PREFIX-windows-x86_64-setup.exe.sig|$ZIP_PREFIX-darwin-aarch64.app.tar.gz|$ZIP_PREFIX-darwin-aarch64.app.tar.gz.sig|latest.json"
           fi
           set -euo pipefail
 
@@ -386,7 +386,7 @@ jobs:
           - platform: windows-x64
             runner: windows-latest
             target: x86_64-pc-windows-msvc
-            updater: false
+            updater: true
           - platform: windows-arm64
             runner: windows-11-arm
             target: aarch64-pc-windows-msvc
@@ -659,6 +659,18 @@ jobs:
             exit 1
           fi
           BASH
+      - name: Build signed Windows updater bundle
+        if: runner.os == 'Windows' && matrix.updater && needs.preflight.outputs.is_prerelease == 'false'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Tauri updater signing key is required}"
+          config="$RUNNER_TEMP/tauri-updater-config.json"
+          python -I .github/scripts/tauri-updater.py config "$config"
+          npm run tauri -- build --target "$RUST_TARGET" --bundles nsis --config "$config"
       - name: Stage updater assets
         if: matrix.updater && needs.preflight.outputs.is_prerelease == 'false'
         id: updater-assets
@@ -779,7 +791,7 @@ jobs:
         run: |
           RELEASE_ASSET_NAMES="$ZIP_PREFIX-linux-x86_64.zip|$ZIP_PREFIX-windows-x64.zip|$ZIP_PREFIX-windows-arm64.zip|$ZIP_PREFIX-macos-arm64.zip"
           if [ "$IS_PRERELEASE" = "false" ]; then
-            RELEASE_ASSET_NAMES+="|$ZIP_PREFIX-darwin-aarch64.app.tar.gz|$ZIP_PREFIX-darwin-aarch64.app.tar.gz.sig|latest.json"
+            RELEASE_ASSET_NAMES+="|$ZIP_PREFIX-windows-x86_64-setup.exe|$ZIP_PREFIX-windows-x86_64-setup.exe.sig|$ZIP_PREFIX-darwin-aarch64.app.tar.gz|$ZIP_PREFIX-darwin-aarch64.app.tar.gz.sig|latest.json"
           fi
           inspect_release_state() {
             set -euo pipefail

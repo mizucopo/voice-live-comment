@@ -100,8 +100,8 @@ const appleStatus = element("#apple-status");
 const appleDownload = element<HTMLButtonElement>("#apple-download");
 const macDesktop = isTauri() && navigator.userAgent.includes("Macintosh");
 const windowsDesktop = isTauri() && navigator.userAgent.includes("Windows");
-const windowsZipReason =
-  "Windows（ローカル・実験機能）には Windows のパッケージ ID が必要です。この ZIP 版では利用できません。";
+const windowsPackageReason =
+  "Windows（ローカル・実験機能）には Windows のパッケージ ID が必要です。インストーラー版と ZIP 版では利用できません。";
 const unverifiedProviderReason = "保存した音声認識サービスの疎通テストを確認してください。";
 let appleModel: AppleModelStatus | undefined;
 let checkingAppleModel = false;
@@ -1091,7 +1091,7 @@ function restoreProvider(): void {
   } else if (option.parentElement !== provider) {
     unavailableProviderMessage = `この OS では、保存した ${option.text} を利用できません。`;
   } else if (option === windowsOption) {
-    unavailableProviderMessage = windowsZipReason;
+    unavailableProviderMessage = windowsPackageReason;
   } else if (option === appleOption || cloudKey(savedProvider)) {
     provider.value = savedProvider;
   } else {
