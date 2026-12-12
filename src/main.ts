@@ -142,12 +142,14 @@ const scoreStatus = element("#score-status");
 
 let connection: Connection | undefined;
 let connecting = false;
-let accountState: AccountStatus["status"] = "checking";
+let accountState: AccountStatus = { status: "checking" };
 let changingAccount = false;
 let allowLogoutRetry = false;
 let accountRequestId = 0;
 let accountTimer: ReturnType<typeof setTimeout> | undefined;
-let accountDeadline: ReturnType<typeof setTimeout> | undefined;
+let accountCheck:
+  | { attempts: number; fallback: AccountStatus; deadline: ReturnType<typeof setTimeout> }
+  | undefined;
 // A null record marks a previous sign-in whose handle could not be cached.
 let accountHistory = isTauri() ? loadAccountHistory() : undefined;
 let accountHandleRequest: "awaitingStartup" | "awaitingLogin" | "readHandle" | undefined;
@@ -155,6 +157,7 @@ if (isTauri() && localStorage.getItem(ACCOUNT_LOGIN_PENDING_SETTING) === "true")
   accountHandleRequest = "awaitingLogin";
 } else if (accountHistory === undefined) accountHandleRequest = "awaitingStartup";
 else if (accountHistory !== "signedOut") accountHandleRequest = "readHandle";
+let confirmStartupLogout = accountHandleRequest === "readHandle";
 let postingSuspendedForAccount = accountHandleRequest === "awaitingLogin";
 let chat = new ChatReadout();
 let snapshot: ChatSnapshot | undefined;
@@ -502,8 +505,8 @@ function renderAccount(account: AccountStatus): void {
       label = "ログイン用 Chrome を使用中";
       break;
   }
-  const wasLoginWindowOpen = accountState === "loginWindowOpen";
-  accountState = account.status;
+  const wasLoginWindowOpen = accountState.status === "loginWindowOpen";
+  accountState = account;
   for (const indicator of [accountStatus, settingsAccountStatus]) {
     if (indicator.textContent !== label) indicator.textContent = label;
     indicator.dataset.status = status;
@@ -522,32 +525,42 @@ function renderAccount(account: AccountStatus): void {
 function cancelAccountCheck(): void {
   accountRequestId += 1;
   clearTimeout(accountTimer);
-  clearTimeout(accountDeadline);
+  clearTimeout(accountCheck?.deadline);
+  accountCheck = undefined;
 }
 
 function pauseAccountCheck(): void {
   cancelAccountCheck();
-  if (accountState === "checking") renderAccount({ status: "unavailable" });
+  if (accountState.status === "checking") renderAccount({ status: "unavailable" });
+  if (accountState.status === "signedIn" && accountState.channelPending) {
+    renderAccount({ status: "signedIn", handle: accountState.handle });
+  }
 }
 
 function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
   if (!isTauri() || connecting || changingAccount) return;
-  cancelAccountCheck();
-  const requestId = accountRequestId;
-  let fallback: AccountStatus = { status: "unavailable" };
-  if (trigger === "explicit" && accountState !== "loginWindowOpen") {
+  clearTimeout(accountTimer);
+  const requestId = ++accountRequestId;
+  // A focus or account change needs a fresh page, but cannot extend an in-flight check.
+  const check = (accountCheck ??= {
+    attempts: 0,
+    fallback: { status: "unavailable" },
+    deadline: setTimeout(() => finish(check.fallback), ACCOUNT_CHECK_TIMEOUT_MS),
+  });
+  check.fallback = { status: "unavailable" };
+  if (trigger === "explicit" && accountState.status !== "loginWindowOpen") {
     renderAccount({ status: "checking" });
   }
-  accountDeadline = setTimeout(() => finish(fallback), ACCOUNT_CHECK_TIMEOUT_MS);
-  void probe(1);
+  void probe();
 
   function finish(account: AccountStatus): void {
-    if (requestId !== accountRequestId) return;
+    if (accountCheck !== check) return;
     cancelAccountCheck();
     renderAccount(account);
     if (account.status === "loginWindowOpen") {
       accountTimer = setTimeout(() => refreshAccount("periodic"), ACCOUNT_RETRY_MS);
     } else {
+      confirmStartupLogout = false;
       if (accountHandleRequest !== "awaitingLogin") accountHandleRequest = undefined;
       const confirmed =
         account.status === "signedOut" || (account.status === "signedIn" && account.handle);
@@ -556,19 +569,29 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
     }
   }
 
-  async function probe(attempt: number): Promise<void> {
+  async function probe(): Promise<void> {
+    if (check.attempts >= ACCOUNT_CHECK_LIMIT) {
+      finish(check.fallback);
+      return;
+    }
+    check.attempts += 1;
     const includeHandle = accountHandleRequest === "readHandle";
     try {
       const account = await invoke<AccountReading>("youtube_account", { requestId, includeHandle });
       if (requestId !== accountRequestId) return;
 
       if (account.status === "signedIn") {
+        confirmStartupLogout = false;
         postingSuspendedForAccount = false;
         const { accountKey, channelPending } = account;
         const handle = includeHandle ? account.handle : null;
         const cache = typeof accountHistory === "object" ? accountHistory : null;
         const matchingCache = cache && accountKey === cache.accountKey ? cache : null;
-        fallback = { status: "signedIn", handle: handle ?? matchingCache?.handle ?? null };
+        const fallback = {
+          status: "signedIn",
+          handle: handle ?? matchingCache?.handle ?? null,
+        } as const;
+        check.fallback = fallback;
         if (
           accountHistory === undefined ||
           accountHistory === "signedOut" ||
@@ -586,12 +609,8 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
             localStorage.removeItem(ACCOUNT_LOGIN_PENDING_SETTING);
           }
           accountHandleRequest = "readHandle";
-          if (attempt < ACCOUNT_CHECK_LIMIT) {
-            renderAccount({ ...fallback, channelPending: true });
-            void probe(attempt + 1);
-          } else {
-            finish(fallback);
-          }
+          renderAccount({ ...fallback, channelPending: true });
+          void probe();
           return;
         }
         if (handle && accountKey) {
@@ -603,38 +622,48 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
           finish(fallback);
           return;
         }
-        if (accountState !== "signedIn" || !channelPending) {
+        if (accountState.status !== "signedIn" || !channelPending) {
           renderAccount({ ...fallback, channelPending });
         }
       } else if (account.status !== "busy" && account.status !== "checking") {
+        if (account.status === "signedOut" && confirmStartupLogout) {
+          // Check once on a fresh page before invalidating a previous sign-in.
+          confirmStartupLogout = false;
+          accountTimer = setTimeout(() => refreshAccount(), ACCOUNT_RETRY_MS);
+          return;
+        }
         if (account.status === "signedOut") clearAccountAfterLogout();
-        finish(account.status === "unavailable" ? fallback : account);
+        finish(account.status === "unavailable" ? check.fallback : account);
         return;
       }
-      if (accountState === "loginWindowOpen" && account.status !== "busy") {
+      if (accountState.status === "loginWindowOpen" && account.status !== "busy") {
         renderAccount({ status: "checking" });
       }
     } catch {
       if (requestId !== accountRequestId) return;
     }
-    if (attempt < ACCOUNT_CHECK_LIMIT) {
-      accountTimer = setTimeout(() => void probe(attempt + 1), ACCOUNT_RETRY_MS);
+    if (check.attempts < ACCOUNT_CHECK_LIMIT) {
+      accountTimer = setTimeout(() => void probe(), ACCOUNT_RETRY_MS);
     } else {
-      finish(fallback);
+      finish(check.fallback);
     }
   }
 }
 
 function canLogout(): boolean {
-  return accountState === "signedIn" || allowLogoutRetry;
+  return accountState.status === "signedIn" || allowLogoutRetry;
 }
 
 function canOpenLoginBrowser(): boolean {
-  return accountState === "signedOut" || (accountState === "unavailable" && !allowLogoutRetry);
+  return (
+    accountState.status === "signedOut" ||
+    (accountState.status === "unavailable" && !allowLogoutRetry)
+  );
 }
 
 function updateAccountControls(): void {
-  const loginLabel = accountState === "unavailable" ? "専用 Chrome を開く" : "Googleログイン";
+  const loginLabel =
+    accountState.status === "unavailable" ? "専用 Chrome を開く" : "Googleログイン";
   if (loginButton.textContent !== loginLabel) loginButton.textContent = loginLabel;
   loginButton.hidden = !canOpenLoginBrowser();
   logoutButton.hidden = !canLogout();
@@ -769,7 +798,7 @@ async function openLogin(): Promise<void> {
 async function logout(): Promise<void> {
   if (connecting || changingAccount || !canLogout()) return;
   changingAccount = true;
-  cancelAccountCheck();
+  pauseAccountCheck();
   updateControls();
   showMessage(loginFeedback, "ログアウトしています");
   try {
