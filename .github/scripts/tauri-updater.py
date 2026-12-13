@@ -21,14 +21,12 @@ REPOSITORY = "mizucopo/voice-live-comment"
 ENDPOINT = f"https://github.com/{REPOSITORY}/releases/latest/download/latest.json"
 TARGETS = {
 
-    "x86_64-pc-windows-msvc": ("windows-x86_64", "nsis", "*-setup.exe", "-setup.exe"),
+    "x86_64-unknown-linux-gnu": ("linux-x86_64", "appimage", "*.AppImage", ".AppImage"),
 
     "aarch64-apple-darwin": ("darwin-aarch64", "macos", "*.app.tar.gz", ".app.tar.gz"),
 
 }
 ZIP_PLATFORMS = [
-
-    "linux-x86_64",
 
     "windows-x64",
 
