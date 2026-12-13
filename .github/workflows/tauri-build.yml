@@ -525,13 +525,11 @@ jobs:
           $artifactDir = Join-Path $env:RUNNER_TEMP "tauri-artifacts"
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
           $zipPath = Join-Path $artifactDir "$($env:ZIP_PREFIX)-$($env:ARTIFACT_PLATFORM).zip"
-          $distributionFiles = @(
-            $applications[0].FullName,
-            "LICENSE.txt"
-          )
-          foreach ($path in $distributionFiles) {
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing Windows distribution file: $path" }
-          }
+          $staging = Join-Path $env:RUNNER_TEMP ([System.IO.Path]::GetRandomFileName())
+          python -I .github/scripts/tauri-licenses.py stage $staging
+          if ($LASTEXITCODE -ne 0) { throw "Could not stage Windows licenses." }
+          $distributionFiles = @($applications[0].FullName)
+          $distributionFiles += @(Get-ChildItem -LiteralPath $staging -File | ForEach-Object { $_.FullName })
           Compress-Archive -LiteralPath $distributionFiles -DestinationPath $zipPath
           "path=$zipPath" >> $env:GITHUB_OUTPUT
 
@@ -555,17 +553,7 @@ jobs:
           fi
           artifact_dir="$RUNNER_TEMP/tauri-artifacts"
           mkdir -p "$artifact_dir"
-
-
-
-
-          for license in "LICENSE.txt"; do
-            resource="${applications[0]}/Contents/Resources/licenses/$license"
-            if [ ! -f "$resource" ] || ! cmp -s "./$license" "$resource"; then
-              echo "::error::Missing or different macOS license resource: $resource"
-              exit 1
-            fi
-          done
+          python3 -I .github/scripts/tauri-licenses.py verify "${applications[0]}/Contents/Resources/licenses"
           ditto -c -k --keepParent "${applications[0]}" \
             "$artifact_dir/$ZIP_PREFIX-$ARTIFACT_PLATFORM.zip"
           echo "path=$artifact_dir/$ZIP_PREFIX-$ARTIFACT_PLATFORM.zip" >> "$GITHUB_OUTPUT"
@@ -580,6 +568,8 @@ jobs:
         run: |
           $destination = Join-Path $env:RUNNER_TEMP "tauri-smoke"
           Expand-Archive -LiteralPath $env:ZIP_PATH -DestinationPath $destination
+          python -I .github/scripts/tauri-licenses.py verify $destination
+          if ($LASTEXITCODE -ne 0) { throw "Could not verify Windows licenses." }
           $applications = @(Get-ChildItem -LiteralPath $destination -Filter "*.exe" -File)
           if ($applications.Count -ne 1) { throw "Expected exactly one extracted Windows application." }
           $process = Start-Process -FilePath $applications[0].FullName -WorkingDirectory $destination -PassThru
@@ -618,6 +608,7 @@ jobs:
             echo "::error::Expected exactly one extracted macOS application."
             exit 1
           fi
+          python3 -I .github/scripts/tauri-licenses.py verify "${applications[0]}/Contents/Resources/licenses"
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${applications[0]}/Contents/Info.plist")"
           application="${applications[0]}/Contents/MacOS/$executable"
           (
@@ -654,11 +645,7 @@ jobs:
           set -euo pipefail
           header="$(LC_ALL=C readelf --file-header "$PACKAGE")"
           grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64$' <<< "$header"
-          resources="$(mktemp -d "$RUNNER_TEMP/tauri-resources.XXXXXX")"
-          (cd "$resources" && "$PACKAGE" --appimage-extract 'usr/lib/*/licenses/*')
-          for license in "LICENSE.txt"; do
-            cmp "$license" "$resources"/squashfs-root/usr/lib/*/licenses/"${license##*/}"
-          done
+          python3 -I .github/scripts/tauri-licenses.py appimage "$PACKAGE"
           dbus-run-session -- xvfb-run -a bash -e -s -- "$PACKAGE" <<'BASH'
           setsid "$1" &
           app_pid=$!

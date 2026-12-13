@@ -18,7 +18,7 @@ GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テス
 
 ## 更新案内と配布物の検証
 
-Copier の `tauri_release_targets` は上記の 4 対象、`tauri_updater_targets` は Linux x86_64 と macOS ARM64 です。[共通の配布処理](https://github.com/mizucopo/repo-template/issues/381)が作る安定版の `latest.json` には `linux-x86_64` と `darwin-aarch64` のみを載せます。各 URL が同じタグの `.AppImage` と `.app.tar.gz` を指し、署名が各 `.sig` と一致することを確認します。Windows の `setup.exe` とその署名、Linux ZIP は新しい配布物に含めません。過去のリリースのファイルは残します。
+PR と公開は上記の 4 環境で検証します。署名付き更新は Linux x86_64 と macOS ARM64 が対象です。公開鍵は `src-tauri/tauri.conf.json` の `plugins.updater.pubkey` で管理します。[共通の配布処理](https://github.com/mizucopo/repo-template/issues/381)が作る安定版の `latest.json` には `linux-x86_64` と `darwin-aarch64` のみを載せます。各 URL が同じタグの `.AppImage` と `.app.tar.gz` を指し、署名が各 `.sig` と一致することを確認します。Windows の `setup.exe` とその署名、Linux ZIP は新しい配布物に含めません。過去のリリースのファイルは残します。
 
 開発時の `tauri dev` では確認を行いません。配布版の起動時に更新がある場合、全 OS で「あとで」、閉じる、Esc は次回起動時に再表示し、「このバージョンはスキップ」はアプリのローカルデータ内の `skipped-update-version` に表示中の版を保存します。再起動してもスキップした版が表示されず、次の安定版で案内が再開することを確認します。
 
