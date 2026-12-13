@@ -671,15 +671,14 @@ footer {
 }
 
 #score-lamp {
-  inline-size: 0.65rem;
-  block-size: 0.65rem;
-  border: 1px solid #a1afbd;
+  inline-size: 0.9rem;
+  block-size: 0.9rem;
   border-radius: 50%;
+  background: #bbb;
 }
 
-#score-lamp[data-enabled="true"] {
-  border-color: var(--invalid);
-  background: var(--invalid);
+#score-lamp[data-lit="true"] {
+  background: #f00;
 }
 
 #settings-dialog {
