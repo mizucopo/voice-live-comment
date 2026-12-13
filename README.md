@@ -5,10 +5,9 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 ## インストール
 
 1. [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) から、OS に合う配布ファイルをダウンロードします。
-   - Windows x64（Intel・AMD）でアプリ内アップデートを使う場合は、安定版の `voice-live-comment-<version>-windows-x86_64-setup.exe` を実行します。Windows では Microsoft Edge WebView2 Runtime が必要です。
-   - Windows で ZIP 版を使う場合は、Intel・AMD 搭載機では `windows-x64.zip`、Arm 搭載機では `windows-arm64.zip` を選びます。展開した `voice-live-comment.exe` を開きます。
+   - Windows は Intel・AMD 搭載機では末尾が `windows-x64.zip`、Arm 搭載機では `windows-arm64.zip` のファイルを選びます。ZIP を展開し、`voice-live-comment.exe` を開きます。Microsoft Edge WebView2 Runtime が必要です。
    - Apple シリコンの Mac は `macos-arm64.zip` を選びます。展開した `Voice Live Comment.app` を「アプリケーション」へ移動して開きます。
-   - Linux x86_64 は対応後の安定版から `voice-live-comment-<version>-linux-x86_64.zip` を選べます。必要なパッケージと起動手順は [Linux での起動](#linux-での起動) を参照してください。
+   - Linux x86_64 は `voice-live-comment-<version>-linux-x86_64.AppImage` を選び、[Linux での起動](#linux-での起動)に従って実行権限を付けます。
 2. Google Chrome をインストールします。アプリはライブチャットの閲覧・投稿に専用 Chrome を使います。
 3. コメントを投稿できる YouTube アカウントとマイクを用意します。Gemini Transcribe Live 1 または Grok STT を使う場合は API キーが必要で、利用料金が発生する場合があります。macOS 26 以降の対応 Mac では、API キーなしで「Apple（ローカル）」を利用できます。
 
@@ -18,13 +17,23 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 
 拡張機能版から移行する場合は、Chrome の拡張機能一覧から旧版を削除し、使用する API キーと必要な認識設定をアプリに入力し直してください。
 
-### アプリ内アップデート
+### アップデート
 
-- **Windows x64**　初回だけ上記のインストーラーを実行し、以降はインストールしたアプリを起動します。ZIP 版から移行する場合は、先に ZIP 版を終了してください。
-- **Apple シリコンの Mac**　ZIP 版と Homebrew 版で利用できます。Homebrew で 3.16.1 より前の版を使っている場合は、初回だけ `brew update` の後に `brew upgrade --cask voice-live-comment` で対応版へ更新します。
-- **Windows の ZIP 版、Windows ARM64、Linux**　アプリ内アップデートの対象外です。引き続き GitHub Releases から手動で更新してください。
+起動時に最新の安定版を確認します。新しい版があるときは、配信接続・音声認識・コメント送信が終わってから、現在の版と新しい版を表示します。
 
-対応版は起動時に安定版をバックグラウンドで確認します。新版があるときは、配信接続・音声認識・コメント送信が終わってから、現在版と新版をダイアログに表示します。「更新して再起動」を選ぶと、署名を検証して更新します。「あとで」、Esc、閉じるを選ぶと次回起動時に同じ版を再確認します。「このバージョンはスキップ」を選ぶと、その版の通知だけを止めます。
+- **どの OS でも**「このバージョンはスキップ」を選ぶと、アプリを再起動しても同じ版は案内しません。さらに新しい安定版が出ると案内を再開します。「あとで」、Esc、閉じるを選ぶと、次回起動時に同じ版を再確認します。
+- **Windows x64・ARM64**　「リリースページを開く」で表示中の版の GitHub ページを既定のブラウザで開きます。アプリはダウンロードやインストール、再起動を行いません。ページの Assets から対応する ZIP を取得し、旧版を終了してから新しいフォルダに展開して起動します。
+- **Linux x86_64**　安定版の AppImage で「更新して再起動」を選ぶと、署名とバージョンを検証し、同じ場所のファイルを更新して再起動します。ファイル名は変わりません。
+- **Apple シリコンの Mac**　ZIP 版と Homebrew 版で「更新して再起動」を選ぶと、署名とバージョンを検証して更新します。Homebrew で 3.16.1 より前の版を使っている場合は、初回だけ `brew update` の後に `brew upgrade --cask voice-live-comment` で対応版へ更新します。
+
+#### Windows の旧インストーラー版・Linux の旧 ZIP 版から移るとき
+
+最初の 1 回は旧版を終了し、[GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases/latest) から手動で移行します。公開済みの旧版は引き続き各リリースページから取得できます。
+
+- **Windows**　旧インストーラー版からは更新できません。ZIP をインストール先とは別のフォルダに展開し、同じ Windows ユーザーで新しい `voice-live-comment.exe` を開きます。設定と専用 Chrome のログイン状態を確認し、ショートカットは新しい実行ファイルに切り替えます。旧版をアンインストールする場合は、アプリのデータを削除するオプションを選ばないでください。
+- **Linux**　旧 ZIP を展開した場所とは別の、書き込み可能なフォルダに AppImage を保存します。[起動手順](#linux-での起動)に従い、同じユーザーで起動して設定を確認し、以降はこの AppImage を使います。
+
+#### Mac での更新方法
 
 macOS が旧版と新版の署名・公証を確認し、署名元が一致した場合は、`.app` フォルダを残して中身を更新します。現在のアドホック署名版では、隔離情報を付けた新版に `.app` ごと入れ替えます。
 
@@ -35,12 +44,13 @@ macOS が旧版と新版の署名・公証を確認し、署名元が一致し�
 
 ### Linux での起動
 
-配布 ZIP は Ubuntu 22.04 x86_64 でビルドしています。デスクトップセッションで最新の WebKitGTK 4.1 と GTK 3 を用意し、ZIP を展開したディレクトリで起動します。Ubuntu 22.04 では次の手順を使えます。
+AppImage は Ubuntu 22.04 x86_64 でビルドしています。デスクトップセッションで最新の WebKitGTK 4.1 と GTK 3 を用意します。Ubuntu 22.04 では、ダウンロードしたファイルを自分が書き込めるフォルダに置き、`voice-live-comment.AppImage` に名前を変えてから、そのフォルダで次の手順を実行します。[FUSE のエラーが出る場合](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)は Ubuntu 22.04 では `libfuse2`、24.04 では `libfuse2t64` を追加してください。
 
 ```bash
 sudo apt update
 sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
-./voice-live-comment
+chmod +x voice-live-comment.AppImage
+./voice-live-comment.AppImage
 ```
 
 - **マイク**　デスクトップのサウンド設定で入力デバイスを有効にします。PulseAudio または互換の音声サーバーを使う場合は `gstreamer1.0-pulseaudio` を用意します。アプリは起動時にデバイスを確認します。「マイク」の横にある「更新」で再取得できます。音声認識には選択したサービスの API キーが必要です。

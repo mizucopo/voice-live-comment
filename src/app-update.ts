@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
-type AppUpdate = { currentVersion: string; version: string; macosLaunchApproval: boolean };
+type AppUpdate = {
+  currentVersion: string;
+  version: string;
+  action: "openReleasePage" | "install";
+  macosLaunchApproval: boolean;
+};
 
 export function initializeAppUpdateDialog(
   dialog: HTMLDialogElement,
@@ -14,7 +19,7 @@ export function initializeAppUpdateDialog(
   const close = dialog.querySelector<HTMLButtonElement>("#app-update-close")!;
   const later = dialog.querySelector<HTMLButtonElement>("#app-update-later")!;
   const skip = dialog.querySelector<HTMLButtonElement>("#app-update-skip")!;
-  const install = dialog.querySelector<HTMLButtonElement>("#app-update-install")!;
+  const primary = dialog.querySelector<HTMLButtonElement>("#app-update-primary")!;
 
   let update: AppUpdate | null = null;
   let offered = false;
@@ -24,6 +29,7 @@ export function initializeAppUpdateDialog(
     if (!update || offered || !dialog.isConnected || !canOfferUpdate()) return;
     currentVersion.textContent = update.currentVersion;
     newVersion.textContent = update.version;
+    if (update.action === "openReleasePage") primary.textContent = "リリースページを開く";
     showFeedback("");
     offered = true;
     dialog.showModal();
@@ -38,7 +44,7 @@ export function initializeAppUpdateDialog(
 
   function setWorking(value: boolean): void {
     working = value;
-    close.disabled = later.disabled = skip.disabled = install.disabled = value;
+    close.disabled = later.disabled = skip.disabled = primary.disabled = value;
   }
 
   function dismiss(): void {
@@ -52,21 +58,37 @@ export function initializeAppUpdateDialog(
     dismiss();
   });
 
-  skip.addEventListener("click", async () => {
+  async function dismissOnSuccess(
+    command: "skip_app_update" | "open_app_release_page",
+    errorMessage: string,
+  ): Promise<void> {
     if (!update || !dialog.open || working) return;
     setWorking(true);
     showFeedback("");
     try {
-      await invoke("skip_app_update", { version: update.version });
+      await invoke(command, { version: update.version });
       dialog.close();
     } catch {
-      showFeedback("スキップするバージョンを保存できませんでした。もう一度お試しください。", true);
+      showFeedback(errorMessage, true);
     } finally {
       setWorking(false);
     }
-  });
+  }
 
-  install.addEventListener("click", async () => {
+  skip.addEventListener("click", () =>
+    dismissOnSuccess(
+      "skip_app_update",
+      "スキップするバージョンを保存できませんでした。もう一度お試しください。",
+    ),
+  );
+
+  primary.addEventListener("click", async () => {
+    if (update?.action === "openReleasePage") {
+      return dismissOnSuccess(
+        "open_app_release_page",
+        "リリースページを開けませんでした。もう一度お試しください。",
+      );
+    }
     if (!update || !dialog.open || working) return;
     if (!canOfferUpdate()) {
       showFeedback("配信接続、音声認識、コメントの送信が終わってから更新してください。", true);
@@ -85,7 +107,7 @@ export function initializeAppUpdateDialog(
           "更新が完了しました。アプリを終了し、アプリケーションから開き直してください。",
         );
         setWorking(false);
-        install.disabled = skip.disabled = true;
+        primary.disabled = skip.disabled = true;
         close.focus();
         return;
       }
@@ -96,7 +118,7 @@ export function initializeAppUpdateDialog(
         true,
       );
       setWorking(false);
-      install.focus();
+      primary.focus();
     }
   });
 
