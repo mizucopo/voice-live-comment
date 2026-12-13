@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   selectMicrophone: vi.fn<(deviceId: string) => Promise<void>>(),
   closeRecognition: vi.fn<() => Promise<void>>(),
   focusWindow: undefined as (() => void) | undefined,
+  scoreRequestSent: undefined as (() => void) | undefined,
   toggleRecognition: undefined as (() => void) | undefined,
   microphones: [] as { id: string; label: string }[],
   microphoneLevels: (_levels: MicrophoneLevels) => undefined as void,
@@ -47,6 +48,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (event: string, listener: () => void) => {
     if (event === "toggle-recognition") mocks.toggleRecognition = listener;
+    if (event === "score-request-sent") {
+      mocks.scoreRequestSent = listener;
+      return () => {
+        if (mocks.scoreRequestSent === listener) mocks.scoreRequestSent = undefined;
+      };
+    }
     if (event === "tauri://focus") {
       mocks.focusWindow = listener;
       return () => {
@@ -133,6 +140,7 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
     case "set_automatic":
       return args?.enabled ? enableRequest : undefined;
     case "score_chat_comment":
+      mocks.scoreRequestSent?.();
       return scoreReply;
     case "ban_user":
       settings.bannedUsers.push({
@@ -1371,8 +1379,7 @@ describe("デスクトップの混雑時採点", () => {
     async (engine) => {
       await openOnDesktop("X11; Linux x86_64");
       const lamp = find("#score-lamp");
-      expect(lamp.dataset.enabled).toBe("false");
-      expect(lamp.ariaLabel).toContain("無効");
+      expect(lamp.dataset.lit).toBe("false");
       find<HTMLInputElement>('#readout input[value="author-body"]').click();
       settings.score = {
         engine,
@@ -1386,8 +1393,7 @@ describe("デスクトップの混雑時採点", () => {
       };
       await openOptions();
       await closeOptions();
-      await vi.waitFor(() => expect(lamp.dataset.enabled).toBe("true"));
-      expect(lamp.ariaLabel).toContain("有効");
+      expect(lamp.dataset.lit).toBe("false");
       expect(Object.values(localStorage)).not.toContain("test-key");
 
       const existing = chatMessage("existing", "既存");
@@ -1403,6 +1409,8 @@ describe("デスクトップの混雑時採点", () => {
         volume: 100,
       });
       expect(mocks.invoke.mock.calls.filter(([name]) => name === "score_chat_comment")).toEqual([]);
+      expect(lamp.dataset.lit).toBe("false");
+      expect(find("#score-status").hidden).toBe(true);
 
       scoreReply = 0.85;
       const first = chatMessage("first", "説明".repeat(35));
@@ -1420,10 +1428,90 @@ describe("デスクトップの混雑時採点", () => {
       );
       expect(find("#chat-messages").querySelectorAll("li")).toHaveLength(5);
 
+      // Both requests and readouts have finished while the first flash is still visible.
+      expect(lamp.dataset.lit).toBe("true");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(lamp.dataset.lit).toBe("false");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(lamp.dataset.lit).toBe("true");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(lamp.dataset.lit).toBe("false");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(lamp.dataset.lit).toBe("false");
+
       await restartDesktop();
-      expect(find("#score-lamp").dataset.enabled).toBe("true");
+      expect(find("#score-lamp").dataset.lit).toBe("false");
     },
   );
+
+  it("消灯直後に次の送信があっても、間隔を空けてもう一度だけ点灯する", async () => {
+    await openOnDesktop("X11; Linux x86_64");
+    const lamp = find("#score-lamp");
+    mocks.scoreRequestSent?.();
+    expect(lamp.dataset.lit).toBe("true");
+    await vi.advanceTimersByTimeAsync(210);
+    mocks.scoreRequestSent?.();
+    expect(lamp.dataset.lit).toBe("false");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(lamp.dataset.lit).toBe("true");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(lamp.dataset.lit).toBe("false");
+  });
+
+  it("送信前に除外した候補は数えず、送信後に失敗した分だけ点滅して警告を残す", async () => {
+    settings.score.enabled = true;
+    settings.score.verification = "authenticated";
+    await openOnDesktop("X11; Linux x86_64");
+    await connect();
+    const lamp = find("#score-lamp");
+    const status = find("#score-status");
+    let fail!: (error: string) => void;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command !== "score_chat_comment") return desktopCommand(command, args);
+      if (args?.body === "除外") return null;
+      mocks.scoreRequestSent?.();
+      return new Promise((_, reject) => {
+        fail = reject;
+      });
+    });
+    snapshot = {
+      ...snapshot,
+      messages: [chatMessage("a", "説明".repeat(35)), chatMessage("b", "除外")],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(lamp.dataset.lit).toBe("true");
+    expect(status.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(lamp.dataset.lit).toBe("false");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(lamp.dataset.lit).toBe("false");
+    fail("timeout");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status.hidden).toBe(false);
+    expect(status.textContent).toBe("採点がタイムアウトしたコメントをスキップしました。");
+    expect(lamp.dataset.lit).toBe("false");
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    expect(status.hidden).toBe(true);
+  });
+
+  it("設定画面の採点 API 疎通テストと音声認識では点灯しない", async () => {
+    settings.score.auth = "none";
+    await openOnDesktop("X11; Linux x86_64");
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "test_api") return { result: "connected", testId: 1 };
+      if (command === "accept_api_test") return structuredClone(settings);
+      return desktopCommand(command, args);
+    });
+    await openOptions();
+    find<HTMLButtonElement>("#test-score").click();
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("test_api", expect.anything()),
+    );
+    expect(find("#score-lamp").dataset.lit).toBe("false");
+    await closeOptions();
+    mocks.recognize("音声の下書き");
+    expect(find("#score-lamp").dataset.lit).toBe("false");
+  });
 
   it("新着コメントの採点を待たずに音声コメントを下書き・自動投稿し、採点には送らない", async () => {
     settings.score.enabled = true;
@@ -1479,7 +1567,8 @@ describe("デスクトップの混雑時採点", () => {
     settings.score.verification = "connected";
     await openOnDesktop("X11; Linux x86_64");
     find<HTMLInputElement>('#readout input[value="off"]').click();
-    expect(find("#score-lamp").dataset.enabled).toBe("true");
+    expect(find("#score-lamp").dataset.lit).toBe("false");
+    expect(find("#score-status").hidden).toBe(true);
     await connect();
     snapshot = {
       ...snapshot,
@@ -1494,7 +1583,7 @@ describe("デスクトップの混雑時採点", () => {
   it("未確認の採点設定を復元してもランプを点灯せず、通常の読み上げを続ける", async () => {
     settings.score.enabled = true;
     await openOnDesktop("X11; Linux x86_64");
-    expect(find("#score-lamp").dataset.enabled).toBe("false");
+    expect(find("#score-lamp").dataset.lit).toBe("false");
     await connect();
     const first = chatMessage("first", "説明".repeat(35));
     const second = chatMessage("second", "質問");
