@@ -1270,7 +1270,9 @@ pub async fn set_recognition_active(
     active: bool,
 ) -> Result<Snapshot, String> {
     require_main(&window)?;
-    let activity = active.then(|| desktop.begin_activity()).transpose()?;
+    let activity = active
+        .then(|| desktop.update_gate.begin_work())
+        .transpose()?;
     with_data(
         Arc::clone(&state),
         window.app_handle().clone(),

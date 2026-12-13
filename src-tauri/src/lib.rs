@@ -1,8 +1,7 @@
 mod api_test;
 mod app_update;
 #[cfg(target_os = "linux")]
-#[doc(hidden)]
-pub mod appimage;
+mod appimage;
 mod apple_speech;
 mod chat_avatar;
 mod chrome;
@@ -12,6 +11,19 @@ mod jev;
 mod macos_app_update;
 mod settings;
 mod speech;
+#[cfg(not(test))]
+mod update_policy;
+
+#[cfg(test)]
+mod update_policy {
+    // The shared constructor requires a real desktop AppHandle. Use the same
+    // policy with a temporary directory in tests that run on Tauri's mock runtime.
+    pub(super) fn test_offer(current: &Version, version: &str, dir: &Path) -> Option<UpdateOffer> {
+        UpdateOffer::for_app(current, version, Some(dir), None)
+    }
+
+    include!("update_policy.rs");
+}
 
 #[cfg(feature = "credential-contract-test")]
 #[doc(hidden)]
@@ -24,7 +36,6 @@ use std::sync::{
     Arc, Mutex, MutexGuard, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
-use tauri::async_runtime::RwLock;
 #[cfg(target_os = "linux")]
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
@@ -36,15 +47,7 @@ struct Desktop {
     posting: Mutex<Posting>,
     speech: speech::Speech,
     shortcut_available: AtomicBool,
-    update_activity: Arc<RwLock<()>>,
-}
-
-impl Desktop {
-    fn begin_activity(&self) -> Result<impl Send + use<>, String> {
-        Arc::clone(&self.update_activity)
-            .try_read_owned()
-            .map_err(|_| "アップデート中です。".into())
-    }
+    update_gate: update_policy::UpdateGate,
 }
 
 #[derive(Default)]
@@ -111,7 +114,7 @@ fn chrome_profile(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
-    let activity = state.begin_activity()?;
+    let activity = state.update_gate.begin_work()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     lock(&state.posting)?.automatic = false;
@@ -124,7 +127,7 @@ async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<()
 
 #[tauri::command]
 async fn logout_youtube(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
-    let activity = state.begin_activity()?;
+    let activity = state.update_gate.begin_work()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     lock(&state.posting)?.automatic = false;
@@ -146,7 +149,9 @@ async fn youtube_account(
     let state = Arc::clone(&state);
     worker(move || match state.browser.try_lock() {
         Ok(mut browser) => {
-            if state.update_activity.try_read().is_err() {
+            // Background polls yield to updates. An update starting during a poll
+            // waits for this browser lock in ready_to_restart before downloading.
+            if state.update_gate.begin_work().is_err() {
                 return Ok(AccountStatus::Busy);
             }
             browser.account(&profile, request_id, include_handle)
@@ -163,7 +168,7 @@ async fn connect_chat(
     state: State<'_, Arc<Desktop>>,
     url: String,
 ) -> Result<Connection, String> {
-    let activity = state.begin_activity()?;
+    let activity = state.update_gate.begin_work()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     let session = lock(&state.posting)?.replace_session();
@@ -189,7 +194,7 @@ fn posting_destination_fingerprint(target: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn disconnect_chat(state: State<'_, Arc<Desktop>>, session: u32) -> Result<(), String> {
-    let activity = state.begin_activity()?;
+    let activity = state.update_gate.begin_work()?;
     let state = Arc::clone(&state);
     let next_session = {
         let mut posting = lock(&state.posting)?;
@@ -240,7 +245,7 @@ async fn submit_comment(
     expected_epoch: String,
     text: String,
 ) -> Result<SendOutcome, String> {
-    let activity = state.begin_activity()?;
+    let activity = state.update_gate.begin_work()?;
     let state = Arc::clone(&state);
     let text = text.trim().to_owned();
     if text.is_empty() || text.encode_utf16().count() > 200 {

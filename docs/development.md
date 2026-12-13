@@ -26,7 +26,9 @@ Windows は ZIP 版で `latest.json` の版番号だけを参照します。x64 
 
 Linux と macOS は、署名に版を含める設定と HTTPS の更新先を持つ安定版で Tauri Updater を使います。「更新して再起動」を押した時点で設定の保存と作業の終了を確認してからダウンロードします。
 
-Linux の更新は `install_app_update` がダウンロード後に作業状態を再確認し、[共通の `appimage::install`](../src-tauri/src/appimage.rs) を呼び出します。更新中に配信への接続や音声認識が始まるのを防ぐため、更新の窓口をこのコマンドにまとめています。[共通ダイアログの導入手順](tauri-updater.md#共通ダイアログを組み込む)にある WebView 用の個別コマンドとインストール権限は使いません。
+[共通の更新処理](../src-tauri/src/update_policy.rs)を[独自の更新画面から利用](tauri-updater.md#独自の更新画面で使う)します。Windows の案内と Linux・macOS の署名付き更新は、どちらも Rust で `UpdateOffer` を保持します。5.0.0 のスキップ設定をそのまま読み込めるため、移行操作は不要です。
+
+`Desktop` が保持する一つの `UpdateGate` を、専用 Chrome の操作、コメント送信、音声認識の開始、スキップの保存、更新で共有します。`install_app_update` はダウンロード前に更新を開始し、適用・再起動までガードを保持します。接続や音声認識の継続状態はダウンロード前と適用直前に再確認します。Linux では [`appimage::install`](../src-tauri/src/appimage.rs) を呼び出し、macOS では下記の隔離情報を維持する処理を使います。
 
 Linux は旧 ZIP 版から手動で AppImage に移行します。書き込み可能な場所で旧 AppImage を起動し、署名が不正な場合と署名内の版が異なる場合に、エラーが表示されて旧ファイルのハッシュが変わらないことを確認します。正しい署名の新版で再試行し、同じパスの AppImage から再起動した後のバージョン、設定、専用 Chrome のログイン、ローカル BAN の保持を確認します。
 
