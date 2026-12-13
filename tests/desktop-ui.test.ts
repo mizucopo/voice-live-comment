@@ -1425,6 +1425,54 @@ describe("デスクトップの混雑時採点", () => {
     },
   );
 
+  it("新着コメントの採点を待たずに音声コメントを下書き・自動投稿し、採点には送らない", async () => {
+    settings.score.enabled = true;
+    settings.score.verification = "authenticated";
+    settings.recognition.dictionary = "はいしん→配信";
+    await openOnDesktop("X11; Linux x86_64");
+    confirmSend = true;
+    await connect();
+
+    let finishScoring!: (score: number) => void;
+    const pendingScore = new Promise<number>((resolve) => {
+      finishScoring = resolve;
+    });
+    mocks.invoke.mockImplementation(async (command, args) =>
+      command === "score_chat_comment" ? pendingScore : desktopCommand(command, args),
+    );
+    const messages = [chatMessage("a", "説明".repeat(35)), chatMessage("b", "質問")];
+    snapshot = { ...snapshot, messages };
+    await vi.advanceTimersByTimeAsync(750);
+    const scored = () =>
+      mocks.invoke.mock.calls
+        .filter(([command]) => command === "score_chat_comment")
+        .map(([, args]) => args?.body);
+    expect(scored()).toHaveLength(2);
+
+    const editor = find<HTMLTextAreaElement>("#comment");
+    mocks.recognize("はいしんの下書き");
+    expect(editor.value).toBe("配信の下書き");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+    await enableAutomatic();
+    mocks.recognize("はいしんありがとう");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "submit_comment",
+      expect.objectContaining({ automatic: true, text: "配信ありがとう" }),
+    );
+
+    finishScoring(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scored().sort()).toEqual(messages.map(({ text }) => text).sort());
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "speak_comment")).toHaveLength(
+      2,
+    );
+    expect(
+      mocks.invoke.mock.calls.filter(([command]) => command === "submit_comment"),
+    ).toHaveLength(1);
+    expect(editor.value).toBe("配信の下書き");
+  });
+
   it("読み上げない設定では、混雑時採点がオンでも新着を送信しない", async () => {
     settings.score.auth = "none";
     settings.score.enabled = true;
