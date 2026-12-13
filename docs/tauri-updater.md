@@ -1,35 +1,39 @@
 # Tauri 公式 Updater の導入
 
-> Voice Live Comment の配布設定と動作は[更新案内と配布物の検証](development.md#更新案内と配布物の検証)を参照してください。以下はテンプレート共通の導入手順です。本アプリでは Linux x86_64 と macOS ARM64 のみで Updater を有効にします。Windows は両アーキテクチャで ZIP を配布し、アプリ独自のダイアログからリリースページへ案内します。
-
-公開 GitHub.com リポジトリに安定版を配布する Tauri 2 アプリ向けです。新しい専用サーバーは不要です。Homebrew Tap 通知も併用できます。
+公開 GitHub.com リポジトリに安定版を配布する Tauri 2 アプリ向けです。新しい専用サーバーは不要です。
 
 ## アプリごとの設定
 
 1. `npm install` 後に、信頼できる端末で `npm run tauri -- signer generate -w ~/.tauri/PROJECT-updater.key` を実行します。別のアプリには別の鍵を作成します。`.pub` の内容だけを Copier に渡します。Tauri Updater は Ed25519 鍵を使用します。Minisign 2.0.0 の既定で生成される SLH-DSA 鍵は非対応です。
 2. `use_tauri=true` と `release_type=tauri` を指定し、以下の回答を追加します。公開元は `mizucopo/voice-live-comment` に固定され、GitHub Actions の `GITHUB_REPOSITORY` と照合されます。Copier 管理外で保持している製品差分は、更新時に統合してください。
 
-   | Copier の回答              | 選択する値                                                                                                      |
-   | -------------------------- | --------------------------------------------------------------------------------------------------------------- |
-   | `tauri_release_targets`    | 配布対象。Updater 対象も含める                                                                                  |
-   | `tauri_updater_targets`    | `x86_64-unknown-linux-gnu`／`x86_64-pc-windows-msvc`／`aarch64-apple-darwin` のうち実機で確認した対象。既定は空 |
-   | `tauri_updater_public_key` | そのアプリの公開鍵ファイルの内容                                                                                |
+   - `tauri_release_targets` に配布対象の `x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin` を指定します。
+   - `tauri_updater_targets` に署名付き更新を使う `x86_64-unknown-linux-gnu`、`aarch64-apple-darwin` を指定します。
+   - `tauri_updater_public_key` にこのアプリの公開鍵ファイルの内容を指定します。
 
 3. 公開リポジトリの Actions secrets に、秘密鍵ファイルの内容を `TAURI_SIGNING_PRIVATE_KEY`、設定したパスワードを `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` として登録します。秘密鍵・パスワードを Copier の回答、ソース、ログ、CI 成果物へ入れないでください。署名ステップは main を起点に検証した採番コミットを使います。生成先の PR では署名鍵を使いません。
 4. npm と Cargo のロックファイルを更新します。既存アプリでは生成された `src-tauri/src/lib.rs` を参照し、Updater と Process プラグインを既存の builder に登録します。必要な IPC 権限は `src-tauri/capabilities/updater.json` にあります。ベースの `src-tauri/tauri.conf.json` では `plugins.updater.endpoints` を空配列とし、`requireSignedVersion: true` を保持します。対象の安定版ビルドだけに署名付き配布設定と公開先が入ります。
-5. Windows x64 利用者には、最初に対象版の NSIS インストーラーを実行するよう案内してください。Windows の従来 ZIP、Windows ARM64、Linux の ZIP は更新ダイアログを表示しません。macOS ARM64 の ZIP と Homebrew Cask は、同じアプリバンドルと安定版マニフェストを使います。旧 Cask の利用者には最初に Homebrew で対応版に更新するよう案内し、Homebrew Tap 側の `auto_updates true` は実機検証と対応版の公開後に設定します。
 
-## Linux x86_64 の AppImage
+## 安定版の配布物と導入方法
 
-`tauri_release_targets` と `tauri_updater_targets` の両方に `x86_64-unknown-linux-gnu` を指定します。初回は `<repository>-<version>-linux-x86_64.AppImage` を書き込み可能なディレクトリに保存し、実行権限を付けて起動します。Linux の ZIP 版からは初回のみ手動で移行します。
+- **Windows x64** の ZIP は `<repository>-<version>-windows-x64.zip` です。展開して利用します。この ZIP はアプリ内更新に対応していないため、新版も手動で入れ替えてください。
+- **Windows ARM64** の ZIP は `<repository>-<version>-windows-arm64.zip` です。展開して利用します。この ZIP はアプリ内更新に対応していないため、新版も手動で入れ替えてください。
+- **macOS ARM64** の ZIP は `<repository>-<version>-macos-arm64.zip` です。展開した `.app` をインストールします。同じ `.app` から署名付き更新用の `.app.tar.gz` も作成し、公開します。
+- **Linux x86_64** は `<repository>-<version>-linux-x86_64.AppImage` を配布と更新の両方に使います。初回は書き込み可能なディレクトリに保存し、実行権限を付けて起動してください。
 
-安定版の `latest.json` は `linux-x86_64` に同じ AppImage のタグ付き URL と対応する `.sig` の内容を記録します。Linux ZIP は併せて公開しません。プレリリースと PR は署名も更新先も持たない AppImage で起動を確認します。[Tauri 公式のビルド形式](https://v2.tauri.app/plugin/updater/#building)
+### Linux x86_64 の AppImage
+
+安定版の `latest.json` は `linux-x86_64` に AppImage のタグ付き URL と対応する `.sig` の内容を記録します。プレリリースと PR は署名も更新先も持たない AppImage で起動を確認します。[Tauri 公式のビルド形式](https://v2.tauri.app/plugin/updater/#building)
+
+### macOS ARM64 の Homebrew Cask
+
+安定版の ZIP を Cask で配布するには、[Homebrew Tap 通知](homebrew-tap-notification.md) に従って `mizucopo/homebrew-tap` への通知を有効にします。Cask と ZIP は同じアプリバンドルと安定版マニフェストを使います。実機での更新確認と対応版の公開後に、Tap 側で `auto_updates true` を設定します。
 
 ## リリースと鍵の運用
 
-Windows は従来のポータブル ZIP と署名付き NSIS、macOS は同じ `.app` から作る従来の ZIP と公式の `.app.tar.gz` を公開します。各 Updater 成果物と対応する `.sig` を公開します。採番コミット・タグ・署名に記録されたバージョンをそろえ、全対象の署名、バージョンおよびタグ付きダウンロード URL を検証したあとに `latest.json` を含む Release を公開します。アプリは `https://github.com/OWNER/REPOSITORY/releases/latest/download/latest.json` を参照します。プレリリースでは更新用の署名とマニフェストを公開せず、この URL の配布先を切り替えません。
+署名付き更新の対象ごとに更新ファイルと対応する `.sig` を公開します。採番コミット・タグ・署名に記録されたバージョンをそろえ、全対象の署名、バージョンおよびタグ付きダウンロード URL を検証したあとに `latest.json` を含む Release を公開します。アプリは `https://github.com/mizucopo/voice-live-comment/releases/latest/download/latest.json` を参照します。プレリリースでは更新用の署名とマニフェストを公開せず、この URL の配布先を切り替えません。
 
-GitHub Release を Latest にする操作は共通ワークフローに任せてください。ドラフトの再実行では完成した ZIP と対応する署名付き成果物を保持し、未完了分を補います。macOS ZIP が未登録で再ビルドした場合は ZIP と更新アーカイブに同じアプリが入っていることを確認します。既存の正常な公開済み成果物は再アップロードしません。失敗した実行は [リリース手順](release.md) に沿って復旧してください。公開済み成果物の修復が必要な場合は、修正を反映した新しい版を公開します。
+GitHub Release を Latest にする操作は共通ワークフローに任せてください。ドラフトの再実行では完成した配布物を保持し、未完了分を補います。macOS ZIP が未登録で再ビルドした場合は ZIP と更新アーカイブに同じアプリが入っていることを確認します。既存の正常な公開済み成果物は再アップロードしません。失敗した実行は [リリース手順](release.md) に沿って復旧してください。公開済み成果物の修復が必要な場合は、修正を反映した新しい版を公開します。
 
 秘密鍵とパスワードの復元手段を、アプリごとにアクセスを制限した保管先に用意します。紛失、漏えい、失効時は署名と公開を停止し、Actions secrets を無効化または差し替えます。既に配布されたアプリは組み込まれた公開鍵を信頼するため、新しい鍵を含む版への手動再インストールを案内します。失効した秘密鍵での更新配布は行いません。
 
@@ -43,11 +47,13 @@ ad-hoc 署名で配布する場合は、次の手順を製品の適用処理に�
 2. macOS では、Tauri Updater が展開した新版バンドルに旧版の隔離属性が引き継がれない場合があります。インストール先と同じボリューム上に新版を準備し、新版用の隔離情報を macOS に設定してから、設置済みのバンドルを置き換えます。起動の許可は新版に対する利用者の判断に委ねます。隔離情報を設定できなければ置換を中止し、旧版を保持します。
 3. 置換の成功後、旧プロセスを終了し、LaunchServices を通じて新版の起動を試します。macOS で起動が止まった場合は、新版が設置済みであることを案内し、利用者が配布元を確認したうえで該当アプリの起動を許可できるようにします。既定の再起動処理から実行ファイルを直接起動するフォールバックも、ad-hoc 版の適用経路から外します。Gatekeeper と TLS の検証は有効のまま使います。
 
-Apple Silicon で旧 Cask からの移行、署名拒否時の旧版保持、同じ導入先への正しい版の置換、実行権限、署名と隔離を確認します。更新後の起動に Gatekeeper の許可が必要になった場合は、利用者が許可した後で設定などの利用者データを確認します。置換の成否と、macOS の案内や起動の結果をそれぞれ記録してください。既存 ZIP、Tauri の署名付き更新アーカイブ、Tap 通知が同じ安定版でそろうことを確認してから、Tap 側の切り替えに進みます。
+Apple Silicon で署名拒否時の旧版保持、同じ導入先への正しい版の置換、実行権限、署名と隔離を確認します。更新後の起動に Gatekeeper の許可が必要になった場合は、利用者が許可した後で設定などの利用者データを確認します。置換の成否と、macOS の案内や起動の結果をそれぞれ記録してください。ZIP、署名付き更新アーカイブ、Tap 通知が同じ安定版でそろうことも確認します。
 
 [Apple の公証ガイド](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Mac でアプリを安全に開く](https://support.apple.com/ja-jp/102445)
 
 ## 共通ダイアログを組み込む
+
+Linux x86_64 の AppImage を更新する既存アプリでは、`src-tauri/src/appimage.rs` を取り込み、生成された `lib.rs` と同様に `download_appimage` と `install_appimage` を登録します。署名と版を検証した新版を元の AppImage と同じファイルシステムに準備し、実行権限を引き継いで同期してから元のパスに置き換えます。他の OS で使うプラグインのダウンロード・インストール権限は `src-tauri/capabilities/updater-install.json` に分けています。
 
 `src/lib/updater.ts` の `startUpdater(isBusy)` を、メイン画面をマウントしたあとに一度だけ呼びます。戻り値の関数を、配信や編集中などの作業状態が変わるたびに呼びます。作業中の定義と見た目はアプリ側で設定してください。インストール開始後に新たな処理が始まらないよう、アプリ側の起動経路も確認してください。
 
@@ -55,4 +61,4 @@ ad-hoc 署名の macOS 版を有効にする前に、共通ダイアログの既
 
 起動時チェックはバックグラウンドで一度だけ行い、通信失敗・タイムアウト・更新なし・対象外では何も表示しません。新版を確認すると専用ダイアログを開きます。作業中は表示や適用を見送り、適用直前にも作業状態を確認します。「あとで」・Esc・「閉じる」は今回だけ閉じます。「このバージョンはスキップ」はその版だけをアプリのローカル設定に保存します。ダウンロードと適用は「更新して再起動」を選んだときだけ行います。失敗はダイアログ内に表示します。
 
-選んだ配布形式ごとに、旧版から新版への署名付き更新を実機で確認します。起動時の操作、オフライン無表示、新版の表示、作業中の保留、「あとで」・Esc・閉じる、再起動後も続く版単位のスキップ、次の新版の通知、署名不正時の維持を確認します。
+署名付き更新を有効にした配布形式ごとに、旧版から新版への更新を実機で確認します。起動時の操作、オフライン無表示、新版の表示、作業中の保留、「あとで」・Esc・閉じる、再起動後も続く版単位のスキップ、次の新版の通知、署名不正時の維持を確認します。

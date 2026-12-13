@@ -1,5 +1,8 @@
 mod api_test;
 mod app_update;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod appimage;
 mod apple_speech;
 mod chat_avatar;
 mod chrome;
