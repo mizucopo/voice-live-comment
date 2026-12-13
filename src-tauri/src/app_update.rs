@@ -1,6 +1,6 @@
 use crate::{Desktop, lock, settings::Settings, worker};
 use semver::Version;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs,
@@ -10,10 +10,10 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Builder, Manager, State, WebviewWindow, Wry};
-#[cfg(not(target_os = "macos"))]
-use tauri_plugin_updater::Error;
-use tauri_plugin_updater::{Config, Update, UpdaterExt};
+use tauri_plugin_http::reqwest::Client;
+use tauri_plugin_updater::{Config, Error, Update, UpdaterExt};
 
+const RELEASES: &str = "https://github.com/mizucopo/voice-live-comment/releases";
 const UNAVAILABLE: &str = "このバージョンのアップデートは利用できません。";
 const BUSY: &str = "配信への接続や音声認識、送信、ログインが終了してから更新してください。";
 const DOWNLOAD_FAILED: &str =
@@ -31,16 +31,83 @@ pub struct AppUpdate {
 #[derive(Default)]
 struct CheckState {
     checked: bool,
-    available: Option<Update>,
+    available: Option<PendingUpdate>,
+}
+
+enum PendingUpdate {
+    ReleasePage(String),
+    Install(Box<Update>),
+}
+
+impl PendingUpdate {
+    fn version(&self) -> &str {
+        match self {
+            Self::ReleasePage(version) => version,
+            Self::Install(update) => &update.version,
+        }
+    }
 }
 
 impl CheckState {
-    fn for_version(&self, version: &str) -> Result<&Update, String> {
+    fn offer(
+        &mut self,
+        current: &Version,
+        update: PendingUpdate,
+        path: &Path,
+    ) -> Option<AvailableUpdate> {
+        if was_skipped(path, update.version()) {
+            return None;
+        }
+        let action = match &update {
+            PendingUpdate::ReleasePage(_) => UpdateAction::OpenReleasePage,
+            PendingUpdate::Install(_) => UpdateAction::Install,
+        };
+        let available = AvailableUpdate {
+            current_version: current.to_string(),
+            version: update.version().to_owned(),
+            macos_launch_approval: cfg!(target_os = "macos")
+                && matches!(action, UpdateAction::Install),
+            action,
+        };
+        self.available = Some(update);
+        Some(available)
+    }
+
+    fn for_version(&self, version: &str) -> Result<&PendingUpdate, String> {
         self.available
             .as_ref()
-            .filter(|update| update.version == version)
+            .filter(|update| update.version() == version)
             .ok_or_else(|| UNAVAILABLE.into())
     }
+
+    fn skip(&mut self, path: &Path, version: &str) -> Result<(), String> {
+        self.for_version(version)?;
+        save_skipped_version(path, version)?;
+        self.available = None;
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    fn release_url(&self, version: &str) -> Result<String, String> {
+        let PendingUpdate::ReleasePage(tag) = self.for_version(version)? else {
+            return Err(UNAVAILABLE.into());
+        };
+        Ok(format!("{RELEASES}/tag/{tag}"))
+    }
+
+    fn installer(&self, version: &str) -> Result<Update, String> {
+        let PendingUpdate::Install(update) = self.for_version(version)? else {
+            return Err(UNAVAILABLE.into());
+        };
+        Ok(update.as_ref().clone())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum UpdateAction {
+    OpenReleasePage,
+    Install,
 }
 
 #[derive(Serialize)]
@@ -48,6 +115,7 @@ impl CheckState {
 pub struct AvailableUpdate {
     current_version: String,
     version: String,
+    action: UpdateAction,
     macos_launch_approval: bool,
 }
 
@@ -65,17 +133,17 @@ fn has_signed_endpoint(config: Option<&Value>) -> bool {
         })
 }
 
-fn supports_updates(config: &tauri::Config) -> bool {
+fn supports_installation(config: &tauri::Config) -> bool {
     // The release workflow supplies an endpoint only to updater-enabled distributions.
     cfg!(any(
-        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "aarch64")
     )) && !tauri::is_dev()
         && has_signed_endpoint(config.plugins.0.get("updater"))
 }
 
 pub fn with_updater(builder: Builder<Wry>, config: &tauri::Config) -> Builder<Wry> {
-    if !supports_updates(config) {
+    if !supports_installation(config) {
         return builder;
     }
     // A second process must not update an installation that is in use by the first.
@@ -125,7 +193,7 @@ pub async fn check_app_update(
 
 async fn available_update(window: WebviewWindow, updater: &AppUpdate) -> Option<AvailableUpdate> {
     let app = window.app_handle();
-    if window.label() != "main" || !supports_updates(app.config()) {
+    if window.label() != "main" || tauri::is_dev() {
         return None;
     }
     {
@@ -135,43 +203,87 @@ async fn available_update(window: WebviewWindow, updater: &AppUpdate) -> Option<
         }
     }
 
-    let desktop = Arc::clone(app.state::<Arc<Desktop>>().inner());
+    let current = app.package_info().version.clone();
+    let update = if cfg!(windows) {
+        check_windows_release(&current).await?
+    } else {
+        check_signed_update(app).await?
+    };
+    let path = skip_path(app).ok()?;
+    let state = Arc::clone(&updater.state);
+    worker(move || Ok(lock(&state)?.offer(&current, update, &path)))
+        .await
+        .ok()?
+}
+
+async fn check_windows_release(current: &Version) -> Option<PendingUpdate> {
+    // The stable manifest has no Windows installer. Only use its version, never a remote URL.
+    let bytes = Client::builder()
+        .https_only(true)
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .ok()?
+        .get(format!("{RELEASES}/latest/download/latest.json"))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .bytes()
+        .await
+        .ok()?;
+    windows_release(current, &bytes)
+}
+
+fn windows_release(current: &Version, bytes: &[u8]) -> Option<PendingUpdate> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        version: String,
+    }
+    let manifest: Manifest = serde_json::from_slice(bytes).ok()?;
+    let version = Version::parse(&manifest.version).ok()?;
+    is_new_stable_version(current, &version)
+        .then(|| PendingUpdate::ReleasePage(version.to_string()))
+}
+
+async fn check_signed_update(app: &AppHandle) -> Option<PendingUpdate> {
+    if !supports_installation(app.config()) {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    if app.env().appimage.is_none() {
+        return None;
+    }
     let update = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
         .configure_client(|client| client.https_only(true))
         .version_comparator(|current, remote| is_new_stable_version(&current, &remote.version))
-        // The default Windows callback hides the window before installer launch, which can fail.
-        .on_before_exit(move || {
-            if let Ok(mut browser) = desktop.browser.lock() {
-                browser.disconnect();
-            }
-        })
         .build()
         .ok()?
         .check()
         .await
         .ok()??;
-    if update.download_url.scheme() != "https" {
-        return None;
-    }
+    (update.download_url.scheme() == "https").then(|| PendingUpdate::Install(Box::new(update)))
+}
 
-    let path = skip_path(app).ok()?;
-    let version = update.version.clone();
-    if worker(move || Ok(was_skipped(&path, &version)))
-        .await
-        .ok()?
-    {
-        return None;
+#[cfg(windows)]
+#[tauri::command]
+pub async fn open_app_release_page(
+    window: WebviewWindow,
+    updater: State<'_, AppUpdate>,
+    version: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err(UNAVAILABLE.into());
     }
-
-    let available = AvailableUpdate {
-        current_version: update.current_version.clone(),
-        version: update.version.clone(),
-        macos_launch_approval: cfg!(target_os = "macos"),
-    };
-    updater.state.lock().ok()?.available = Some(update);
-    Some(available)
+    let url = lock(&updater.state)?.release_url(&version)?;
+    worker(move || {
+        open::that_detached(url).map_err(|_| {
+            "リリースページを開けませんでした。既定のブラウザを確認してください。".into()
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -189,11 +301,7 @@ pub async fn skip_app_update(
     let state = Arc::clone(&updater.state);
     worker(move || {
         let _activity = activity;
-        let mut state = lock(&state)?;
-        state.for_version(&version)?;
-        save_skipped_version(&path, &version)?;
-        state.available = None;
-        Ok(())
+        lock(&state)?.skip(&path, &version)
     })
     .await
 }
@@ -212,7 +320,7 @@ pub async fn install_app_update(
     let activity = Arc::clone(&desktop.update_activity)
         .try_write_owned()
         .map_err(|_| BUSY)?;
-    let mut update = lock(&updater.state)?.for_version(&version)?.clone();
+    let mut update = lock(&updater.state)?.installer(&version)?;
     let desktop = Arc::clone(desktop.inner());
     let settings = Arc::clone(settings.inner());
     worker({
@@ -226,7 +334,7 @@ pub async fn install_app_update(
     let bytes = update
         .download(|_, _| {}, || {})
         .await
-        .map_err(|_| DOWNLOAD_FAILED)?;
+        .map_err(|error| download_error(&error))?;
 
     let app = window.app_handle().clone();
     #[cfg(target_os = "macos")]
@@ -256,12 +364,24 @@ pub async fn install_app_update(
                         path.display()
                     )
                 }
-                _ => INSTALL_FAILED.into(),
+                _ => format!("{INSTALL_FAILED} {error}"),
             })?;
             app.restart()
         }
     })
     .await
+}
+
+fn download_error(error: &Error) -> &'static str {
+    match error {
+        Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
+            "更新ファイルの署名を確認できませんでした。現在のバージョンを引き続き使用できます。"
+        }
+        Error::SignedVersionMismatch { .. } | Error::MissingSignedVersion => {
+            "署名されたバージョンを確認できませんでした。現在のバージョンを引き続き使用できます。"
+        }
+        _ => DOWNLOAD_FAILED,
+    }
 }
 
 fn ready_to_restart(desktop: &Desktop, settings: &Settings) -> Result<(), String> {
@@ -307,20 +427,112 @@ mod tests {
     }
 
     #[test]
-    fn skipping_persists_only_the_selected_version_in_app_data() {
+    fn windows_opens_only_the_displayed_release_without_an_installer() {
+        let current = Version::new(4, 1, 3);
+        for tag in [
+            "4.1.3",
+            "4.1.2",
+            "4.1.4-rc.1",
+            "4.1.4/../../other",
+            "4.1.4?x",
+        ] {
+            assert!(
+                windows_release(&current, json!({"version": tag}).to_string().as_bytes()).is_none()
+            );
+        }
+        let manifest = br#"{"version":"4.1.4","url":"https://example.invalid/","platforms":{}}"#;
+        let update = windows_release(&current, manifest).unwrap();
         let data = tempfile::tempdir().unwrap();
-        let preferences = data.path().join("preferences.json");
-        fs::write(&preferences, b"{}").unwrap();
-        let path = data.path().join("skipped-update-version");
+        let mut state = CheckState::default();
+        let offer = state
+            .offer(&current, update, &data.path().join("skipped"))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(offer).unwrap(),
+            json!({
+                "currentVersion": "4.1.3", "version": "4.1.4",
+                "action": "openReleasePage", "macosLaunchApproval": false,
+            })
+        );
+        assert!(state.installer("4.1.4").is_err());
+        assert!(state.release_url("4.1.5").is_err());
+        assert_eq!(
+            state.release_url("4.1.4").unwrap(),
+            "https://github.com/mizucopo/voice-live-comment/releases/tag/4.1.4"
+        );
+    }
 
-        assert!(!was_skipped(&path, "3.14.0"));
-        save_skipped_version(&path, "3.14.0").unwrap();
-        assert!(was_skipped(&path, "3.14.0"));
-        assert!(!was_skipped(&path, "3.15.0"));
-        save_skipped_version(&path, "3.15.0").unwrap();
-        assert!(!was_skipped(&path, "3.14.0"));
-        assert!(was_skipped(&path, "3.15.0"));
-        assert_eq!(fs::read(&preferences).unwrap(), b"{}");
+    #[test]
+    fn skipping_survives_restart_for_release_pages_and_signed_updates() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let current = Version::new(4, 1, 3);
+        let mut context = mock_context(noop_assets());
+        context.package_info_mut().version = current.clone();
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            json!({
+                "pubkey": "fixture", "requireSignedVersion": true,
+                "endpoints": ["https://example.invalid/latest.json"]
+            }),
+        );
+        let app = mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        for platform in ["windows", "linux-x86_64", "darwin-aarch64"] {
+            let candidate = |version: &str| {
+                let manifest = json!({
+                    "version": version,
+                    "platforms": {
+                        "linux-x86_64": {"url": "https://example.invalid/app.AppImage", "signature": "fixture"},
+                        "darwin-aarch64": {"url": "https://example.invalid/app.tar.gz", "signature": "fixture"}
+                    }
+                });
+                if platform == "windows" {
+                    return windows_release(&current, manifest.to_string().as_bytes()).unwrap();
+                }
+                let update = app
+                    .updater_builder()
+                    .target(platform)
+                    .build()
+                    .unwrap()
+                    .restore_update(manifest)
+                    .unwrap()
+                    .unwrap();
+                PendingUpdate::Install(Box::new(update))
+            };
+            let data = tempfile::tempdir().unwrap();
+            let preferences = data.path().join("preferences.json");
+            fs::write(&preferences, b"{}").unwrap();
+            let path = data.path().join("skipped-update-version");
+
+            let mut state = CheckState::default();
+            let offer = state.offer(&current, candidate("4.1.4"), &path).unwrap();
+            if platform != "windows" {
+                assert!(matches!(offer.action, UpdateAction::Install));
+                assert!(state.release_url(&offer.version).is_err());
+                assert!(state.installer(&offer.version).is_ok());
+            }
+            assert!(state.skip(&path, "4.1.5").is_err());
+            assert!(!path.exists());
+            state.skip(&path, &offer.version).unwrap();
+            assert!(state.for_version("4.1.4").is_err());
+            let mut restarted = CheckState::default();
+            assert!(
+                restarted
+                    .offer(&current, candidate("4.1.4"), &path)
+                    .is_none()
+            );
+            assert!(
+                restarted
+                    .offer(&current, candidate("4.1.5"), &path)
+                    .is_some()
+            );
+            restarted.skip(&path, "4.1.5").unwrap();
+            assert!(was_skipped(&path, "4.1.5"));
+            assert_eq!(fs::read(&preferences).unwrap(), b"{}");
+        }
     }
 
     #[test]
