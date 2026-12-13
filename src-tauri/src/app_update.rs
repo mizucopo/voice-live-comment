@@ -252,9 +252,7 @@ async fn check_signed_update(app: &AppHandle) -> Option<PendingUpdate> {
         return None;
     }
     #[cfg(target_os = "linux")]
-    if app.env().appimage.is_none() {
-        return None;
-    }
+    app.env().appimage.as_ref()?;
     let update = app
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
