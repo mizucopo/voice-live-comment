@@ -24,6 +24,7 @@ import { scoreComment } from "./jev-score.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
 import { meterLevel, RecognitionThresholdSlider } from "./recognition-threshold-slider.js";
+import { initializeScoreLamp } from "./score-lamp.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
 import { SuperChatSound } from "./super-chat-sound.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
@@ -138,7 +139,6 @@ const readout = element<HTMLFieldSetElement>("#readout");
 const speechVolume = element<HTMLInputElement>("#speech-volume");
 const speechVolumeValue = element("#speech-volume-value");
 const speechError = element("#speech-error");
-const scoreLamp = element("#score-lamp");
 const scoreStatus = element("#score-status");
 
 let connection: Connection | undefined;
@@ -319,12 +319,6 @@ function activeSpeechMode(): SpeechMode {
   return settingsActivity ? "off" : speechMode;
 }
 
-function updateScoreLamp(): void {
-  const enabled = scoringEnabled();
-  scoreLamp.dataset.enabled = String(enabled);
-  scoreLamp.ariaLabel = `混雑時のみスコアで絞る ${enabled ? "有効" : "無効"}`;
-}
-
 function applySettings(next: Settings): void {
   const previous = appSettings.score;
   const wasEnabled = scoringEnabled();
@@ -344,7 +338,6 @@ function applySettings(next: Settings): void {
   ) {
     speechQueue.configure(enabled);
   }
-  updateScoreLamp();
   updateRecognitionControls();
   showMessage(
     settingsError,
@@ -364,8 +357,7 @@ async function initializeSettings(): Promise<void> {
   }
 }
 
-function reportScoring(congested: boolean, error: unknown): void {
-  const mode = congested ? "混雑中 · スコアで選別" : "通常読み上げ";
+function reportScoring(_congested: boolean, error: unknown): void {
   let detail = "";
   if (error === "timeout") detail = "採点がタイムアウトしたコメントをスキップしました。";
   else if (error === "authentication_failed")
@@ -374,10 +366,7 @@ function reportScoring(congested: boolean, error: unknown): void {
   else if (error === "invalid_response")
     detail = "採点 API の応答が不正なコメントをスキップしました。";
   else if (error !== undefined) detail = "採点できなかったコメントをスキップしました。";
-  const status =
-    scoringEnabled() && activeSpeechMode() !== "off"
-      ? [mode, detail].filter(Boolean).join(" · ")
-      : "";
+  const status = scoringEnabled() && activeSpeechMode() !== "off" ? detail : "";
   if (scoreStatus.textContent !== status) showMessage(scoreStatus, status);
 }
 
@@ -1436,6 +1425,7 @@ window.addEventListener(
 );
 
 if (isTauri()) {
+  initializeScoreLamp(element("#score-lamp"));
   refreshAccount();
   void listen("toggle-recognition", () => void toggleRecognition())
     .then(() => invoke<boolean>("global_shortcut_available"))
@@ -1456,7 +1446,6 @@ const settingsReady = initializingSettings
       offerAppUpdate();
     })
   : Promise.resolve();
-updateScoreLamp();
 updateMicrophoneStatus();
 void populateMicrophones();
 void refreshAppleModel();
