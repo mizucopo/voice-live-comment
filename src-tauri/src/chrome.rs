@@ -72,6 +72,8 @@ pub struct ChatSnapshot {
     pub account_photo: String,
     pub message: String,
     pub messages: Vec<ChatMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub existing_super_chat_ids: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -86,12 +88,23 @@ pub struct ChatMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author_avatar_matches_channel: Option<bool>,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub super_chat_amount: Option<String>,
     pub timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub posted_at: Option<u64>,
     pub first_seen_at: u64,
     pub own: bool,
     pub ownership_known: bool,
+}
+
+impl ChatMessage {
+    fn confirms_post(&self, text: &str, before: &HashSet<String>) -> bool {
+        self.own
+            && self.super_chat_amount.is_none()
+            && self.text == text
+            && !before.contains(&self.id)
+    }
 }
 
 #[derive(Serialize)]
@@ -864,9 +877,11 @@ impl Session {
             if snapshot.epoch != expected_epoch {
                 break;
             }
-            if snapshot.messages.iter().any(|message| {
-                message.own && message.text == text && !submitted.before.contains(&message.id)
-            }) {
+            if snapshot
+                .messages
+                .iter()
+                .any(|message| message.confirms_post(text, &submitted.before))
+            {
                 return Ok(SendOutcome {
                     status: SendStatus::Sent,
                     message: "送信したコメントがチャットに表示されました。".into(),
@@ -1033,6 +1048,22 @@ mod tests {
         time::Instant,
     };
     use tungstenite::{Message, accept};
+
+    #[test]
+    fn super_chat_preserves_the_display_amount_without_confirming_an_ordinary_post() {
+        let mut row = json!({
+            "id": "new", "author": "@me", "text": "応援しています", "timestamp": "12:10",
+            "own": true, "ownershipKnown": true, "firstSeenAt": 100,
+        });
+        let ordinary: super::ChatMessage = serde_json::from_value(row.clone()).unwrap();
+        assert!(ordinary.confirms_post("応援しています", &Default::default()));
+        assert_eq!(json!(ordinary), row);
+
+        row["superChatAmount"] = json!("CA$ 12.34");
+        let paid: super::ChatMessage = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(json!(paid), row);
+        assert!(!paid.confirms_post("応援しています", &Default::default()));
+    }
 
     #[test]
     fn accepts_watch_live_and_share_links_to_the_same_video() {

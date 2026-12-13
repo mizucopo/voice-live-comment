@@ -1369,11 +1369,113 @@ describe("デスクトップの読み上げ音量", () => {
   });
 });
 
-describe("デスクトップの混雑時採点", () => {
-  function chatMessage(id: string, text: string, own = false): ChatMessage {
-    return { id, text, author: "投稿者名", firstSeenAt: Date.now(), own, ownershipKnown: true };
-  }
+function chatMessage(id: string, text: string, own = false): ChatMessage {
+  return { id, text, author: "投稿者名", firstSeenAt: Date.now(), own, ownershipKnown: true };
+}
 
+describe("スーパーチャット", () => {
+  it("金額を本文と分けて表示し、新着だけに1件ずつ効果音を鳴らす", async () => {
+    const start = vi.fn<(at: number) => void>();
+    const stop = vi.fn<(at: number) => void>();
+    const close = vi.fn(async () => undefined);
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        currentTime = 1;
+        close = close;
+        createOscillator() {
+          return { start, stop, connect: vi.fn(), frequency: { setValueAtTime: vi.fn() } };
+        }
+        createGain() {
+          return {
+            connect: vi.fn(),
+            gain: {
+              setValueAtTime: vi.fn(),
+              linearRampToValueAtTime: vi.fn(),
+              exponentialRampToValueAtTime: vi.fn(),
+            },
+          };
+        }
+      },
+    );
+    const channelId = "UC_DEMO00000000000000001";
+    settings.bannedUsers = [{ channelId, name: "除外" }];
+    await openOnDesktop("X11; Linux x86_64");
+    find<HTMLInputElement>('#readout input[value="author-body"]').click();
+    const existing = { ...chatMessage("old", "過去分"), superChatAmount: "￥500" };
+    snapshot = { ...initialSnapshot, messages: [existing] };
+    await connect();
+    expect(start).not.toHaveBeenCalled();
+
+    const normal = chatMessage("regular", "通常コメント");
+    const tip = {
+      ...chatMessage("tip", "応援しています"),
+      superChatAmount: "￥1,000",
+      timestamp: "20:01",
+    };
+    const empty = {
+      ...chatMessage("empty", ""),
+      superChatAmount: "US$\u00a04.99",
+      postedAt: new Date(2026, 11, 13, 10, 23).getTime(),
+    };
+    const own = { ...tip, id: "own", own: true };
+    const banned = { ...tip, id: "banned", authorChannelId: channelId };
+    snapshot.messages = [existing, normal, tip, empty, own, banned];
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(find("#chat-messages").children).toHaveLength(5);
+    expect(find('[data-message-id="regular"]').classList.contains("super-chat")).toBe(false);
+    expect(find('[data-message-id="tip"].super-chat .author').textContent).toBe(tip.author);
+    expect(find('[data-message-id="tip"] .timestamp').textContent).toBe("20:01");
+    expect(find('[data-message-id="tip"] p').textContent).toBe(tip.text);
+    expect(find('[data-message-id="tip"] .super-chat-amount').textContent).toBe("￥1,000");
+    expect(find('[data-message-id="empty"].super-chat .super-chat-amount').textContent).toBe(
+      empty.superChatAmount,
+    );
+    expect(find('[data-message-id="empty"] .timestamp').textContent).toContain("10:23");
+    expect(find('[data-message-id="own"] .author').textContent).toContain("自分");
+    expect(document.querySelector('[data-message-id="banned"]')).toBeNull();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(start.mock.calls[1]![0]).toBeGreaterThan(stop.mock.calls[0]![0]);
+    const spoken = () => mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment");
+    expect(spoken()).toEqual(
+      [normal, tip].map(({ author, text }) => [
+        "speak_comment",
+        { revision: 0, text: `${author}。${text}`, volume: 100 },
+      ]),
+    );
+
+    find<HTMLInputElement>('#readout input[value="off"]').click();
+    snapshot.messages = [
+      normal,
+      { ...tip, superChatAmount: "JPY 1,000" },
+      { ...empty, id: "silent" },
+      { ...tip, id: "silent-body" },
+    ];
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(find('[data-message-id="tip"] .super-chat-amount').textContent).toBe("JPY 1,000");
+    expect(start).toHaveBeenCalledTimes(4);
+    expect(spoken()).toHaveLength(2);
+    find<HTMLButtonElement>("#disconnect").click();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("効果音を再生できなくても接続を保ち、金額を読まずに本文を読み上げる", async () => {
+    await connect();
+    snapshot = {
+      ...initialSnapshot,
+      messages: [{ ...chatMessage("tip", "ありがとう"), superChatAmount: "￥500" }],
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#connection-status").dataset.active).toBe("true");
+    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+      revision: 0,
+      text: "ありがとう",
+      volume: 100,
+    });
+  });
+});
+
+describe("デスクトップの混雑時採点", () => {
   it.each(["typesafe", "gemini", "openai"] as const)(
     "%s で本文だけを採点し、一覧と名前付き読み上げを維持する",
     async (engine) => {

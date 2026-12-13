@@ -26,6 +26,7 @@ import { ReadoutQueue } from "./readout-queue.js";
 import { meterLevel, RecognitionThresholdSlider } from "./recognition-threshold-slider.js";
 import { initializeScoreLamp } from "./score-lamp.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
+import { SuperChatSound } from "./super-chat-sound.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
 type Connection = { session: number; target: string; targetFingerprint: string };
@@ -175,6 +176,7 @@ let unbannedAt: Record<string, number> = {};
 let banTarget: { user: BannedUser; messageId: string; comment: string } | undefined;
 let savingBanChannelId: string | undefined;
 const chatView = new ChatView(chatMessages, openBanDialog);
+const superChatSound = new SuperChatSound();
 
 const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
@@ -736,6 +738,7 @@ async function openStream(): Promise<void> {
   updateControls();
   showMessage(sendStatus);
   setConnectionStatus("専用 Chrome を開いています");
+  superChatSound.open();
 
   try {
     await automaticDestinationReady;
@@ -753,6 +756,7 @@ async function openStream(): Promise<void> {
     setConnectionStatus("チャットを確認中");
     void pollChat(connection);
   } catch (error) {
+    superChatSound.close();
     setConnectionStatus(errorMessage(error));
   } finally {
     connecting = false;
@@ -814,6 +818,7 @@ async function disconnect(): Promise<void> {
   connecting = true;
   pauseAccountCheck();
   stopSpeech();
+  superChatSound.close();
   await stopAutomatic();
   resetChat();
   showMessage(sendStatus);
@@ -869,6 +874,10 @@ async function pollChat(active: Connection): Promise<void> {
     }
     const result = chat.observe(next, activeSpeechMode());
     if (result.changed || result.avatarsChanged) updateChat(result.changed);
+    for (const message of result.superChats) {
+      if (savingBanChannelId && message.authorChannelId === savingBanChannelId) continue;
+      superChatSound.play();
+    }
     speechQueue.enqueue(result.speech);
   } catch (error) {
     if (connection !== active || connecting) return;
@@ -1409,6 +1418,7 @@ window.addEventListener(
   () => {
     void accountFocusListener?.then((unlisten) => unlisten?.()).catch(() => undefined);
     cancelAccountCheck();
+    superChatSound.close();
     void recognition.close().catch(() => undefined);
   },
   { once: true },
