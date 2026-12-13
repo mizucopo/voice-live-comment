@@ -1,6 +1,6 @@
 [package]
 name = "voice-live-comment"
-version = "5.3.0"
+version = "5.3.1"
 description = "Voice Live Comment"
 authors = ["\u307f\u305a"]
 edition = "2024"
