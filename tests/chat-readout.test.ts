@@ -66,6 +66,38 @@ describe("ライブチャットの読み上げ", () => {
     ).toEqual([]);
   });
 
+  it("判定待ちのスーパーチャットは読み上げを止めても通知し、自分の投稿は通知しない", () => {
+    const chat = new ChatReadout();
+    const pending = message("pending", { superChatAmount: "￥500", ownershipKnown: false });
+    const own = { ...pending, id: "own" };
+    chat.observe(snapshot([]), "body");
+    expect(chat.observe(snapshot([pending, own]), "body").superChats).toEqual([]);
+    expect(chat.observe(snapshot([pending, own]), "off").superChats).toEqual([]);
+    const resolved = { ...pending, ownershipKnown: true };
+    const next = snapshot([resolved, { ...own, ownershipKnown: true, own: true }]);
+    expect(chat.observe(next, "body")).toMatchObject({ speech: [], superChats: [resolved] });
+    expect(chat.observe(next, "body")).toMatchObject({ speech: [], superChats: [] });
+  });
+
+  it("未ログインでも設定中の新着は効果音だけを鳴らし、再接続時の過去分は通知しない", () => {
+    const seen = new Set<string>();
+    const chat = new ChatReadout(seen);
+    const guest = { signedOut: true, identityKnown: false, account: "" };
+    const tip = message("tip", { superChatAmount: "€5", ownershipKnown: false });
+    chat.observe(snapshot([], guest), "body");
+    chat.skipReadoutThrough(tip.firstSeenAt);
+    expect(chat.observe(snapshot([tip], guest), "body")).toMatchObject({
+      speech: [],
+      superChats: [tip],
+    });
+    const reconnect = new ChatReadout(seen);
+    reconnect.observe(snapshot([], guest), "body");
+    expect(reconnect.observe(snapshot([tip], guest), "body")).toMatchObject({
+      speech: [],
+      superChats: [],
+    });
+  });
+
   it("画像URLが後から届いても本文は読み上げ済みで、BAN用IDも保持する", () => {
     const chat = new ChatReadout();
     chat.observe(snapshot([]), "body");
@@ -77,6 +109,7 @@ describe("ライブチャットの読み上げ", () => {
       changed: false,
       avatarsChanged: true,
       speech: [],
+      superChats: [],
     });
     expect(chat.visibleMessages()[0]).toMatchObject({
       authorChannelId: first.authorChannelId,
@@ -87,6 +120,7 @@ describe("ライブチャットの読み上げ", () => {
       changed: false,
       avatarsChanged: false,
       speech: [],
+      superChats: [],
     });
     expect(chat.authorAvatarUrl(first.id)).toBe(authorAvatarUrl);
   });

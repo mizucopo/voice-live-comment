@@ -21,6 +21,16 @@ function row(id: string, author: string, text: string): string {
   </yt-live-chat-text-message-renderer>`;
 }
 
+function superChatRow(id: string, author: string, amount: string, text?: string): string {
+  return `<yt-live-chat-paid-message-renderer id="${id}">
+    <div id="header">
+      <div id="author-name">${author}</div><div id="purchase-amount">${amount}</div>
+      <span id="timestamp">12:13 PM</span>
+    </div>
+    ${text === undefined ? "" : `<div id="message">${text}</div>`}
+  </yt-live-chat-paid-message-renderer>`;
+}
+
 function fixture({ hideEmptySend = false } = {}) {
   document.body.innerHTML = `<ytd-watch-flexy video-id="${videoId}">
     <ytd-watch-metadata><h1>配信タイトル</h1></ytd-watch-metadata>
@@ -185,6 +195,132 @@ describe("the Chrome live chat bridge", () => {
     await Promise.resolve();
     page.items.querySelector("#later")?.remove();
     expect(page.call().messages?.map((message) => message.id)).toEqual(["first", "own", "later"]);
+  });
+
+  it("keeps Super Chat amounts separate from the body, including header-only rows", () => {
+    const page = fixture();
+    page.ready();
+    page.items.insertAdjacentHTML(
+      "beforeend",
+      superChatRow("tip", "@viewer", "US$&nbsp;10.00", '応援<img alt="🎉">') +
+        row("regular", "@speaker", "通常コメント") +
+        superChatRow("header-only", "@my-channel", "￥100") +
+        superChatRow("blank", "@viewer", "￥200", " ") +
+        row("empty", "@viewer", "") +
+        `<yt-live-chat-paid-sticker-renderer id="sticker">
+          <div id="author-name">@viewer</div><div id="purchase-amount">￥300</div>
+          <div id="message">ステッカー</div>
+        </yt-live-chat-paid-sticker-renderer>`,
+    );
+    const tip = page.items.querySelector("#tip")!;
+    const channelId = "UCabcdefghijklmnopqrstuv";
+    Object.assign(tip, {
+      data: { id: "tip", authorExternalChannelId: channelId, timestampUsec: "1796256252123456" },
+    });
+    Object.assign(page.items.querySelector("#blank")!, {
+      data: { id: "blank", message: { runs: [{ text: " " }] } },
+    });
+
+    const messages = page.call().messages!.slice(2);
+    expect(messages).toMatchObject([
+      {
+        id: "tip",
+        author: "@viewer",
+        authorChannelId: channelId,
+        text: "応援🎉",
+        superChatAmount: "US$\u00a010.00",
+        timestamp: "12:13 PM",
+        postedAt: 1_796_256_252_123,
+        firstSeenAt: 800,
+        own: false,
+        ownershipKnown: true,
+      },
+      { id: "regular", text: "通常コメント" },
+      { id: "header-only", text: "", superChatAmount: "￥100", own: true, ownershipKnown: true },
+      { id: "blank", text: "", superChatAmount: "￥200" },
+    ]);
+    expect(messages[1]?.superChatAmount).toBeUndefined();
+    page.advanceClock(50);
+    tip.replaceWith(tip.cloneNode(true));
+    const repeated = page.call().messages!.filter(({ id }) => id === "tip");
+    expect(repeated).toMatchObject([{ firstSeenAt: 800, text: "応援🎉" }]);
+  });
+
+  it("uses only matching Super Chat data for missing labels and waits for a pending body", () => {
+    const page = fixture();
+    const chat = new ChatReadout();
+    page.items.insertAdjacentHTML("beforeend", superChatRow("tip", "@viewer", "", "前の本文"));
+    const tip = page.items.querySelector("#tip")!;
+    tip.querySelector("#timestamp")!.remove();
+    const data = {
+      id: "previous",
+      timestampText: { simpleText: "午後 1:00" },
+      purchaseAmountText: { simpleText: "￥1,000" },
+      message: { runs: [{ text: "新着" }] },
+    };
+    Object.assign(tip, { polymerController: { data } });
+    const baseline = page.ready() as ChatSnapshot;
+    expect(baseline.messages).toHaveLength(2);
+    chat.observe(baseline, "body");
+    tip.querySelector("#message")!.remove();
+    data.id = "tip";
+    expect(page.call().messages).toHaveLength(2);
+    tip.insertAdjacentHTML("beforeend", '<div id="message">新着</div>');
+    const rendered = page.call() as ChatSnapshot;
+    expect(rendered.messages.at(-1)).toMatchObject({
+      id: "tip",
+      text: "新着",
+      timestamp: "午後 1:00",
+      superChatAmount: "￥1,000",
+    });
+    // The row was already on screen at connection time, before its contents were ready.
+    expect(chat.observe(rendered, "body")).toMatchObject({ speech: [], superChats: [] });
+    expect(chat.visibleMessages().at(-1)?.id).toBe("tip");
+    tip.setAttribute("is-deleted", "");
+    expect(page.call().messages).toHaveLength(2);
+  });
+
+  it("keeps an initially unlabelled Super Chat in the baseline when its ID arrives", () => {
+    const page = fixture();
+    const chat = new ChatReadout();
+    page.items.insertAdjacentHTML("beforeend", superChatRow("", "@viewer", "￥500", "過去分"));
+    chat.observe(page.ready() as ChatSnapshot, "body");
+    const tip = page.items.lastElementChild!;
+    tip.id = "old";
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [],
+      superChats: [],
+    });
+    expect(chat.visibleMessages().at(-1)?.text).toBe("過去分");
+    tip.id = "fresh";
+    tip.querySelector("#message")!.textContent = "新着";
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [{ body: "新着" }],
+      superChats: [{ id: "fresh" }],
+    });
+  });
+
+  it("chimes once and reads a late Super Chat body once when renderer data is unavailable", () => {
+    const page = fixture();
+    const chat = new ChatReadout();
+    chat.observe(page.ready() as ChatSnapshot, "body");
+    page.items.insertAdjacentHTML("beforeend", superChatRow("tip", "@viewer", "￥500"));
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [],
+      superChats: [{ id: "tip" }],
+    });
+    page.advanceClock(750);
+    page.items
+      .querySelector("#tip")!
+      .insertAdjacentHTML("beforeend", '<div id="message">応援</div>');
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [{ body: "応援" }],
+      superChats: [],
+    });
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [],
+      superChats: [],
+    });
   });
 
   it("reads an immutable author channel ID only from the current renderer data", () => {
