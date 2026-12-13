@@ -996,6 +996,10 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
+#app-update-launch-approval {
+  margin-block-start: 0.75rem;
+}
+
 .app-update-actions {
   flex-wrap: wrap;
   margin: 0;

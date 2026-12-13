@@ -24,12 +24,13 @@ export function initializeAppUpdateDialog(
     if (!update || offered || !dialog.isConnected || !canOfferUpdate()) return;
     currentVersion.textContent = update.currentVersion;
     newVersion.textContent = update.version;
-    approvalNotice.hidden = !update.macosLaunchApproval;
+    showFeedback("");
     offered = true;
     dialog.showModal();
   }
 
   function showFeedback(message: string, error = false): void {
+    approvalNotice.hidden = error || !update?.macosLaunchApproval;
     feedback.dataset.error = String(error);
     feedback.textContent = message;
     feedback.hidden = !message;
