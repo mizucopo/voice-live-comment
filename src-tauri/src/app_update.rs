@@ -18,6 +18,7 @@ const UNAVAILABLE: &str = "このバージョンのアップデートは利用�
 const BUSY: &str = "配信への接続や音声認識、送信、ログインが終了してから更新してください。";
 const DOWNLOAD_FAILED: &str =
     "アップデートを取得または検証できませんでした。現在のバージョンを引き続き使用できます。";
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const INSTALL_FAILED: &str = "アップデートを適用できませんでした。";
 const SAVE_FAILED: &str = "スキップするバージョンを保存できませんでした。";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -336,6 +337,7 @@ pub async fn install_app_update(
         .await
         .map_err(|error| download_error(&error))?;
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let app = window.app_handle().clone();
     #[cfg(target_os = "macos")]
     let update_state = Arc::clone(&updater.state);
@@ -355,21 +357,44 @@ pub async fn install_app_update(
             app.exit(0);
             Ok(true)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         {
-            update.install(bytes).map_err(|error| match error {
-                Error::PreviousAppNotRestored(path) => {
-                    format!(
-                        "{INSTALL_FAILED} 更新前のアプリの保存先は {} です。",
-                        path.display()
-                    )
-                }
-                _ => format!("{INSTALL_FAILED} {error}"),
-            })?;
+            let path = PathBuf::from(app.env().appimage.ok_or(UNAVAILABLE)?);
+            replace_appimage(&path, |staged| {
+                app.updater_builder()
+                    .executable_path(staged)
+                    .build()?
+                    .restore_update(update.raw_json)?
+                    .ok_or(UNAVAILABLE)?
+                    .install(bytes)?;
+                Ok(())
+            })
+            .map_err(|error| format!("{INSTALL_FAILED} {error}"))?;
             app.restart()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = bytes;
+            Err(UNAVAILABLE.into())
         }
     })
     .await
+}
+
+// The updater moves its target aside before writing. Keep the running AppImage in
+// place even if the user quits during that write, then replace it in one rename.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn replace_appimage(
+    path: &Path,
+    install: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir_in(path.parent().ok_or(UNAVAILABLE)?)?;
+    let staged = directory.path().join("update.AppImage");
+    fs::File::create(&staged)?.set_permissions(fs::metadata(path)?.permissions())?;
+    install(&staged)?;
+    fs::File::open(&staged)?.sync_all()?;
+    fs::rename(staged, path)?;
+    Ok(())
 }
 
 fn download_error(error: &Error) -> &'static str {
@@ -533,6 +558,37 @@ mod tests {
             assert!(was_skipped(&path, "4.1.5"));
             assert_eq!(fs::read(&preferences).unwrap(), b"{}");
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn appimage_is_replaced_only_after_a_successful_install() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("installed.AppImage");
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let failed = replace_appimage(&path, |target| {
+            fs::write(target, b"incomplete")?;
+            assert_eq!(fs::read(&path)?, b"old");
+            Err("interrupted".into())
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+
+        replace_appimage(&path, |target| {
+            fs::write(target, b"new")?;
+            assert_eq!(fs::read(&path)?, b"old");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
