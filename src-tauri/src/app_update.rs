@@ -1,11 +1,8 @@
-use crate::{Desktop, lock, settings::Settings, worker};
+use crate::{Desktop, lock, settings::Settings, update_policy::UpdateOffer, worker};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -20,7 +17,6 @@ const DOWNLOAD_FAILED: &str =
     "アップデートを取得または検証できませんでした。現在のバージョンを引き続き使用できます。";
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const INSTALL_FAILED: &str = "アップデートを適用できませんでした。";
-const SAVE_FAILED: &str = "スキップするバージョンを保存できませんでした。";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -35,72 +31,70 @@ struct CheckState {
     available: Option<PendingUpdate>,
 }
 
-enum PendingUpdate {
+enum Candidate {
     ReleasePage(String),
     Install(Box<Update>),
 }
 
-impl PendingUpdate {
-    fn version(&self) -> &str {
-        match self {
-            Self::ReleasePage(version) => version,
-            Self::Install(update) => &update.version,
-        }
-    }
+struct PendingUpdate {
+    offer: UpdateOffer,
+    installer: Option<Box<Update>>,
 }
 
 impl CheckState {
     fn offer(
         &mut self,
         current: &Version,
-        update: PendingUpdate,
-        path: &Path,
+        candidate: Candidate,
+        select: impl FnOnce(&str) -> Option<UpdateOffer>,
     ) -> Option<AvailableUpdate> {
-        if was_skipped(path, update.version()) {
-            return None;
-        }
-        let action = match &update {
-            PendingUpdate::ReleasePage(_) => UpdateAction::OpenReleasePage,
-            PendingUpdate::Install(_) => UpdateAction::Install,
+        let (offer, installer) = match candidate {
+            Candidate::ReleasePage(version) => (select(&version)?, None),
+            Candidate::Install(update) => (select(&update.version)?, Some(update)),
         };
         let available = AvailableUpdate {
             current_version: current.to_string(),
-            version: update.version().to_owned(),
-            macos_launch_approval: cfg!(target_os = "macos")
-                && matches!(action, UpdateAction::Install),
-            action,
+            version: offer.version().to_owned(),
+            macos_launch_approval: cfg!(target_os = "macos") && installer.is_some(),
+            action: if installer.is_some() {
+                UpdateAction::Install
+            } else {
+                UpdateAction::OpenReleasePage
+            },
         };
-        self.available = Some(update);
+        self.available = Some(PendingUpdate { offer, installer });
         Some(available)
     }
 
     fn for_version(&self, version: &str) -> Result<&PendingUpdate, String> {
         self.available
             .as_ref()
-            .filter(|update| update.version() == version)
+            .filter(|pending| pending.offer.version() == version)
             .ok_or_else(|| UNAVAILABLE.into())
     }
 
-    fn skip(&mut self, path: &Path, version: &str) -> Result<(), String> {
-        self.for_version(version)?;
-        save_skipped_version(path, version)?;
+    fn skip(&mut self, version: &str) -> Result<(), String> {
+        let pending = self.available.as_ref().ok_or(UNAVAILABLE)?;
+        pending.offer.skip(version)?;
         self.available = None;
         Ok(())
     }
 
     #[cfg(any(windows, test))]
     fn release_url(&self, version: &str) -> Result<String, String> {
-        let PendingUpdate::ReleasePage(tag) = self.for_version(version)? else {
+        let pending = self.for_version(version)?;
+        if pending.installer.is_some() {
             return Err(UNAVAILABLE.into());
-        };
-        Ok(format!("{RELEASES}/tag/{tag}"))
+        }
+        Ok(format!("{RELEASES}/tag/{}", pending.offer.version()))
     }
 
     fn installer(&self, version: &str) -> Result<Update, String> {
-        let PendingUpdate::Install(update) = self.for_version(version)? else {
-            return Err(UNAVAILABLE.into());
-        };
-        Ok(update.as_ref().clone())
+        self.for_version(version)?
+            .installer
+            .as_deref()
+            .cloned()
+            .ok_or_else(|| UNAVAILABLE.into())
     }
 }
 
@@ -158,32 +152,6 @@ pub fn with_updater(builder: Builder<Wry>, config: &tauri::Config) -> Builder<Wr
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
-fn skip_path(app: &AppHandle) -> tauri::Result<PathBuf> {
-    Ok(app
-        .path()
-        .app_local_data_dir()?
-        .join("skipped-update-version"))
-}
-
-fn was_skipped(path: &Path, version: &str) -> bool {
-    fs::read_to_string(path).is_ok_and(|saved| saved == version)
-}
-
-fn is_new_stable_version(current: &Version, offered: &Version) -> bool {
-    offered.pre.is_empty() && offered.cmp_precedence(current).is_gt()
-}
-
-fn save_skipped_version(path: &Path, version: &str) -> Result<(), String> {
-    let parent = path.parent().ok_or(SAVE_FAILED)?;
-    fs::create_dir_all(parent).map_err(|_| SAVE_FAILED)?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|_| SAVE_FAILED)?;
-    staged
-        .write_all(version.as_bytes())
-        .map_err(|_| SAVE_FAILED)?;
-    staged.persist(path).map_err(|_| SAVE_FAILED)?;
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn check_app_update(
     window: WebviewWindow,
@@ -204,20 +172,25 @@ async fn available_update(window: WebviewWindow, updater: &AppUpdate) -> Option<
         }
     }
 
-    let current = app.package_info().version.clone();
-    let update = if cfg!(windows) {
-        check_windows_release(&current).await?
+    let candidate = if cfg!(windows) {
+        check_windows_release().await?
     } else {
         check_signed_update(app).await?
     };
-    let path = skip_path(app).ok()?;
+    let app = app.clone();
     let state = Arc::clone(&updater.state);
-    worker(move || Ok(lock(&state)?.offer(&current, update, &path)))
-        .await
-        .ok()?
+    worker(move || {
+        Ok(
+            lock(&state)?.offer(&app.package_info().version, candidate, |version| {
+                UpdateOffer::new(&app, version, None)
+            }),
+        )
+    })
+    .await
+    .ok()?
 }
 
-async fn check_windows_release(current: &Version) -> Option<PendingUpdate> {
+async fn check_windows_release() -> Option<Candidate> {
     // The stable manifest has no Windows installer. Only use its version, never a remote URL.
     let bytes = Client::builder()
         .https_only(true)
@@ -233,21 +206,19 @@ async fn check_windows_release(current: &Version) -> Option<PendingUpdate> {
         .bytes()
         .await
         .ok()?;
-    windows_release(current, &bytes)
+    windows_release(&bytes)
 }
 
-fn windows_release(current: &Version, bytes: &[u8]) -> Option<PendingUpdate> {
+fn windows_release(bytes: &[u8]) -> Option<Candidate> {
     #[derive(Deserialize)]
     struct Manifest {
         version: String,
     }
     let manifest: Manifest = serde_json::from_slice(bytes).ok()?;
-    let version = Version::parse(&manifest.version).ok()?;
-    is_new_stable_version(current, &version)
-        .then(|| PendingUpdate::ReleasePage(version.to_string()))
+    Some(Candidate::ReleasePage(manifest.version))
 }
 
-async fn check_signed_update(app: &AppHandle) -> Option<PendingUpdate> {
+async fn check_signed_update(app: &AppHandle) -> Option<Candidate> {
     if !supports_installation(app.config()) {
         return None;
     }
@@ -257,13 +228,12 @@ async fn check_signed_update(app: &AppHandle) -> Option<PendingUpdate> {
         .updater_builder()
         .timeout(CHECK_TIMEOUT)
         .configure_client(|client| client.https_only(true))
-        .version_comparator(|current, remote| is_new_stable_version(&current, &remote.version))
         .build()
         .ok()?
         .check()
         .await
         .ok()??;
-    (update.download_url.scheme() == "https").then(|| PendingUpdate::Install(Box::new(update)))
+    (update.download_url.scheme() == "https").then(|| Candidate::Install(Box::new(update)))
 }
 
 #[cfg(windows)]
@@ -295,12 +265,11 @@ pub async fn skip_app_update(
     if window.label() != "main" {
         return Err(UNAVAILABLE.into());
     }
-    let activity = desktop.begin_activity()?;
-    let path = skip_path(window.app_handle()).map_err(|_| SAVE_FAILED)?;
+    let activity = desktop.update_gate.begin_work()?;
     let state = Arc::clone(&updater.state);
     worker(move || {
         let _activity = activity;
-        lock(&state)?.skip(&path, &version)
+        lock(&state)?.skip(&version)
     })
     .await
 }
@@ -316,9 +285,7 @@ pub async fn install_app_update(
     if window.label() != "main" {
         return Err(UNAVAILABLE.into());
     }
-    let activity = Arc::clone(&desktop.update_activity)
-        .try_write_owned()
-        .map_err(|_| BUSY)?;
+    let activity = desktop.update_gate.begin_update().map_err(|_| BUSY)?;
     let mut update = lock(&updater.state)?.installer(&version)?;
     let desktop = Arc::clone(desktop.inner());
     let settings = Arc::clone(settings.inner());
@@ -357,17 +324,8 @@ pub async fn install_app_update(
         }
         #[cfg(target_os = "linux")]
         {
-            let path = PathBuf::from(app.env().appimage.ok_or(UNAVAILABLE)?);
-            replace_appimage(&path, |staged| {
-                app.updater_builder()
-                    .executable_path(staged)
-                    .build()?
-                    .restore_update(update.raw_json)?
-                    .ok_or(UNAVAILABLE)?
-                    .install(bytes)?;
-                Ok(())
-            })
-            .map_err(|error| format!("{INSTALL_FAILED} {error}"))?;
+            crate::appimage::install(&app, update.raw_json, &bytes)
+                .map_err(|error| format!("{INSTALL_FAILED} {error}"))?;
             app.restart()
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -377,22 +335,6 @@ pub async fn install_app_update(
         }
     })
     .await
-}
-
-// The updater moves its target aside before writing. Keep the running AppImage in
-// place even if the user quits during that write, then replace it in one rename.
-#[cfg(any(target_os = "linux", all(test, unix)))]
-fn replace_appimage(
-    path: &Path,
-    install: impl FnOnce(&Path) -> Result<(), Box<dyn std::error::Error>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir_in(path.parent().ok_or(UNAVAILABLE)?)?;
-    let staged = directory.path().join("update.AppImage");
-    fs::File::create(&staged)?.set_permissions(fs::metadata(path)?.permissions())?;
-    install(&staged)?;
-    fs::File::open(&staged)?.sync_all()?;
-    fs::rename(staged, path)?;
-    Ok(())
 }
 
 fn download_error(error: &Error) -> &'static str {
@@ -417,7 +359,9 @@ fn ready_to_restart(desktop: &Desktop, settings: &Settings) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update_policy::test_offer;
     use serde_json::json;
+    use std::fs;
 
     #[test]
     fn updater_requires_a_bundle_with_signed_version_and_tls() {
@@ -438,38 +382,27 @@ mod tests {
     }
 
     #[test]
-    fn advertises_only_strictly_newer_stable_versions() {
-        let current = Version::parse("3.13.1").unwrap();
-        for unchanged in ["3.13.0", "3.13.1", "3.13.1+rebuild", "3.14.0-rc.1"] {
-            assert!(!is_new_stable_version(
-                &current,
-                &Version::parse(unchanged).unwrap()
-            ));
-        }
-        assert!(is_new_stable_version(&current, &Version::new(3, 14, 0)));
-    }
-
-    #[test]
     fn windows_opens_only_the_displayed_release_without_an_installer() {
         let current = Version::new(4, 1, 3);
+        let data = tempfile::tempdir().unwrap();
+        let select = |version: &str| test_offer(&current, version, data.path());
+        let mut state = CheckState::default();
         for tag in [
             "4.1.3",
+            "4.1.3+rebuild",
             "4.1.2",
             "4.1.4-rc.1",
             "4.1.4/../../other",
             "4.1.4?x",
         ] {
-            assert!(
-                windows_release(&current, json!({"version": tag}).to_string().as_bytes()).is_none()
-            );
+            let manifest = json!({"version": tag}).to_string();
+            let candidate = windows_release(manifest.as_bytes()).unwrap();
+            assert!(state.offer(&current, candidate, select).is_none());
+            assert!(state.release_url(tag).is_err());
         }
         let manifest = br#"{"version":"4.1.4","url":"https://example.invalid/","platforms":{}}"#;
-        let update = windows_release(&current, manifest).unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let mut state = CheckState::default();
-        let offer = state
-            .offer(&current, update, &data.path().join("skipped"))
-            .unwrap();
+        let update = windows_release(manifest).unwrap();
+        let offer = state.offer(&current, update, select).unwrap();
         assert_eq!(
             serde_json::to_value(offer).unwrap(),
             json!({
@@ -513,7 +446,7 @@ mod tests {
                     }
                 });
                 if platform == "windows" {
-                    return windows_release(&current, manifest.to_string().as_bytes()).unwrap();
+                    return windows_release(manifest.to_string().as_bytes()).unwrap();
                 }
                 let update = app
                     .updater_builder()
@@ -523,43 +456,44 @@ mod tests {
                     .restore_update(manifest)
                     .unwrap()
                     .unwrap();
-                PendingUpdate::Install(Box::new(update))
+                Candidate::Install(Box::new(update))
             };
             let data = tempfile::tempdir().unwrap();
             let preferences = data.path().join("preferences.json");
             fs::write(&preferences, b"{}").unwrap();
             let path = data.path().join("skipped-update-version");
 
+            let select = |version: &str| test_offer(&current, version, data.path());
             let mut state = CheckState::default();
-            let offer = state.offer(&current, candidate("4.1.4"), &path).unwrap();
+            let offer = state.offer(&current, candidate("4.1.4"), select).unwrap();
             if platform != "windows" {
                 assert!(matches!(offer.action, UpdateAction::Install));
                 assert!(state.release_url(&offer.version).is_err());
                 assert!(state.installer(&offer.version).is_ok());
             }
-            assert!(state.skip(&path, "4.1.5").is_err());
+            assert!(state.skip("4.1.5").is_err());
             assert!(!path.exists());
-            state.skip(&path, &offer.version).unwrap();
+            state.skip(&offer.version).unwrap();
             assert!(state.for_version("4.1.4").is_err());
             let mut restarted = CheckState::default();
             assert!(
                 restarted
-                    .offer(&current, candidate("4.1.4"), &path)
+                    .offer(&current, candidate("4.1.4"), select)
                     .is_none()
             );
             assert!(
                 restarted
-                    .offer(&current, candidate("4.1.5"), &path)
+                    .offer(&current, candidate("4.1.5"), select)
                     .is_some()
             );
-            restarted.skip(&path, "4.1.5").unwrap();
-            assert!(was_skipped(&path, "4.1.5"));
+            restarted.skip("4.1.5").unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), "4.1.5");
             assert_eq!(fs::read(&preferences).unwrap(), b"{}");
         }
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn appimage_is_replaced_only_after_a_successful_install() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -567,16 +501,17 @@ mod tests {
         let path = directory.path().join("installed.AppImage");
         fs::write(&path, b"old").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        let failed = replace_appimage(&path, |target| {
+        let failed = crate::appimage::replace(&path, |target| {
             fs::write(target, b"incomplete")?;
             assert_eq!(fs::read(&path)?, b"old");
-            Err("interrupted".into())
+            Err(std::io::Error::other("interrupted").into())
         });
         assert!(failed.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"old");
 
-        replace_appimage(&path, |target| {
+        crate::appimage::replace(&path, |target| {
             fs::write(target, b"new")?;
+            fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
             assert_eq!(fs::read(&path)?, b"old");
             Ok(())
         })
@@ -590,18 +525,39 @@ mod tests {
     }
 
     #[test]
-    fn update_and_live_operations_cannot_take_the_gate_at_the_same_time() {
-        let desktop = Desktop::default();
-        let sending = desktop.begin_activity().unwrap();
-        let connecting = desktop.begin_activity().unwrap();
-        assert!(desktop.update_activity.try_write().is_err());
-        drop(sending);
-        assert!(desktop.update_activity.try_write().is_err());
-        drop(connecting);
+    fn existing_skip_survives_migration_and_a_failed_save_keeps_the_offer() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("skipped-update-version");
+        fs::write(&path, "5.0.1").unwrap();
+        let current = Version::new(5, 0, 0);
+        let select = |version: &str| test_offer(&current, version, data.path());
+        let mut state = CheckState::default();
+        let candidate = |v: &str| Candidate::ReleasePage(v.into());
+        assert!(state.offer(&current, candidate("5.0.1"), select).is_none());
+        let offer = state.offer(&current, candidate("5.0.2"), select).unwrap();
 
-        let applying = desktop.update_activity.try_write().unwrap();
-        assert!(desktop.begin_activity().is_err());
-        drop(applying);
-        assert!(desktop.begin_activity().is_ok());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(state.skip(&offer.version).is_err());
+        assert!(state.release_url(&offer.version).is_ok());
+        fs::remove_dir(&path).unwrap();
+        state.skip(&offer.version).unwrap();
+        assert!(state.release_url(&offer.version).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "5.0.2");
+    }
+
+    #[tokio::test]
+    async fn an_update_blocks_comment_submission_until_the_guard_is_released() {
+        let app = tauri::test::mock_app();
+        let desktop = Arc::new(Desktop::default());
+        app.manage(Arc::clone(&desktop));
+        // An empty comment exercises validation without sending anything.
+        let submit =
+            || crate::submit_comment(app.state(), 0, false, 0, String::new(), String::new());
+        let update = desktop.update_gate.begin_update().unwrap();
+        assert!(matches!(submit().await, Err(message) if message == "アップデート中です。"));
+        drop(update);
+        assert!(matches!(submit().await, Err(message) if message.contains("1〜200")));
+        assert!(desktop.update_gate.begin_update().is_ok());
     }
 }
