@@ -19,7 +19,7 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 
 ### アップデート
 
-**macOS ARM64・Linux x86_64 で 5.3.0 以前をお使いの方へ**　更新の署名鍵を切り替えるため、移行版が案内されたら「更新して再起動」を選んでください。移行版を飛ばして新しい版の署名を検証できなくなった場合は、アプリを終了し、[最新版](https://github.com/mizucopo/voice-live-comment/releases/latest) の ZIP または AppImage を手動でインストールしてください。Homebrew で導入した場合は `brew upgrade --cask voice-live-comment` を実行してください。
+**macOS ARM64・Linux x86_64 で 5.3.0 以前をお使いの方へ**　更新の署名鍵を切り替えるため、[移行版 5.3.1](https://github.com/mizucopo/voice-live-comment/releases/tag/5.3.1) が案内されたら「更新して再起動」を選んでください。移行版を飛ばして新しい版の署名を検証できなくなった場合は、アプリを終了し、[最新版](https://github.com/mizucopo/voice-live-comment/releases/latest) の ZIP または AppImage を手動でインストールしてください。Homebrew で導入した場合は `brew upgrade --cask voice-live-comment` を実行してください。
 
 起動時に最新の安定版を確認します。新しい版があるときは、配信接続・音声認識・コメント送信が終わってから、現在の版と新しい版を表示します。
 

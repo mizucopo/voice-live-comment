@@ -137,13 +137,6 @@ fn supports_installation(config: &tauri::Config) -> bool {
         && has_signed_endpoint(config.plugins.0.get("updater"))
 }
 
-// Only this transition release is signed with the previous key. All updates it
-// downloads or stages must verify with the next key instead (see #289).
-fn updater_plugin() -> tauri_plugin_updater::Builder {
-    const NEXT_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU2OTYxNzJCMkQ3RDQyRkQKUldUOVFuMHRLeGVXNXR0OTRiTTREallCdmRobmxCVFBLY0JjaG5jbkdHeXlFc3lLbXFUdFVKMWgK";
-    tauri_plugin_updater::Builder::new().pubkey(NEXT_KEY)
-}
-
 pub fn with_updater(builder: Builder<Wry>, config: &tauri::Config) -> Builder<Wry> {
     if !supports_installation(config) {
         return builder;
@@ -156,7 +149,7 @@ pub fn with_updater(builder: Builder<Wry>, config: &tauri::Config) -> Builder<Wr
                 let _ = window.set_focus();
             }
         }))
-        .plugin(updater_plugin().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
 #[tauri::command]
