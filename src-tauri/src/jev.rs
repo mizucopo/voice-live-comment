@@ -2,10 +2,12 @@ use crate::settings::{ScoringConfig, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    pin::pin,
     sync::{Arc, LazyLock},
+    task::Poll,
     time::Duration,
 };
-use tauri::{State, WebviewWindow};
+use tauri::{Emitter, State, WebviewWindow};
 use tauri_plugin_http::reqwest::{self, Client, StatusCode, header};
 use url::{Host, Url};
 
@@ -138,6 +140,9 @@ pub async fn score_chat_comment(
             client.as_ref().map_err(|_| ScoreError::RequestFailed)?,
             &criteria,
             &body,
+            || {
+                let _ = window.emit_to(window.label(), "score-request-sent", ());
+            },
         )
         .await;
     if !state.scoring_is_current(generation, author_channel_id.as_deref())? {
@@ -191,6 +196,7 @@ impl<'a> ScoreRequest<'a> {
                 "場面についての具体的な質問。".into(),
             ],
             "足場を一段ずつ上がる場面で、先にどのスイッチを押せばよいですか？",
+            || {},
         )
         .await
         .map(|_| verifies_key)
@@ -201,6 +207,7 @@ impl<'a> ScoreRequest<'a> {
         client: &Client,
         criteria: &[String],
         body: &str,
+        on_send: impl FnOnce(),
     ) -> Result<f64, ScoreError> {
         let payload = score_payload(self.engine, self.model, criteria, body);
         let mut request = client
@@ -219,7 +226,18 @@ impl<'a> ScoreRequest<'a> {
             }
             _ => {}
         }
-        let mut response = request.send().await.map_err(request_error)?;
+        // Start the request before notifying the UI. Even after build(), reqwest can
+        // reject an invalid HTTP URI immediately without dispatching anything.
+        let mut pending = pin!(request.send());
+        let first = futures_util::poll!(&mut pending);
+        if !matches!(&first, Poll::Ready(Err(error)) if error.is_builder()) {
+            on_send();
+        }
+        let mut response = match first {
+            Poll::Ready(result) => result,
+            Poll::Pending => pending.await,
+        }
+        .map_err(request_error)?;
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 return Err(ScoreError::AuthenticationFailed);
@@ -380,12 +398,15 @@ mod tests {
             "test-key",
         )
         .unwrap();
+        let mut sent = 0;
         let result = tauri::async_runtime::block_on(request.send(
             &client(true, TIMEOUT).unwrap(),
             &criteria,
             body,
+            || sent += 1,
         ));
         let (headers, request) = worker.join().unwrap();
+        assert_eq!(sent, 1);
         assert_eq!(result, Ok(0.625));
         assert!(headers.starts_with("POST /v1/systemone HTTP/1.1"));
         assert!(
@@ -464,6 +485,7 @@ mod tests {
                 &client(true, TIMEOUT).unwrap(),
                 &criteria,
                 body,
+                || {},
             ));
             assert_eq!(result, Ok(0.625));
             let (headers, payload) = worker.join().unwrap();
@@ -514,6 +536,24 @@ mod tests {
     }
 
     #[test]
+    fn invalid_header_or_http_uri_does_not_signal_a_request() {
+        for (url, key) in [
+            ("http://127.0.0.1", "invalid\nkey"),
+            ("https://{{hostname}}/", ""),
+        ] {
+            let request =
+                ScoreRequest::new(Engine::TypeSafe, Some((url, "test-model")), key).unwrap();
+            let result = tauri::async_runtime::block_on(request.send(
+                &client(true, TIMEOUT).unwrap(),
+                &["低い".into(), "高い".into()],
+                "質問",
+                || panic!("an invalid request must not be sent"),
+            ));
+            assert_eq!(result, Err(ScoreError::Settings));
+        }
+    }
+
+    #[test]
     fn rejects_rate_limits_invalid_scores_and_timeouts() {
         let criteria = ["低い".into(), "高い".into()];
         for (response, delay, timeout, expected) in [
@@ -549,12 +589,15 @@ mod tests {
             let request =
                 ScoreRequest::new(Engine::TypeSafe, Some((url.as_str(), "test-model")), "")
                     .unwrap();
+            let mut sent = 0;
             let result = tauri::async_runtime::block_on(request.send(
                 &client(true, timeout).unwrap(),
                 &criteria,
                 "質問",
+                || sent += 1,
             ));
             let (headers, _) = worker.join().unwrap();
+            assert_eq!(sent, 1);
             assert!(!headers.to_ascii_lowercase().contains("authorization:"));
             assert_eq!(result, Err(expected));
         }
