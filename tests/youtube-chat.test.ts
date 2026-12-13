@@ -280,6 +280,49 @@ describe("the Chrome live chat bridge", () => {
     expect(page.call().messages).toHaveLength(2);
   });
 
+  it("keeps an initially unlabelled Super Chat in the baseline when its ID arrives", () => {
+    const page = fixture();
+    const chat = new ChatReadout();
+    page.items.insertAdjacentHTML("beforeend", superChatRow("", "@viewer", "￥500", "過去分"));
+    chat.observe(page.ready() as ChatSnapshot, "body");
+    const tip = page.items.lastElementChild!;
+    tip.id = "old";
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [],
+      superChats: [],
+    });
+    expect(chat.visibleMessages().at(-1)?.text).toBe("過去分");
+    tip.id = "fresh";
+    tip.querySelector("#message")!.textContent = "新着";
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [{ body: "新着" }],
+      superChats: [{ id: "fresh" }],
+    });
+  });
+
+  it("chimes once and reads a late Super Chat body once when renderer data is unavailable", () => {
+    const page = fixture();
+    const chat = new ChatReadout();
+    chat.observe(page.ready() as ChatSnapshot, "body");
+    page.items.insertAdjacentHTML("beforeend", superChatRow("tip", "@viewer", "￥500"));
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [],
+      superChats: [{ id: "tip" }],
+    });
+    page.advanceClock(750);
+    page.items
+      .querySelector("#tip")!
+      .insertAdjacentHTML("beforeend", '<div id="message">応援</div>');
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [{ body: "応援" }],
+      superChats: [],
+    });
+    expect(chat.observe(page.call() as ChatSnapshot, "body")).toMatchObject({
+      speech: [],
+      superChats: [],
+    });
+  });
+
   it("reads an immutable author channel ID only from the current renderer data", () => {
     const page = fixture();
     const channelId = "UCabcdefghijklmnopqrstuv";

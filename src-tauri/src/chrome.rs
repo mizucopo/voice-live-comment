@@ -73,7 +73,7 @@ pub struct ChatSnapshot {
     pub message: String,
     pub messages: Vec<ChatMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_super_chat_ids: Vec<String>,
+    pub existing_super_chat_ids: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]

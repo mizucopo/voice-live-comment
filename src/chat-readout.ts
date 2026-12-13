@@ -24,7 +24,7 @@ export type ChatSnapshot = {
   accountPhoto: string;
   message: string;
   messages: ChatMessage[];
-  pendingSuperChatIds?: string[];
+  existingSuperChatIds?: string[];
 };
 
 export type SpeechMode = "body" | "author-body" | "off";
@@ -38,7 +38,7 @@ export type ReadoutCandidate = {
 
 const MAX_DISPLAYED_MESSAGES = 250;
 const MAX_AVATAR_URLS = 400;
-const OWNERSHIP_GRACE_MS = 2_500;
+const RENDER_GRACE_MS = 2_500;
 
 export class ChatReadout {
   private readonly messages = new Map<
@@ -48,7 +48,7 @@ export class ChatReadout {
   private readonly avatars = new Map<string, { url: string; channelId: string | undefined }>();
   private readonly pending = new Map<
     string,
-    { message: ChatMessage; receivedAt: number; readAloud: boolean }
+    { message: ChatMessage; receivedAt: number; readAloud: boolean; chime: boolean }
   >();
   private epoch: string | undefined;
   private initialized = false;
@@ -113,7 +113,7 @@ export class ChatReadout {
   private mutePendingSpeech(): void {
     // Even with speech off, a Super Chat may still be waiting for ownership verification.
     for (const [id, pending] of this.pending) {
-      if (pending.message.superChatAmount) pending.readAloud = false;
+      if (pending.chime) pending.readAloud = false;
       else this.pending.delete(id);
     }
   }
@@ -140,11 +140,9 @@ export class ChatReadout {
       canRead &&
       this.signedOut === snapshot.signedOut &&
       this.account === snapshot.account;
-    if (!canNotify) {
-      this.pending.clear();
-      // Include rows already present at connection even if their body is still rendering.
-      for (const id of snapshot.pendingSuperChatIds ?? []) this.seen.add(id);
-    } else if (mode === "off") this.mutePendingSpeech();
+    if (!canNotify) this.pending.clear();
+    else if (mode === "off") this.mutePendingSpeech();
+    for (const id of snapshot.existingSuperChatIds ?? []) this.seen.add(id);
     const now = Date.now();
     let changed = false;
     let avatarsChanged = false;
@@ -201,8 +199,9 @@ export class ChatReadout {
       if (pending) pending.message = message;
       else if (canNotify && !previouslySeen) {
         const readAloud = mode !== "off" && message.firstSeenAt > this.readAfter;
-        if (readAloud || message.superChatAmount) {
-          this.pending.set(message.id, { message, receivedAt: now, readAloud });
+        const chime = Boolean(message.superChatAmount);
+        if (readAloud || chime) {
+          this.pending.set(message.id, { message, receivedAt: now, readAloud, chime });
         }
       }
     }
@@ -215,13 +214,24 @@ export class ChatReadout {
     // Avatars can arrive on a later poll. Wait briefly for ownership without changing arrival order.
     const speech: ReadoutCandidate[] = [];
     const superChats: ChatMessage[] = [];
-    for (const { message, receivedAt, readAloud } of this.pending.values()) {
+    for (const pending of this.pending.values()) {
+      const { message, receivedAt, readAloud } = pending;
       const ownershipKnown = snapshot.signedOut || message.ownershipKnown;
-      if (!ownershipKnown && now - receivedAt < OWNERSHIP_GRACE_MS) break;
+      const rendering = now - receivedAt < RENDER_GRACE_MS;
+      if (!ownershipKnown && rendering) break;
+      if (!ownershipKnown || message.own) {
+        this.pending.delete(message.id);
+        continue;
+      }
+      if (pending.chime) {
+        superChats.push(message);
+        pending.chime = false;
+      }
+      // The amount can precede the body. Don't hold up later comments or repeat the sound.
+      const hasBody = Boolean(message.text.trim());
+      if (readAloud && !hasBody && rendering) continue;
       this.pending.delete(message.id);
-      if (!ownershipKnown || message.own) continue;
-      if (message.superChatAmount) superChats.push(message);
-      if (readAloud && message.text.trim()) {
+      if (readAloud && hasBody) {
         speech.push({
           messageId: message.id,
           ...(message.authorChannelId ? { authorChannelId: message.authorChannelId } : {}),

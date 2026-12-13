@@ -272,15 +272,16 @@
 
   function collect(observation) {
     const now = Date.now();
-    const pendingSuperChatIds = [];
     for (const row of observation.items.children) {
       const isSuperChat = row.localName === "yt-live-chat-paid-message-renderer";
       if (!isSuperChat && row.localName !== "yt-live-chat-text-message-renderer") continue;
       let seen = observation.firstSeen.get(row);
       if (!seen || (row.id && seen.id && row.id !== seen.id)) {
-        seen = { id: row.id, time: now };
+        seen = { id: row.id, time: now, initial: !observation.snapshotTaken };
         observation.firstSeen.set(row, seen);
       }
+      // YouTube can attach the message ID after the initial snapshot.
+      if (isSuperChat && seen.initial && row.id) observation.existingSuperChatIds.add(row.id);
       if (row.id) seen.id = row.id;
       const message = readMessage(row, observation.account, isSuperChat);
       if (message) {
@@ -288,14 +289,11 @@
         observation.messages.set(message.id, { ...message, firstSeenAt });
       } else if (row.hasAttribute("is-deleted")) {
         observation.messages.delete(row.id);
-      } else if (isSuperChat && row.id) {
-        pendingSuperChatIds.push(row.id);
       }
     }
     while (observation.messages.size > maxMessages) {
       observation.messages.delete(observation.messages.keys().next().value);
     }
-    return pendingSuperChatIds;
   }
 
   function resetObservation(state) {
@@ -310,6 +308,8 @@
         account,
         messages: new Map(),
         firstSeen: new WeakMap(),
+        snapshotTaken: false,
+        existingSuperChatIds: new Set(),
         observer: null,
         readyAfter: Date.now() + 700,
       };
@@ -501,7 +501,9 @@
         chatSignedOut &&
         !shown(input) &&
         !shown(document.querySelector("ytd-masthead #avatar-btn"));
-      snapshot.pendingSuperChatIds = collect(observation);
+      collect(observation);
+      observation.snapshotTaken = true;
+      snapshot.existingSuperChatIds = [...observation.existingSuperChatIds];
       snapshot.messages = [...observation.messages.values()];
       if (snapshot.signedOut) snapshot.message = `未ログインで閲覧中。${loginMessage}`;
       else if (!snapshot.identityKnown) snapshot.message = loginMessage;
