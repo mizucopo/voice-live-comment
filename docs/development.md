@@ -14,15 +14,19 @@ npm run tauri -- dev
 
 `npm run check` は TypeScript と Rust のフォーマット・Lint・型・テストと、Vite によるフロントエンドビルドを実行します。`dist/` は生成物です。`npm run tauri -- build` でローカルのアプリをビルドできます。
 
-GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。Windows x64、Windows ARM64、macOS ARM64、Linux x86_64 で配布 ZIP を作成し、展開したアプリを起動します。Linux は Ubuntu 22.04 の Xvfb 上で起動を確認します。公開時は SemVer で採番し、`LICENSE.txt` を含む四つの ZIP を GitHub Releases に配布します。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
+GitHub Actions では共通の Tauri 品質ゲートとネイティブ PR テストを実行します。Windows x64、Windows ARM64、macOS ARM64 は ZIP を展開して起動し、Linux x86_64 は AppImage を Ubuntu 22.04 の Xvfb 上で起動します。各配布物に `LICENSE.txt` を含めます。[ネイティブ PR 構成](native-pr-checks.md)と[配布手順](release.md)を参照してください。
 
-## アプリ内アップデートの有効化
+## 更新案内と配布物の検証
 
-署名付き更新成果物と安定版マニフェストは [repo-template の共通配布基盤](https://github.com/mizucopo/repo-template/issues/317)から導入します。アプリは Windows x64 と macOS ARM64 の配布ビルドのうち、署名にバージョンを含める設定と HTTPS の更新先を持つものだけで Tauri Updater を開始します。開発ビルドと通常の Windows ZIP には更新先を設定しません。
+Copier の `tauri_release_targets` は上記の 4 対象、`tauri_updater_targets` は Linux x86_64 と macOS ARM64 です。[共通の配布処理](https://github.com/mizucopo/repo-template/issues/381)が作る安定版の `latest.json` には `linux-x86_64` と `darwin-aarch64` のみを載せます。各 URL が同じタグの `.AppImage` と `.app.tar.gz` を指し、署名が各 `.sig` と一致することを確認します。Windows の `setup.exe` とその署名、Linux ZIP は新しい配布物に含めません。過去のリリースのファイルは残します。
 
-Copier 適用時は配布設定を取り込み、アプリ既存のダイアログと Rust の適用コマンドを使用します。Updater プラグインの登録は一箇所にまとめ、WebView にはネイティブ側の作業確認を通るアプリのコマンドだけを公開します。
+開発時の `tauri dev` では確認を行いません。配布版の起動時に更新がある場合、全 OS で「あとで」、閉じる、Esc は次回起動時に再表示し、「このバージョンはスキップ」はアプリのローカルデータ内の `skipped-update-version` に表示中の版を保存します。再起動してもスキップした版が表示されず、次の安定版で案内が再開することを確認します。
 
-公開対象を有効にする前に、対応インストーラーの旧版から新版への更新、署名が不正な場合の現在版の維持、再起動後の設定・専用 Chrome のログイン・ローカル BAN の保持を確認します。Windows x64 版は、配信中に同じインストール先のアプリを再度起動しても、既存ウィンドウが表示されて配信が継続することを NSIS インストーラーでも確認します。
+Windows は ZIP 版で `latest.json` の版番号だけを参照します。x64 と ARM64 の両方で「リリースページを開く」を押し、確認後に最新の版が変わっても既定のブラウザが表示中の版の `/releases/tag/X.Y.Z` を開くこと、アプリ内で取得・適用・再起動を行わないことを確認します。旧インストーラー版からは [ZIP 版へ手動で移行](../README.md#アップデート)します。
+
+Linux と macOS は、署名に版を含める設定と HTTPS の更新先を持つ安定版で Tauri Updater を使います。「更新して再起動」を押した時点で設定の保存と作業の終了を確認してからダウンロードします。
+
+Linux は旧 ZIP 版から手動で AppImage に移行します。書き込み可能な場所で旧 AppImage を起動し、署名が不正な場合と署名内の版が異なる場合に、エラーが表示されて旧ファイルのハッシュが変わらないことを確認します。正しい署名の新版で再試行し、同じパスの AppImage から再起動した後のバージョン、設定、専用 Chrome のログイン、ローカル BAN の保持を確認します。
 
 Apple シリコンでは、Tauri の署名付き更新を同じボリュームの一時ディレクトリに適用します。アプリの識別子・バージョン・コード署名を確認し、macOS の隔離情報を設定します。旧版と新版の Developer ID のチームおよび署名要件が一致し、どちらも macOS の配布・実行評価を通る場合は、既存の `.app` 内で `Contents` を原子的に交換し、配置先で再評価します。これらの条件を満たさない場合は、隔離情報を設定済みの `.app` 全体を原子的に交換します。起動の要求は旧プロセスが終了したあとの LaunchServices の処理に委ねます。ad-hoc 署名版の起動が Gatekeeper で保留される場合、利用者は配布元を確認のうえで専用の許可操作を行います。
 
@@ -50,7 +54,7 @@ macOS はビルドした `.app` を Finder で表示して起動し、Finder と
 
 ## 手動検証
 
-Linux で検証する場合は、[README の起動手順](../README.md#linux-での起動)に沿って ZIP から起動します。起動時と手動でのマイク一覧取得、両方の音量メーター、eSpeak による新着コメントの読み上げ、専用 Chrome のログイン画面と配信への接続を確認します。接続確認には閲覧できるライブ配信を使い、自動投稿は OFF にしておきます。
+Linux で検証する場合は、[README の起動手順](../README.md#linux-での起動)に沿って AppImage から起動します。起動時と手動でのマイク一覧取得、両方の音量メーター、eSpeak による新着コメントの読み上げ、専用 Chrome のログイン画面と配信への接続を確認します。接続確認には閲覧できるライブ配信を使い、自動投稿は OFF にしておきます。
 
 Windows・macOS・Linux の対象配布版で、メインウィンドウが通常サイズで起動し、端をドラッグして最小サイズまで縮められることを確認します。通常サイズから OS 標準の操作で最大化し、元のサイズに復元します。1,500 論理ピクセルより広い作業領域では、ウィンドウの端をドラッグした場合と最大化した場合の両方でその幅を超えられることを確認します。
 
