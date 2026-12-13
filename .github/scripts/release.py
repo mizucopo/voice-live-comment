@@ -1773,6 +1773,11 @@ def prepare(git, gh, run_id, control_commit=None):
         return prepared(git, candidate["record"])
     main = candidate["main"]
     policy = policy_at(git, main)
+    # Historical tags and saved runs retain their original numbering destination.
+    require(
+        "tauri_tag_numbering" not in policy["publication"],
+        "Tauri releases must number main. Remove tauri_tag_numbering from release.json",
+    )
     version = read_version(git, main, policy)
     revision_path = policy["version"].get("revision_path")
     revision = (
@@ -3067,7 +3072,7 @@ HOSTED_RUNNER_UNACQUIRED = (
     "The job was not acquired by Runner of type hosted even after multiple attempts"
 )
 TAURI_PLATFORMS = ["linux-x86_64", "windows-x64", "windows-arm64", "macos-arm64"]
-TAURI_RELEASE_PLATFORMS = ["linux-x86_64", "windows-x64", "windows-arm64", "macos-arm64"]
+TAURI_RELEASE_PLATFORMS = TAURI_PLATFORMS
 REPOSITORY_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 RELEASE_ALERT_BOT = "github-actions[bot]"
 
