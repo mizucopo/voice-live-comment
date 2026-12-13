@@ -6,6 +6,7 @@ export type ChatMessage = {
   authorAvatarMatchesChannel?: boolean;
   postedAt?: number;
   text: string;
+  superChatAmount?: string;
   own: boolean;
   ownershipKnown: boolean;
   timestamp?: string;
@@ -23,6 +24,7 @@ export type ChatSnapshot = {
   accountPhoto: string;
   message: string;
   messages: ChatMessage[];
+  pendingSuperChatIds?: string[];
 };
 
 export type SpeechMode = "body" | "author-body" | "off";
@@ -44,7 +46,10 @@ export class ChatReadout {
     Omit<ChatMessage, "authorAvatarUrl" | "authorAvatarMatchesChannel">
   >();
   private readonly avatars = new Map<string, { url: string; channelId: string | undefined }>();
-  private readonly pending = new Map<string, { message: ChatMessage; receivedAt: number }>();
+  private readonly pending = new Map<
+    string,
+    { message: ChatMessage; receivedAt: number; readAloud: boolean }
+  >();
   private epoch: string | undefined;
   private initialized = false;
   private signedOut = false;
@@ -102,28 +107,44 @@ export class ChatReadout {
 
   skipReadoutThrough(time: number): void {
     this.readAfter = time;
-    this.pending.clear();
+    this.mutePendingSpeech();
+  }
+
+  private mutePendingSpeech(): void {
+    // Even with speech off, a Super Chat may still be waiting for ownership verification.
+    for (const [id, pending] of this.pending) {
+      if (pending.message.superChatAmount) pending.readAloud = false;
+      else this.pending.delete(id);
+    }
   }
 
   observe(
     snapshot: ChatSnapshot,
     mode: SpeechMode,
-  ): { changed: boolean; avatarsChanged: boolean; speech: ReadoutCandidate[] } {
+  ): {
+    changed: boolean;
+    avatarsChanged: boolean;
+    speech: ReadoutCandidate[];
+    superChats: ChatMessage[];
+  } {
     if (!snapshot.ready) {
       this.markUnverified();
-      return { changed: false, avatarsChanged: false, speech: [] };
+      return { changed: false, avatarsChanged: false, speech: [], superChats: [] };
     }
 
     const canRead = snapshot.signedOut || snapshot.identityKnown;
     // Establish a fresh baseline after reconnecting or changing the login state or account.
-    const newMessagesCanBeRead =
+    const canNotify =
       this.initialized &&
       this.epoch === snapshot.epoch &&
       canRead &&
       this.signedOut === snapshot.signedOut &&
-      this.account === snapshot.account &&
-      mode !== "off";
-    if (!newMessagesCanBeRead) this.pending.clear();
+      this.account === snapshot.account;
+    if (!canNotify) {
+      this.pending.clear();
+      // Include rows already present at connection even if their body is still rendering.
+      for (const id of snapshot.pendingSuperChatIds ?? []) this.seen.add(id);
+    } else if (mode === "off") this.mutePendingSpeech();
     const now = Date.now();
     let changed = false;
     let avatarsChanged = false;
@@ -158,6 +179,8 @@ export class ChatReadout {
         !previous ||
         previous.own !== message.own ||
         previous.text !== message.text ||
+        previous.superChatAmount !== message.superChatAmount ||
+        previous.timestamp !== message.timestamp ||
         previous.author !== message.author ||
         previous.authorChannelId !== message.authorChannelId ||
         previous.postedAt !== message.postedAt
@@ -176,8 +199,11 @@ export class ChatReadout {
       }
       const pending = this.pending.get(message.id);
       if (pending) pending.message = message;
-      else if (newMessagesCanBeRead && !previouslySeen && message.firstSeenAt > this.readAfter) {
-        this.pending.set(message.id, { message, receivedAt: now });
+      else if (canNotify && !previouslySeen) {
+        const readAloud = mode !== "off" && message.firstSeenAt > this.readAfter;
+        if (readAloud || message.superChatAmount) {
+          this.pending.set(message.id, { message, receivedAt: now, readAloud });
+        }
       }
     }
     // Display metadata stays bounded independently of the message and BAN history.
@@ -188,11 +214,14 @@ export class ChatReadout {
 
     // Avatars can arrive on a later poll. Wait briefly for ownership without changing arrival order.
     const speech: ReadoutCandidate[] = [];
-    for (const { message, receivedAt } of this.pending.values()) {
+    const superChats: ChatMessage[] = [];
+    for (const { message, receivedAt, readAloud } of this.pending.values()) {
       const ownershipKnown = snapshot.signedOut || message.ownershipKnown;
       if (!ownershipKnown && now - receivedAt < OWNERSHIP_GRACE_MS) break;
       this.pending.delete(message.id);
-      if (ownershipKnown && !message.own) {
+      if (!ownershipKnown || message.own) continue;
+      if (message.superChatAmount) superChats.push(message);
+      if (readAloud && message.text.trim()) {
         speech.push({
           messageId: message.id,
           ...(message.authorChannelId ? { authorChannelId: message.authorChannelId } : {}),
@@ -207,7 +236,7 @@ export class ChatReadout {
     this.epoch = snapshot.epoch;
     this.signedOut = snapshot.signedOut;
     this.account = snapshot.account;
-    return { changed, avatarsChanged, speech };
+    return { changed, avatarsChanged, speech, superChats };
   }
 
   visibleMessages(hiddenChannel?: string, openMessageId?: string): ChatMessage[] {

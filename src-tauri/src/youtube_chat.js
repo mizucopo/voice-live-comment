@@ -11,7 +11,6 @@
     "チャット",
     "ライブチャット",
   ]);
-  const rowSelector = "yt-live-chat-text-message-renderer";
   const maxMessages = 400;
   const displayAvatarHosts = new Set([
     "yt3.ggpht.com",
@@ -192,23 +191,42 @@
       : undefined;
   }
 
-  function readMessage(row, account) {
-    const id = row.id;
-    const authorElement = row.querySelector("yt-live-chat-author-chip #author-name");
-    const author = label(authorElement);
-    const message = row.querySelector("#message");
-    if (!id || !author || !message || row.hasAttribute("is-deleted")) return null;
+  function simpleText(field) {
+    return typeof field?.simpleText === "string" ? field.simpleText.trim() : "";
+  }
 
-    const content = message.cloneNode(true);
-    for (const image of content.querySelectorAll("img")) {
-      image.replaceWith(image.getAttribute("alt") || "");
-    }
-    const text = label(content);
-    if (!text) return null;
+  function hasMessageBody(message) {
+    if (simpleText(message)) return true;
+    return (
+      Array.isArray(message?.runs) &&
+      message.runs.some((run) => run?.emoji || (typeof run?.text === "string" && run.text.trim()))
+    );
+  }
+
+  function readMessage(row, account, isSuperChat) {
+    const id = row.id;
+    const authorElement = row.querySelector(
+      isSuperChat ? "#author-name" : "yt-live-chat-author-chip #author-name",
+    );
+    const author = label(authorElement);
+    if (!id || !author || row.hasAttribute("is-deleted")) return null;
 
     // The renderer can be reused. Only take metadata from data for this message.
     const rendererData = row.polymerController?.data ?? row.data;
     const data = rendererData?.id === id ? rendererData : undefined;
+    const superChatAmount = isSuperChat
+      ? label(row.querySelector("#purchase-amount")) || simpleText(data?.purchaseAmountText)
+      : undefined;
+    if (isSuperChat && !superChatAmount) return null;
+
+    const content = row.querySelector("#message")?.cloneNode(true);
+    for (const image of content?.querySelectorAll("img") ?? []) {
+      image.replaceWith(image.getAttribute("alt") || "");
+    }
+    const text = label(content);
+    // Don't mark a Super Chat as seen while YouTube is still rendering its body.
+    if (!text && (!isSuperChat || hasMessageBody(data?.message))) return null;
+
     const rawChannelId = data?.authorExternalChannelId;
     const channelId =
       typeof rawChannelId === "string" && /^UC[A-Za-z0-9_-]{22}$/u.test(rawChannelId)
@@ -242,7 +260,10 @@
       authorAvatarUrl,
       authorAvatarMatchesChannel: authorAvatarMatchesChannel || undefined,
       text,
-      timestamp: label(row.querySelector("#timestamp")),
+      superChatAmount,
+      timestamp:
+        label(row.querySelector("#timestamp")) ||
+        (isSuperChat ? simpleText(data?.timestampText) : ""),
       postedAt: readPostedAt(data?.timestampUsec),
       own,
       ownershipKnown,
@@ -251,25 +272,30 @@
 
   function collect(observation) {
     const now = Date.now();
+    const pendingSuperChatIds = [];
     for (const row of observation.items.children) {
-      if (!row.matches(rowSelector)) continue;
+      const isSuperChat = row.localName === "yt-live-chat-paid-message-renderer";
+      if (!isSuperChat && row.localName !== "yt-live-chat-text-message-renderer") continue;
       let seen = observation.firstSeen.get(row);
       if (!seen || (row.id && seen.id && row.id !== seen.id)) {
         seen = { id: row.id, time: now };
         observation.firstSeen.set(row, seen);
       }
       if (row.id) seen.id = row.id;
-      const message = readMessage(row, observation.account);
+      const message = readMessage(row, observation.account, isSuperChat);
       if (message) {
         const firstSeenAt = observation.messages.get(message.id)?.firstSeenAt ?? seen.time;
         observation.messages.set(message.id, { ...message, firstSeenAt });
       } else if (row.hasAttribute("is-deleted")) {
         observation.messages.delete(row.id);
+      } else if (isSuperChat && row.id) {
+        pendingSuperChatIds.push(row.id);
       }
     }
     while (observation.messages.size > maxMessages) {
       observation.messages.delete(observation.messages.keys().next().value);
     }
+    return pendingSuperChatIds;
   }
 
   function resetObservation(state) {
@@ -475,7 +501,7 @@
         chatSignedOut &&
         !shown(input) &&
         !shown(document.querySelector("ytd-masthead #avatar-btn"));
-      collect(observation);
+      snapshot.pendingSuperChatIds = collect(observation);
       snapshot.messages = [...observation.messages.values()];
       if (snapshot.signedOut) snapshot.message = `未ログインで閲覧中。${loginMessage}`;
       else if (!snapshot.identityKnown) snapshot.message = loginMessage;
