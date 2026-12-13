@@ -21,14 +21,12 @@ REPOSITORY = "mizucopo/voice-live-comment"
 ENDPOINT = f"https://github.com/{REPOSITORY}/releases/latest/download/latest.json"
 TARGETS = {
 
-    "x86_64-pc-windows-msvc": ("windows-x86_64", "nsis", "*-setup.exe", "-setup.exe"),
+    "x86_64-unknown-linux-gnu": ("linux-x86_64", "appimage", "*.AppImage", ".AppImage"),
 
     "aarch64-apple-darwin": ("darwin-aarch64", "macos", "*.app.tar.gz", ".app.tar.gz"),
 
 }
 ZIP_PLATFORMS = [
-
-    "linux-x86_64",
 
     "windows-x64",
 
@@ -106,9 +104,10 @@ def asset_name(prefix, target):
     return prefix + "-" + TARGETS[target][0] + TARGETS[target][3]
 
 
-def stage_assets(prefix, directory):
+def stage_assets(prefix, directory, *, unsigned_appimage=False):
     target = os.environ["RUST_TARGET"]
     _, bundle, pattern, _ = TARGETS[target]
+    require(not unsigned_appimage or bundle == "appimage", "Only Linux AppImages can be staged unsigned")
     metadata = subprocess.check_output([  # nosec B603, B607
         "cargo", "metadata", "--manifest-path", "src-tauri/Cargo.toml",
         "--no-deps", "--format-version", "1",
@@ -119,12 +118,14 @@ def stage_assets(prefix, directory):
     package = packages[0]
     directory.mkdir(parents=True, exist_ok=True)
     name = asset_name(prefix, target)
-    for source, destination in (
-        (package, directory / name),
-        (package.with_name(package.name + ".sig"), directory / (name + ".sig")),
-    ):
+    suffixes = ("",) if unsigned_appimage else ("", ".sig")
+    for suffix in suffixes:
+        source = package.with_name(package.name + suffix)
+        destination = directory / (name + suffix)
         require(source.is_file() and source.stat().st_size > 0, f"Missing updater file: {source.name}")
         shutil.copyfile(source, destination)
+    if bundle == "appimage":
+        (directory / name).chmod(0o755)
     return directory / name
 
 
@@ -384,7 +385,7 @@ def read_release_api(path, *, missing=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("config", "stage", "verify-local", "draft", "verify-draft", "promote"))
+    parser.add_argument("action", choices=("config", "stage", "stage-unsigned-appimage", "verify-local", "draft", "verify-draft", "promote"))
     parser.add_argument("input")
     args = parser.parse_args()
     require(
@@ -399,15 +400,13 @@ def main():
         return
     prefix = os.environ["ZIP_PREFIX"]
     require(re.fullmatch(r"[A-Za-z0-9_.+-]+", prefix), "Invalid updater asset prefix")
-    if args.action == "stage":
-        package = stage_assets(prefix, Path(args.input))
+    if args.action in ("stage", "stage-unsigned-appimage"):
+        package = stage_assets(prefix, Path(args.input), unsigned_appimage=args.action != "stage")
         if output := os.environ.get("GITHUB_OUTPUT"):
             with Path(output).open("a", encoding="utf-8", newline="\n") as stream:
-                print(
-                    f"package={package}", f"signature={package}.sig",
-                    f"package_name={package.name}", f"signature_name={package.name}.sig",
-                    sep="\n", file=stream,
-                )
+                print(f"package={package}", f"package_name={package.name}", sep="\n", file=stream)
+                if args.action == "stage":
+                    print(f"signature={package}.sig", f"signature_name={package.name}.sig", sep="\n", file=stream)
         return
     updater = ReleaseUpdater(load(Path(os.environ["RELEASE_PLAN_OUTPUT"])), prefix)
     if args.action == "verify-local":
