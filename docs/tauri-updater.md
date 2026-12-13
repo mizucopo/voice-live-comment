@@ -4,17 +4,14 @@
 
 ## アプリごとの設定
 
-1. `npm install` 後に、信頼できる端末で `npm run tauri -- signer generate -w ~/.tauri/PROJECT-updater.key` を実行します。別のアプリには別の鍵を作成します。`.pub` の内容だけを Copier に渡します。Tauri Updater は Ed25519 鍵を使用します。Minisign 2.0.0 の既定で生成される SLH-DSA 鍵は非対応です。
-2. `use_tauri=true` と `release_type=tauri` を指定し、以下の回答を追加します。公開元は `mizucopo/voice-live-comment` に固定され、GitHub Actions の `GITHUB_REPOSITORY` と照合されます。Copier 管理外で保持している製品差分は、更新時に統合してください。
-
-   - `tauri_release_targets` に配布対象の `x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin` を指定します。
-   - `tauri_updater_targets` に署名付き更新を使う `x86_64-unknown-linux-gnu`、`aarch64-apple-darwin` を指定します。
-   - `tauri_updater_public_key` にこのアプリの公開鍵ファイルの内容を指定します。
-
+1. `npm install` 後に、信頼できる端末で `npm run tauri -- signer generate -w ~/.tauri/PROJECT-updater.key` を実行します。別のアプリには別の鍵を作成します。既存アプリでは公開済みの版と同じ鍵を使います。Tauri Updater は Ed25519 鍵を使用します。Minisign 2.0.0 の既定で生成される SLH-DSA 鍵は非対応です。
+2. `src-tauri/tauri.conf.json` の `plugins.updater` に `pubkey`（`.pub` の内容）、`endpoints: []`、`requireSignedVersion: true` を設定します。ライセンスは `bundle.resources` の `licenses/` に配置し、`use_tauri=true`、`release_type=tauri` で Copier を更新します。公開元は `mizucopo/voice-live-comment` に固定され、GitHub Actions の `GITHUB_REPOSITORY` と照合されます。
 3. 公開リポジトリの Actions secrets に、秘密鍵ファイルの内容を `TAURI_SIGNING_PRIVATE_KEY`、設定したパスワードを `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` として登録します。秘密鍵・パスワードを Copier の回答、ソース、ログ、CI 成果物へ入れないでください。署名ステップは main を起点に検証した採番コミットを使います。生成先の PR では署名鍵を使いません。
 4. npm と Cargo のロックファイルを更新します。既存アプリでは生成された `src-tauri/src/lib.rs` を参照し、Updater プラグイン、共通の状態とコマンドを既存の builder に登録します。手順は[共通ダイアログの組み込み](#共通ダイアログを組み込む)を参照してください。ベースの `src-tauri/tauri.conf.json` では `plugins.updater.endpoints` を空配列とし、`requireSignedVersion: true` を保持します。対象の安定版ビルドだけに署名付き配布設定と公開先が入ります。
 
 ## 安定版の配布物と導入方法
+
+対象は `x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin` の4種類です。署名付き更新は Linux x86_64 と macOS ARM64 に提供します。
 
 - **Windows x64** の ZIP は `<repository>-<version>-windows-x64.zip` です。展開して利用します。この ZIP はアプリ内更新に対応していないため、新版も手動で入れ替えてください。
 - **Windows ARM64** の ZIP は `<repository>-<version>-windows-arm64.zip` です。展開して利用します。この ZIP はアプリ内更新に対応していないため、新版も手動で入れ替えてください。
