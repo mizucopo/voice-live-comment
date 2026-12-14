@@ -312,7 +312,7 @@ pub async fn install_app_update(
         #[cfg(target_os = "macos")]
         {
             let bundle = crate::macos_app_update::install(&app, &update, &bytes)
-                .map_err(|error| format!("{INSTALL_FAILED} {error}"))?;
+                .map_err(|error| macos_install_error(error.as_ref()))?;
             if let Ok(mut state) = update_state.lock() {
                 state.available = None;
             }
@@ -349,6 +349,20 @@ fn download_error(error: &Error) -> &'static str {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn macos_install_error(error: &(dyn std::error::Error + 'static)) -> String {
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|cause| cause.kind() == std::io::ErrorKind::ReadOnlyFilesystem)
+    {
+        // The staging error already explains both the Homebrew and ZIP update steps.
+        return format!("{INSTALL_FAILED} {error}");
+    }
+    format!(
+        "{INSTALL_FAILED} アプリを終了し、管理者に公式リリースの macOS 用 ZIP からの手動更新を依頼してください。 {error}"
+    )
+}
+
 fn ready_to_restart(desktop: &Desktop, settings: &Settings) -> Result<(), String> {
     if settings.recognition_active()? || !lock(&desktop.browser)?.ready_for_restart()? {
         return Err(BUSY.into());
@@ -362,6 +376,22 @@ mod tests {
     use crate::update_policy::test_offer;
     use serde_json::json;
     use std::fs;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_install_failures_keep_recovery_details_and_explain_manual_updates() {
+        let failure = std::io::Error::other("backup retained at /tmp/previous.app");
+        let message = macos_install_error(&failure);
+        assert!(message.contains("手動更新"));
+        assert!(message.contains("/tmp/previous.app"));
+        let read_only = std::io::Error::new(
+            std::io::ErrorKind::ReadOnlyFilesystem,
+            "brew upgrade --cask voice-live-comment",
+        );
+        let message = macos_install_error(&read_only);
+        assert!(message.contains("brew upgrade"));
+        assert!(!message.contains("管理者"));
+    }
 
     #[test]
     fn updater_requires_a_bundle_with_signed_version_and_tls() {
