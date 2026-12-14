@@ -3,6 +3,7 @@ import { AudioCapture } from "./audio-capture.js";
 import { finishBeforeAbort, type OpenMicrophoneInput } from "./microphone-input.js";
 import { DEFAULT_PCM_SAMPLE_RATE, calculateFrameDurationMs } from "./recognition-volume-gate.js";
 import { Vad } from "./vad.js";
+import type { ReportProgress } from "./recognition-log.js";
 
 type LiveEvent =
   | { type: "final"; text: string; afterActivityEnd: boolean }
@@ -36,6 +37,7 @@ type ActiveTurn = {
   unexpectedFinal: boolean;
   finalText?: string;
   finalTimeout?: ReturnType<typeof setTimeout>;
+  timedOut?: boolean;
   noNewTextTimeout?: ReturnType<typeof setTimeout>;
 };
 
@@ -53,6 +55,7 @@ type RecognitionOptions = {
   openInput: OpenMicrophoneInput;
   readVolumeThreshold?: (() => number) | undefined;
   onResult: (text: string) => void;
+  onProgress?: ReportProgress | undefined;
   onError: (error: Error) => void;
 };
 
@@ -76,6 +79,7 @@ class LiveSession {
 
   startTurn(frames: Frame[]): Turn | undefined {
     if (this.queue.length >= MAX_QUEUED_TURNS) {
+      this.options.onProgress?.("skipped");
       this.options.onError(
         new Error("音声認識の処理が追いつかなかったため、今回の発話をスキップしました。"),
       );
@@ -135,6 +139,7 @@ class LiveSession {
       const interrupted = this.active;
       if (interrupted.audioAttempted) {
         this.removeActive(interrupted);
+        this.options.onProgress?.(interrupted.timedOut ? "timeout" : "failed");
         this.options.onError(
           new Error("Gemini Live の発話結果を確定できませんでした。次の発話から再接続します。"),
         );
@@ -186,6 +191,8 @@ class LiveSession {
           this.disconnect(connection);
           return;
         }
+        if (!previousAudioAttempt && !this.options.signal.aborted)
+          this.options.onProgress?.("sent");
         turn.frames.shift();
       }
       if (this.connection !== connection || !turn.ended) return;
@@ -197,7 +204,10 @@ class LiveSession {
         }
         if (this.connection !== connection) return;
         active.phase = "awaitingFinal";
-        active.finalTimeout = setTimeout(() => this.disconnect(connection), FINAL_TIMEOUT_MS);
+        active.finalTimeout = setTimeout(() => {
+          active.timedOut = true;
+          this.disconnect(connection);
+        }, FINAL_TIMEOUT_MS);
       }
       if (active.finalText !== undefined) this.finishTurn(connection, active);
     } catch {
@@ -246,6 +256,7 @@ class LiveSession {
     if (turn.retried) {
       this.queue.shift();
       turn.frames.length = 0;
+      this.options.onProgress?.("failed");
       this.options.onError(
         new Error("Gemini Live に接続できなかったため、今回の発話をスキップしました。"),
       );
@@ -272,7 +283,11 @@ class LiveSession {
   }
 
   private handleEvent(connection: Connection, event: LiveEvent): void {
-    if (this.connection !== connection || this.options.signal.aborted) return;
+    if (this.options.signal.aborted) {
+      if (event.type === "final") this.options.onProgress?.("late");
+      return;
+    }
+    if (this.connection !== connection) return;
     if (event.type === "closed") {
       this.disconnect(connection);
       return;
@@ -334,7 +349,9 @@ class LiveSession {
     const text = active.finalText ?? "";
     const added = active.unexpectedFinal ? "" : appendedTranscript(connection.transcript, text);
     this.removeActive(active);
+    this.options.onProgress?.(text ? "received" : "empty");
     if (!added) {
+      if (text) this.options.onProgress?.("filtered");
       // Start with a fresh transcript after an edit, empty result, or ambiguous boundary.
       this.disconnect(connection);
       return;
@@ -362,6 +379,7 @@ export async function openGeminiLiveRecognition(
   let durationMs = 0;
 
   vad.onSpeechStart(() => {
+    options.onProgress?.("detected");
     speaking = true;
     durationMs = (bufferedSamples / DEFAULT_PCM_SAMPLE_RATE) * 1000;
     turn = session.startTurn(preRoll);

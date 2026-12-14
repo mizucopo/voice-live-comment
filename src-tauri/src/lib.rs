@@ -244,6 +244,7 @@ async fn submit_comment(
     revision: u32,
     expected_epoch: String,
     text: String,
+    attempted: tauri::ipc::Channel<()>,
 ) -> Result<SendOutcome, String> {
     let activity = state.update_gate.begin_work()?;
     let state = Arc::clone(&state);
@@ -255,12 +256,19 @@ async fn submit_comment(
     worker(move || {
         let _activity = activity;
         let mut browser = lock(&state.browser)?;
-        browser.send(&text, &expected_epoch, || {
-            state.posting.lock().is_ok_and(|posting| {
-                posting.session == session
-                    && (!automatic || (posting.automatic && posting.revision == revision))
-            })
-        })
+        browser.send(
+            &text,
+            &expected_epoch,
+            || {
+                state.posting.lock().is_ok_and(|posting| {
+                    posting.session == session
+                        && (!automatic || (posting.automatic && posting.revision == revision))
+                })
+            },
+            || {
+                let _ = attempted.send(());
+            },
+        )
     })
     .await
 }

@@ -278,8 +278,8 @@ button.icon-button {
   overflow-wrap: anywhere;
 }
 
-.chat-row[data-own="true"] {
-  background: #edf5ff;
+.chat-row[data-own="true"]:not(.super-chat) {
+  background: #ebf2fa;
 }
 
 .chat-row.super-chat {
@@ -544,7 +544,12 @@ button.icon-button {
 
 #recognition-start-control {
   position: static;
+  flex-shrink: 0;
   margin-inline-start: auto;
+}
+
+#recognition-status {
+  text-wrap: balance;
 }
 
 #recognition-start-control[tabindex] > button:disabled {
@@ -611,6 +616,41 @@ textarea {
 
 #automatic-status {
   overflow-wrap: anywhere;
+}
+
+#recognition-log {
+  flex: 1 1 7.5rem;
+  min-height: 4.6rem;
+  max-height: 15rem;
+  padding-block: 0.15rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre;
+  font-size: 0.85rem;
+  line-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-height: 880px) {
+  .voice:has(#recognition-log:not([hidden])) {
+    padding-block: 0.55rem;
+
+    .voice-settings {
+      margin-top: 0.3rem;
+      row-gap: 0.25rem;
+    }
+
+    .recognition,
+    .editor-label,
+    .send,
+    .automatic {
+      margin-top: 0.35rem;
+    }
+
+    .automatic {
+      padding-block: 0.35rem;
+    }
+  }
 }
 
 .switch {

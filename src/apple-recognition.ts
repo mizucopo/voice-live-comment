@@ -1,8 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { finishBeforeAbort, type OpenMicrophoneInput } from "./microphone-input.js";
+import type { ReportProgress } from "./recognition-log.js";
 import {
   calculateRms,
   DEFAULT_PCM_SAMPLE_RATE,
+  DEFAULT_RECOGNITION_RESULT_WINDOW_MS,
+  MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD,
   RecognitionVolumeGate,
 } from "./recognition-volume-gate.js";
 
@@ -22,6 +25,7 @@ type AppleRecognitionOptions = {
   readVolumeThreshold: () => number;
   signal: AbortSignal;
   onResult: (text: string) => void;
+  onProgress?: ReportProgress | undefined;
   onError: (error: Error) => void;
 };
 
@@ -38,6 +42,7 @@ export async function openAppleRecognition({
   readVolumeThreshold,
   signal,
   onResult,
+  onProgress,
   onError,
 }: AppleRecognitionOptions): Promise<{ stop: () => Promise<void> }> {
   signal.throwIfAborted();
@@ -46,6 +51,23 @@ export async function openAppleRecognition({
   let capturedSamples = 0;
   const audible: AudioRange[] = [];
   const bypassed: AudioRange[] = [];
+  let waitingSince: number | undefined;
+  let resultTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // SpeechAnalyzer receives a continuous stream, including silence. This deadline
+  // affects only the indicator. A later final still goes through the volume gate.
+  function trackSpeech(from: number): void {
+    if (waitingSince === undefined) {
+      waitingSince = from;
+      onProgress?.("detected");
+      onProgress?.("local");
+    }
+    clearTimeout(resultTimer);
+    resultTimer = setTimeout(() => {
+      waitingSince = undefined;
+      if (!signal.aborted) onProgress?.("timeout");
+    }, DEFAULT_RECOGNITION_RESULT_WINDOW_MS);
+  }
 
   let resolveReady!: () => void;
   let rejectReady!: (reason: unknown) => void;
@@ -57,7 +79,10 @@ export async function openAppleRecognition({
   signal.addEventListener("abort", cancelOpening, { once: true });
   let started = false;
   const events = new Channel<AppleEvent>((event) => {
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      if (event.type === "final") onProgress?.("late");
+      return;
+    }
     if (event.type === "ready") {
       started = true;
       resolveReady();
@@ -65,11 +90,17 @@ export async function openAppleRecognition({
       const error = new Error(event.message);
       if (started) onError(error);
       else rejectReady(error);
-    } else if (event.type === "final" && started && event.to > event.from) {
-      const overlaps = ({ from, to }: AudioRange) => from < event.to && to > event.from;
-      if (audible.some(overlaps) || bypassed.some(overlaps)) {
-        onResult(event.text);
+    } else if (event.type === "final" && started) {
+      if (waitingSince !== undefined && (event.to > waitingSince || event.to <= event.from)) {
+        clearTimeout(resultTimer);
+        waitingSince = undefined;
       }
+      onProgress?.(event.text.trim() ? "received" : "empty", waitingSince !== undefined);
+      const overlaps = ({ from, to }: AudioRange) => from < event.to && to > event.from;
+      if (!event.text.trim()) return;
+      if (event.to > event.from && (audible.some(overlaps) || bypassed.some(overlaps))) {
+        onResult(event.text);
+      } else onProgress?.("filtered");
     }
   });
 
@@ -108,13 +139,16 @@ export async function openAppleRecognition({
     capturedSamples += frame.length;
     const to = capturedSamples / DEFAULT_PCM_SAMPLE_RATE;
     volumeGate.setThreshold(readVolumeThreshold());
+    const rms = calculateRms(frame);
     if (volumeGate.isDisabled) {
       // A delayed final must retain the bypass that applied when its audio arrived.
       const previous = bypassed.at(-1);
       if (previous?.to === from) previous.to = to;
       else bypassed.push({ from, to });
-    } else if (volumeGate.processRms(calculateRms(frame), (to - from) * 1000, to * 1000)) {
+      if (rms >= MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD) trackSpeech(from);
+    } else if (volumeGate.processRms(rms, (to - from) * 1000, to * 1000)) {
       audible.push({ from, to });
+      trackSpeech(from);
     }
     while (audible[0] && audible[0].to < to - VOLUME_HISTORY_SECONDS) audible.shift();
 
@@ -128,6 +162,7 @@ export async function openAppleRecognition({
   }
 
   async function stop(): Promise<void> {
+    clearTimeout(resultTimer);
     pending.length = 0;
     unsubscribe?.();
     if (revision !== undefined) await invoke("apple_stop", { revision });

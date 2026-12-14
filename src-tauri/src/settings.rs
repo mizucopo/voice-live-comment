@@ -159,6 +159,7 @@ struct Recognition {
     threshold: String,
     word_boost: String,
     dictionary: String,
+    show_recognition_log: bool,
 }
 
 impl Default for Recognition {
@@ -168,6 +169,7 @@ impl Default for Recognition {
             threshold: "0.05".into(),
             word_boost: String::new(),
             dictionary: String::new(),
+            show_recognition_log: false,
         }
     }
 }
@@ -220,6 +222,7 @@ impl From<Legacy> for Preferences {
                 threshold: legacy.threshold.unwrap_or(defaults.recognition.threshold),
                 word_boost: legacy.word_boost.unwrap_or(defaults.recognition.word_boost),
                 dictionary: legacy.dictionary.unwrap_or(defaults.recognition.dictionary),
+                ..defaults.recognition
             },
             score: Score {
                 endpoint: legacy.score_endpoint.unwrap_or(defaults.score.endpoint),
@@ -2065,6 +2068,33 @@ mod tests {
             saved.recognition.grok_verification,
             Some(Verification::Authenticated)
         );
+    }
+
+    #[test]
+    fn recognition_log_defaults_off_and_survives_restarts_after_live_changes() {
+        let mut fixture = Fixture::new();
+        let initial = fixture.data.snapshot().unwrap();
+        assert!(!initial.recognition.values.show_recognition_log);
+        fs::write(&fixture.path, r#"{"recognition":{"language":"en-US"}}"#).unwrap();
+        let mut restored = fixture.restart().recognition.values;
+        assert!(!restored.show_recognition_log);
+
+        for enabled in [true, false] {
+            fixture.data.recognition_active = true;
+            let mut input = recognition("", "");
+            input.values = restored;
+            input.values.show_recognition_log = enabled;
+            let saved = fixture
+                .data
+                .save_recognition(&fixture.path, &fixture.vault, input, false)
+                .unwrap();
+            assert!(saved.recognition_active);
+            let view = serde_json::to_value(saved.recognition).unwrap();
+            assert_eq!(view["showRecognitionLog"], enabled);
+            restored = fixture.restart().recognition.values;
+            assert_eq!(restored.show_recognition_log, enabled);
+            assert_eq!(restored.language, "en-US");
+        }
     }
 
     #[test]

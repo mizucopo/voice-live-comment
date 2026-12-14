@@ -328,11 +328,12 @@ impl Chrome {
         text: &str,
         expected_epoch: &str,
         still_allowed: impl Fn() -> bool,
+        on_attempt: impl FnOnce(),
     ) -> Result<SendOutcome, String> {
         let Some(session) = self.session.as_mut() else {
             return Ok(SendOutcome::blocked("配信に接続してください。"));
         };
-        session.send(text, expected_epoch, still_allowed)
+        session.send(text, expected_epoch, still_allowed, on_attempt)
     }
 }
 
@@ -624,10 +625,12 @@ impl Page {
 
 fn attach_page(cdp: &mut Cdp, background: bool) -> Result<Page, String> {
     let version: BrowserVersion = cdp.call("Browser.getVersion", json!({}), None)?;
-    // Only attach to the tab returned from our own CreateTarget request.
+    // A background tab in the watch window is hidden and Chrome suspends animation
+    // frames needed to render the account menu. Give both pages their own headless
+    // window, including when the watch opens after the account check during login.
     let target: CreatedTarget = cdp.call(
         "Target.createTarget",
-        json!({ "url": "about:blank", "background": background }),
+        json!({ "url": "about:blank", "background": background, "newWindow": true }),
         None,
     )?;
     let result: Result<String, String> = (|| {
@@ -829,6 +832,7 @@ impl Session {
         text: &str,
         expected_epoch: &str,
         still_allowed: impl Fn() -> bool,
+        on_attempt: impl FnOnce(),
     ) -> Result<SendOutcome, String> {
         if !still_allowed() {
             return Ok(SendOutcome::blocked("投稿を停止しました。"));
@@ -866,9 +870,13 @@ impl Session {
             }
             Ok(None) => return Ok(SendOutcome::blocked("接続先の配信を確認できません。")),
             // Losing the reply does not establish whether Chrome clicked Send. Never repeat it.
-            Err(_) => return Ok(SendOutcome::unknown()),
+            Err(_) => {
+                on_attempt();
+                return Ok(SendOutcome::unknown());
+            }
         };
 
+        on_attempt();
         let deadline = Instant::now() + CONFIRM_TIMEOUT;
         while Instant::now() < deadline {
             let Ok(snapshot) = self.snapshot() else {
@@ -1036,8 +1044,8 @@ fn expression(action: &str, video_id: &str, data: &Value) -> String {
 mod tests {
     use super::{
         ACCOUNT_LOAD_TIMEOUT, AccountPage, AccountStatus, Cdp, ChatSnapshot, Chrome,
-        HeadlessChrome, Page, PendingWatch, ProfileLock, Session, lock_profile, read_endpoint,
-        video_id,
+        HeadlessChrome, PendingWatch, ProfileLock, Session, attach_page, lock_profile,
+        read_endpoint, video_id,
     };
     use serde_json::{Value, json};
     use std::{
@@ -1232,6 +1240,34 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
             let mut socket = accept(listener.accept().unwrap().0).unwrap();
+            let mut reply = |method: &str, result: Value| {
+                let request: Value =
+                    serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(request["method"], method);
+                socket
+                    .send(Message::Text(
+                        json!({ "id": request["id"], "result": result })
+                            .to_string()
+                            .into(),
+                    ))
+                    .unwrap();
+                request
+            };
+            for (page, background) in [("watch", false), ("account", true)] {
+                reply(
+                    "Browser.getVersion",
+                    json!({ "userAgent": "HeadlessChrome/1" }),
+                );
+                let create = reply("Target.createTarget", json!({ "targetId": page }));
+                assert_eq!(create["params"]["newWindow"], true);
+                assert_eq!(create["params"]["background"], background);
+                let attach = reply(
+                    "Target.attachToTarget",
+                    json!({ "sessionId": format!("{page}-session") }),
+                );
+                assert_eq!(attach["params"]["targetId"], page);
+                reply("Emulation.setUserAgentOverride", json!({}));
+            }
             for (method, result) in [
                 (
                     "Page.getFrameTree",
@@ -1253,9 +1289,7 @@ mod tests {
                     } } }),
                 ),
             ] {
-                let request: Value =
-                    serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-                assert_eq!(request["method"], method);
+                let request = reply(method, result);
                 assert_eq!(request["sessionId"], "account-session");
                 if method == "Runtime.evaluate" {
                     assert!(
@@ -1265,21 +1299,12 @@ mod tests {
                             .ends_with("(false)")
                     );
                 }
-                socket
-                    .send(Message::Text(
-                        json!({ "id": request["id"], "result": result })
-                            .to_string()
-                            .into(),
-                    ))
-                    .unwrap();
             }
         });
         let mut cdp = Cdp::connect((port, "/devtools/browser/abcdef".into())).unwrap();
+        let _watch = attach_page(&mut cdp, false).unwrap();
         let mut account = AccountPage {
-            page: Page {
-                id: "account-page".into(),
-                attached: "account-session".into(),
-            },
+            page: attach_page(&mut cdp, true).unwrap(),
             request_id: 1,
             started: Instant::now(),
         };

@@ -153,6 +153,16 @@
             </label>
             <span id="automatic-status" hidden></span>
           </div>
+          <textarea
+            id="recognition-log"
+            aria-label="音声認識ログ"
+            placeholder="音声認識ログ"
+            rows="5"
+            autocomplete="off"
+            wrap="off"
+            readonly
+            hidden
+          ></textarea>
         </section>
       </div>
 
@@ -518,6 +528,10 @@
               </div>
               <textarea id="dictionary" rows="5" placeholder="誤認識→正しい表記"></textarea>
             </div>
+            <label class="switch settings-full-width">
+              <input id="showRecognitionLog" type="checkbox" role="switch" disabled />
+              音声認識ログを表示
+            </label>
             <p id="recognition-settings-status" class="settings-feedback" role="status" hidden></p>
           </div>
         </section>

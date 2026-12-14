@@ -1,4 +1,5 @@
 import { SttHttpError, sttRequestError } from "./stt-api-error.js";
+import type { ReportProgress } from "../recognition-log.js";
 
 const GROK_STT_ENDPOINT = "https://api.x.ai/v1/stt";
 const GROK_STT_MAX_RETRIES = 2;
@@ -182,6 +183,7 @@ export async function recognizeGrokSpeech(
   request: GrokSttRequest,
   fetchClient: typeof fetch = fetch,
   signal?: AbortSignal,
+  onProgress?: ReportProgress,
 ): Promise<string> {
   if (!request.apiKey) {
     throw new Error("xAI APIキーが設定されていません。設定画面で入力してください。");
@@ -207,7 +209,12 @@ export async function recognizeGrokSpeech(
       }
 
       const data = (await response.json()) as GrokSttApiResponse;
+      if (signal?.aborted) {
+        onProgress?.("late");
+        return "";
+      }
       const text = data.text ?? "";
+      onProgress?.(text.trim() ? "received" : "empty");
       if (
         shouldSuppressForeignTranscript({
           text,
@@ -216,6 +223,7 @@ export async function recognizeGrokSpeech(
           words: data.words ?? [],
         })
       ) {
+        onProgress?.("filtered");
         return "";
       }
       return text;
