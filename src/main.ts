@@ -24,7 +24,9 @@ import { scoreComment } from "./jev-score.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
 import { meterLevel, RecognitionThresholdSlider } from "./recognition-threshold-slider.js";
+import { initializeScoreLamp } from "./score-lamp.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
+import { SuperChatSound } from "./super-chat-sound.js";
 import { applyDictionary, parseDictionaryRules } from "./utils/text.js";
 
 type Connection = { session: number; target: string; targetFingerprint: string };
@@ -137,7 +139,6 @@ const readout = element<HTMLFieldSetElement>("#readout");
 const speechVolume = element<HTMLInputElement>("#speech-volume");
 const speechVolumeValue = element("#speech-volume-value");
 const speechError = element("#speech-error");
-const scoreLamp = element("#score-lamp");
 const scoreStatus = element("#score-status");
 
 let connection: Connection | undefined;
@@ -175,6 +176,7 @@ let unbannedAt: Record<string, number> = {};
 let banTarget: { user: BannedUser; messageId: string; comment: string } | undefined;
 let savingBanChannelId: string | undefined;
 const chatView = new ChatView(chatMessages, openBanDialog);
+const superChatSound = new SuperChatSound();
 
 const savedMode = localStorage.getItem("speech-mode");
 let speechMode: SpeechMode =
@@ -317,12 +319,6 @@ function activeSpeechMode(): SpeechMode {
   return settingsActivity ? "off" : speechMode;
 }
 
-function updateScoreLamp(): void {
-  const enabled = scoringEnabled();
-  scoreLamp.dataset.enabled = String(enabled);
-  scoreLamp.ariaLabel = `混雑時のみスコアで絞る ${enabled ? "有効" : "無効"}`;
-}
-
 function applySettings(next: Settings): void {
   const previous = appSettings.score;
   const wasEnabled = scoringEnabled();
@@ -342,7 +338,6 @@ function applySettings(next: Settings): void {
   ) {
     speechQueue.configure(enabled);
   }
-  updateScoreLamp();
   updateRecognitionControls();
   showMessage(
     settingsError,
@@ -362,8 +357,7 @@ async function initializeSettings(): Promise<void> {
   }
 }
 
-function reportScoring(congested: boolean, error: unknown): void {
-  const mode = congested ? "混雑中 · スコアで選別" : "通常読み上げ";
+function reportScoring(_congested: boolean, error: unknown): void {
   let detail = "";
   if (error === "timeout") detail = "採点がタイムアウトしたコメントをスキップしました。";
   else if (error === "authentication_failed")
@@ -372,10 +366,7 @@ function reportScoring(congested: boolean, error: unknown): void {
   else if (error === "invalid_response")
     detail = "採点 API の応答が不正なコメントをスキップしました。";
   else if (error !== undefined) detail = "採点できなかったコメントをスキップしました。";
-  const status =
-    scoringEnabled() && activeSpeechMode() !== "off"
-      ? [mode, detail].filter(Boolean).join(" · ")
-      : "";
+  const status = scoringEnabled() && activeSpeechMode() !== "off" ? detail : "";
   if (scoreStatus.textContent !== status) showMessage(scoreStatus, status);
 }
 
@@ -747,6 +738,7 @@ async function openStream(): Promise<void> {
   updateControls();
   showMessage(sendStatus);
   setConnectionStatus("専用 Chrome を開いています");
+  superChatSound.open();
 
   try {
     await automaticDestinationReady;
@@ -764,6 +756,7 @@ async function openStream(): Promise<void> {
     setConnectionStatus("チャットを確認中");
     void pollChat(connection);
   } catch (error) {
+    superChatSound.close();
     setConnectionStatus(errorMessage(error));
   } finally {
     connecting = false;
@@ -825,6 +818,7 @@ async function disconnect(): Promise<void> {
   connecting = true;
   pauseAccountCheck();
   stopSpeech();
+  superChatSound.close();
   await stopAutomatic();
   resetChat();
   showMessage(sendStatus);
@@ -880,6 +874,10 @@ async function pollChat(active: Connection): Promise<void> {
     }
     const result = chat.observe(next, activeSpeechMode());
     if (result.changed || result.avatarsChanged) updateChat(result.changed);
+    for (const message of result.superChats) {
+      if (savingBanChannelId && message.authorChannelId === savingBanChannelId) continue;
+      superChatSound.play();
+    }
     speechQueue.enqueue(result.speech);
   } catch (error) {
     if (connection !== active || connecting) return;
@@ -1420,12 +1418,14 @@ window.addEventListener(
   () => {
     void accountFocusListener?.then((unlisten) => unlisten?.()).catch(() => undefined);
     cancelAccountCheck();
+    superChatSound.close();
     void recognition.close().catch(() => undefined);
   },
   { once: true },
 );
 
 if (isTauri()) {
+  initializeScoreLamp(element("#score-lamp"));
   refreshAccount();
   void listen("toggle-recognition", () => void toggleRecognition())
     .then(() => invoke<boolean>("global_shortcut_available"))
@@ -1446,7 +1446,6 @@ const settingsReady = initializingSettings
       offerAppUpdate();
     })
   : Promise.resolve();
-updateScoreLamp();
 updateMicrophoneStatus();
 void populateMicrophones();
 void refreshAppleModel();

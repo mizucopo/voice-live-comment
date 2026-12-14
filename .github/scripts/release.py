@@ -1773,6 +1773,11 @@ def prepare(git, gh, run_id, control_commit=None):
         return prepared(git, candidate["record"])
     main = candidate["main"]
     policy = policy_at(git, main)
+    # Historical tags and saved runs retain their original numbering destination.
+    require(
+        "tauri_tag_numbering" not in policy["publication"],
+        "Tauri releases must number main. Remove tauri_tag_numbering from release.json",
+    )
     version = read_version(git, main, policy)
     revision_path = policy["version"].get("revision_path")
     revision = (
@@ -3067,7 +3072,7 @@ HOSTED_RUNNER_UNACQUIRED = (
     "The job was not acquired by Runner of type hosted even after multiple attempts"
 )
 TAURI_PLATFORMS = ["linux-x86_64", "windows-x64", "windows-arm64", "macos-arm64"]
-TAURI_RELEASE_PLATFORMS = ["linux-x86_64", "windows-x64", "windows-arm64", "macos-arm64"]
+TAURI_RELEASE_PLATFORMS = TAURI_PLATFORMS
 REPOSITORY_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 RELEASE_ALERT_BOT = "github-actions[bot]"
 
@@ -3085,6 +3090,7 @@ def tauri_tag_trailers(plan, version, run_id, head, event_path):
         "run": run_id,
         "platforms": TAURI_RELEASE_PLATFORMS,
         "linux_appimage": True,
+        "macos_updater": not plan["is_prerelease"],
         "version": version,
         "prerelease": plan["is_prerelease"],
     }
@@ -3122,7 +3128,11 @@ def tauri_tag_receipt(git, row, prefix="refs/tags/"):
         and len(set(receipt["platforms"])) == len(receipt["platforms"])
         and set(receipt["platforms"]) <= set(TAURI_PLATFORMS)
         and type(receipt.get("linux_appimage", False)) is bool
-        and (not receipt.get("linux_appimage") or "linux-x86_64" in receipt["platforms"]),
+        and (not receipt.get("linux_appimage") or "linux-x86_64" in receipt["platforms"])
+        and type(receipt.get("macos_updater", False)) is bool
+        and (not receipt.get("macos_updater") or (
+            not receipt["prerelease"] and "macos-arm64" in receipt["platforms"]
+        )),
         f"Invalid Tauri distribution annotation on {tag!r}",
     )
     record = record_at(git, commit)
@@ -3178,6 +3188,11 @@ def tauri_release_state(receipt, releases):
                 required.extend([package + ".sig", "latest.json"])
         else:
             required.append(f"{prefix}-{platform}.zip")
+    if receipt.get("macos_updater"):
+        package = f"{prefix}-darwin-aarch64.app.tar.gz"
+        required.extend([package, package + ".sig"])
+        if "latest.json" not in required:
+            required.append("latest.json")
     missing = [name for name in required if name not in uploaded]
     if release is None:
         return "unpublished", missing, False
@@ -3185,7 +3200,8 @@ def tauri_release_state(receipt, releases):
         return "draft", missing, False
     if release["prerelease"] != receipt["prerelease"]:
         return "published with unexpected prerelease setting", missing, True
-    incomplete = "published with missing assets" if receipt.get("linux_appimage") else "published with missing ZIPs"
+    signed_format = receipt.get("linux_appimage") or receipt.get("macos_updater")
+    incomplete = "published with missing assets" if signed_format else "published with missing ZIPs"
     return (incomplete if missing else "complete"), missing, True
 
 
@@ -3201,6 +3217,7 @@ def tauri_stable_successors(receipt, receipts, main_positions):
         and version_key(candidate["version"], "semver") > version
         and set(receipt["platforms"]) <= set(candidate["platforms"])
         and (not receipt.get("linux_appimage") or candidate.get("linux_appimage"))
+        and (not receipt.get("macos_updater") or candidate.get("macos_updater"))
     ]
 
 

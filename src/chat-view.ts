@@ -2,6 +2,7 @@ import type { BannedUser } from "./app-settings.js";
 import type { ChatMessage } from "./chat-readout.js";
 
 type OpenBanDialog = (user: BannedUser, messageId: string, comment: string) => void;
+const chatTime = new Intl.DateTimeFormat("ja-JP", { hour: "2-digit", minute: "2-digit" });
 
 function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: OpenBanDialog) {
   const element = document.createElement("li");
@@ -13,12 +14,19 @@ function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: 
   avatar.ariaHidden = "true";
 
   const content = document.createElement("div");
+  const heading = document.createElement("div");
+  heading.className = "chat-heading";
+  const byline = document.createElement("span");
   const author = document.createElement("span");
   author.className = "author";
   const time = document.createElement("span");
   time.className = "timestamp";
+  const amount = document.createElement("strong");
+  amount.className = "super-chat-amount";
   const body = document.createElement("p");
-  content.append(author, time, body);
+  byline.append(author, time);
+  heading.append(byline, amount);
+  content.append(heading, body);
 
   const actions = document.createElement("details");
   actions.className = "chat-actions";
@@ -48,10 +56,15 @@ function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: 
   function update(next: ChatMessage): void {
     message = next;
     element.dataset.own = String(next.own);
+    element.classList.toggle("super-chat", Boolean(next.superChatAmount));
     avatar.textContent = next.own ? "自" : (Array.from(next.author)[0] ?? "―");
     author.textContent = next.own ? `自分 · ${next.author}` : next.author;
-    time.textContent = next.timestamp ?? "";
-    time.hidden = !next.timestamp;
+    time.textContent =
+      next.timestamp ||
+      (next.superChatAmount && next.postedAt ? chatTime.format(next.postedAt) : "");
+    time.hidden = !time.textContent;
+    amount.textContent = next.superChatAmount ?? "";
+    amount.hidden = !next.superChatAmount;
     body.textContent = next.text;
     trigger.ariaLabel = `${next.author}のコメント操作`;
     button.disabled = !next.authorChannelId;

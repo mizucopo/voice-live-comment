@@ -1,20 +1,17 @@
 # Tauri 公式 Updater の導入
 
-公開 GitHub.com リポジトリに安定版を配布する Tauri 2 アプリ向けです。新しい専用サーバーは不要です。
+公開 GitHub.com リポジトリに安定版を配布する Tauri 2 アプリ向けです。Linux AMD64 と macOS ARM64 の Updater は必須です。インストールには利用者の確認が必要です。
 
 ## アプリごとの設定
 
-1. `npm install` 後に、信頼できる端末で `npm run tauri -- signer generate -w ~/.tauri/PROJECT-updater.key` を実行します。別のアプリには別の鍵を作成します。`.pub` の内容だけを Copier に渡します。Tauri Updater は Ed25519 鍵を使用します。Minisign 2.0.0 の既定で生成される SLH-DSA 鍵は非対応です。
-2. `use_tauri=true` と `release_type=tauri` を指定し、以下の回答を追加します。公開元は `mizucopo/voice-live-comment` に固定され、GitHub Actions の `GITHUB_REPOSITORY` と照合されます。Copier 管理外で保持している製品差分は、更新時に統合してください。
-
-   - `tauri_release_targets` に配布対象の `x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin` を指定します。
-   - `tauri_updater_targets` に署名付き更新を使う `x86_64-unknown-linux-gnu`、`aarch64-apple-darwin` を指定します。
-   - `tauri_updater_public_key` にこのアプリの公開鍵ファイルの内容を指定します。
-
+1. `npm install` 後に、信頼できる端末で `npm run tauri -- signer generate -w ~/.tauri/PROJECT-updater.key` を実行します。別のアプリには別の鍵を作成します。既存アプリでは公開済みの版と同じ鍵を使います。Tauri Updater は Ed25519 鍵を使用します。Minisign 2.0.0 の既定で生成される SLH-DSA 鍵は非対応です。
+2. `src-tauri/tauri.conf.json` の `plugins.updater` に `pubkey`（`.pub` の内容）、`endpoints: []`、`requireSignedVersion: true` を設定します。ライセンスは `bundle.resources` の `licenses/` に配置し、`use_tauri=true`、`release_type=tauri` で Copier を更新します。公開元は `mizucopo/voice-live-comment` に固定され、GitHub Actions の `GITHUB_REPOSITORY` と照合されます。
 3. 公開リポジトリの Actions secrets に、秘密鍵ファイルの内容を `TAURI_SIGNING_PRIVATE_KEY`、設定したパスワードを `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` として登録します。秘密鍵・パスワードを Copier の回答、ソース、ログ、CI 成果物へ入れないでください。署名ステップは main を起点に検証した採番コミットを使います。生成先の PR では署名鍵を使いません。
 4. npm と Cargo のロックファイルを更新します。既存アプリでは生成された `src-tauri/src/lib.rs` を参照し、Updater プラグイン、共通の状態とコマンドを既存の builder に登録します。手順は[共通ダイアログの組み込み](#共通ダイアログを組み込む)を参照してください。ベースの `src-tauri/tauri.conf.json` では `plugins.updater.endpoints` を空配列とし、`requireSignedVersion: true` を保持します。対象の安定版ビルドだけに署名付き配布設定と公開先が入ります。
 
 ## 安定版の配布物と導入方法
+
+対象は `x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`、`aarch64-apple-darwin` の4種類です。署名付き更新は Linux x86_64 と macOS ARM64 に提供します。
 
 - **Windows x64** の ZIP は `<repository>-<version>-windows-x64.zip` です。展開して利用します。この ZIP はアプリ内更新に対応していないため、新版も手動で入れ替えてください。
 - **Windows ARM64** の ZIP は `<repository>-<version>-windows-arm64.zip` です。展開して利用します。この ZIP はアプリ内更新に対応していないため、新版も手動で入れ替えてください。
@@ -37,11 +34,11 @@ GitHub Release を Latest にする操作は共通ワークフローに任せて
 
 秘密鍵とパスワードの復元手段を、アプリごとにアクセスを制限した保管先に用意します。紛失、漏えい、失効時は署名と公開を停止し、Actions secrets を無効化または差し替えます。既に配布されたアプリは組み込まれた公開鍵を信頼するため、新しい鍵を含む版への手動再インストールを案内します。失効した秘密鍵での更新配布は行いません。
 
-## macOS ARM64 で有効にする
+## macOS ARM64 の更新と起動確認
 
 Tauri の更新署名は、取得したアーカイブと版が開発元の配布物に一致することの検証に使います。Developer ID Application 署名と Apple の公証は、macOS がアプリの起動を評価するための仕組みです。Apple の署名・公証を利用する場合は、配布物を Gatekeeper が受け入れることを確認します。OS 署名用の証明書と認証情報はアップデート鍵と別に管理します。
 
-ad-hoc 署名で配布する場合は、次の手順を製品の適用処理に組み込んでから macOS ARM64 の Updater を有効にします。
+共通の `src-tauri/src/macos_app_update.rs` が ad-hoc 署名のアプリを次の手順で更新します。独自の適用処理でも同じ手順を守ります。
 
 1. 利用者が更新を選んだら、作業を安全に終えられることを再確認します。Tauri 公式 Updater で更新の署名と版を検証します。署名が不正な場合やインストールに失敗した場合は、旧版を保持して適用エラーを表示します。
 2. macOS では、Tauri Updater が展開した新版バンドルに旧版の隔離属性が引き継がれない場合があります。インストール先と同じボリューム上に新版を準備し、新版用の隔離情報を macOS に設定してから、設置済みのバンドルを置き換えます。起動の許可は新版に対する利用者の判断に委ねます。隔離情報を設定できなければ置換を中止し、旧版を保持します。

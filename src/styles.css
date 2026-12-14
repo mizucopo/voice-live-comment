@@ -282,6 +282,37 @@ button.icon-button {
   background: #edf5ff;
 }
 
+.chat-row.super-chat {
+  background: #fff5bc;
+  box-shadow: inset 0.3rem 0 #e5ad30;
+}
+
+.super-chat .chat-heading {
+  display: flex;
+  flex-flow: row-reverse wrap;
+  align-items: baseline;
+  column-gap: 0.75rem;
+}
+
+.super-chat .chat-heading > span {
+  flex-grow: 1;
+}
+
+.super-chat .timestamp {
+  display: inline-block;
+}
+
+.super-chat-amount {
+  order: -1;
+  white-space: pre-wrap;
+  text-align: right;
+  font-size: 1.1rem;
+}
+
+.super-chat .chat-actions[open] {
+  grid-column: 2 / -1;
+}
+
 .avatar {
   position: relative;
   overflow: hidden;
@@ -308,6 +339,11 @@ button.icon-button {
 .chat-row[data-own="true"] .avatar {
   background: #d5e7fc;
   color: #23588e;
+}
+
+.chat-row.super-chat .avatar {
+  background: #ffda47;
+  color: inherit;
 }
 
 .author {
@@ -671,15 +707,14 @@ footer {
 }
 
 #score-lamp {
-  inline-size: 0.65rem;
-  block-size: 0.65rem;
-  border: 1px solid #a1afbd;
+  inline-size: 0.9rem;
+  block-size: 0.9rem;
   border-radius: 50%;
+  background: #bbb;
 }
 
-#score-lamp[data-enabled="true"] {
-  border-color: var(--invalid);
-  background: var(--invalid);
+#score-lamp[data-lit="true"] {
+  background: #f00;
 }
 
 #settings-dialog {
