@@ -2842,13 +2842,14 @@ describe("YouTube アカウントの状態表示", () => {
     account = signedIn("@viewer");
     await openOnDesktop("Macintosh");
     expectStatus("ログイン中：@viewer");
-    snapshot = {
+    const loading = {
       ...initialSnapshot,
       ready: false,
       identityKnown: false,
       account: "",
       canPost: false,
     };
+    snapshot = loading;
     account = signedIn(null, null, true);
     find<HTMLInputElement>("#stream-url").value = streamUrl;
     find<HTMLFormElement>("#connection-form").requestSubmit();
@@ -2863,7 +2864,13 @@ describe("YouTube アカウントの状態表示", () => {
     };
     await vi.advanceTimersByTimeAsync(750);
     expectStatus("ログイン中：@viewer");
-    snapshot = { ...snapshot, account: "@viewer" };
+    const withHandle = { ...snapshot, account: "@viewer" };
+    // The chat adapter restarts observation before exposing a newly found handle.
+    snapshot = loading;
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("ログイン中：@viewer");
+    expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+    snapshot = withHandle;
     await vi.advanceTimersByTimeAsync(750);
     expect(find("#target-title").textContent).toBe("@streamer の配信");
     expectStatus("ログイン中：@viewer");

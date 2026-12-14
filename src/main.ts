@@ -920,16 +920,16 @@ async function pollChat(active: Connection): Promise<void> {
       snapshot &&
       (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
     ) {
-      // The composer can populate its photo and handle on successive startup polls.
-      // Keep the display during that lookup, but still verify on the account page.
+      // The adapter returns an empty snapshot while it restarts observation
+      // between the composer's photo and handle becoming available.
+      const observing = !next.ready && !next.identityKnown && !next.account && !next.accountPhoto;
       const fillingIdentity =
-        !loginChanged &&
-        !next.signedOut &&
         (!snapshot.account || !accountChanged) &&
         (!snapshot.accountPhoto || snapshot.accountPhoto === next.accountPhoto) &&
         accountState.status === "signedIn" &&
         (!next.account || next.account.toLowerCase() === accountState.handle?.toLowerCase());
-      refreshAccount(fillingIdentity ? "stream" : "explicit");
+      const keepDisplay = !loginChanged && !next.signedOut && (observing || fillingIdentity);
+      refreshAccount(keepDisplay ? "stream" : "explicit");
     }
     if (
       !next.ready ||
