@@ -5,6 +5,7 @@ import {
   calculateRms,
   DEFAULT_PCM_SAMPLE_RATE,
   DEFAULT_RECOGNITION_RESULT_WINDOW_MS,
+  DEFAULT_RECOGNITION_TARGET_DURATION_MS,
   MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD,
   RecognitionVolumeGate,
 } from "./recognition-volume-gate.js";
@@ -52,16 +53,22 @@ export async function openAppleRecognition({
   const audible: AudioRange[] = [];
   const bypassed: AudioRange[] = [];
   let waitingSince: number | undefined;
+  let lastVoiceEnd = 0;
   let resultTimer: ReturnType<typeof setTimeout> | undefined;
 
   // SpeechAnalyzer receives a continuous stream, including silence. This deadline
   // affects only the indicator. A later final still goes through the volume gate.
-  function trackSpeech(from: number): void {
-    if (waitingSince === undefined) {
+  function trackSpeech(from: number, to: number): void {
+    // A delayed final for an earlier utterance must not clear a newer one.
+    if (
+      waitingSince === undefined ||
+      (from - lastVoiceEnd) * 1000 >= DEFAULT_RECOGNITION_TARGET_DURATION_MS
+    ) {
       waitingSince = from;
       onProgress?.("detected");
       onProgress?.("local");
     }
+    lastVoiceEnd = to;
     clearTimeout(resultTimer);
     resultTimer = setTimeout(() => {
       waitingSince = undefined;
@@ -91,7 +98,7 @@ export async function openAppleRecognition({
       if (started) onError(error);
       else rejectReady(error);
     } else if (event.type === "final" && started) {
-      if (waitingSince !== undefined && (event.to > waitingSince || event.to <= event.from)) {
+      if (waitingSince !== undefined && event.to > waitingSince) {
         clearTimeout(resultTimer);
         waitingSince = undefined;
       }
@@ -145,10 +152,10 @@ export async function openAppleRecognition({
       const previous = bypassed.at(-1);
       if (previous?.to === from) previous.to = to;
       else bypassed.push({ from, to });
-      if (rms >= MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD) trackSpeech(from);
+      if (rms >= MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD) trackSpeech(from, to);
     } else if (volumeGate.processRms(rms, (to - from) * 1000, to * 1000)) {
       audible.push({ from, to });
-      trackSpeech(from);
+      trackSpeech(from, to);
     }
     while (audible[0] && audible[0].to < to - VOLUME_HISTORY_SECONDS) audible.shift();
 

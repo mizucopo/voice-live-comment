@@ -251,6 +251,18 @@ button.icon-button {
   border-radius: 12px;
 }
 
+.voice-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.voice-heading h2 {
+  color: #17253a;
+}
+
 .chat {
   display: flex;
   flex-direction: column;

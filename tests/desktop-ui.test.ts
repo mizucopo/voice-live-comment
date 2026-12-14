@@ -137,6 +137,9 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
     case "save_recognition_threshold":
       settings.recognition.threshold = (Number(args?.hundredths) / 100).toFixed(2);
       return undefined;
+    case "save_recognition_log":
+      settings.recognition.showRecognitionLog = args?.enabled === true;
+      return undefined;
     case "save_recognition_settings":
       settings.recognition = {
         ...settings.recognition,
@@ -2839,9 +2842,30 @@ describe("YouTube アカウントの状態表示", () => {
     account = signedIn("@viewer");
     await openOnDesktop("Macintosh");
     expectStatus("ログイン中：@viewer");
-    snapshot = { ...initialSnapshot, title: "@streamer の配信", account: "", canPost: false };
+    snapshot = {
+      ...initialSnapshot,
+      ready: false,
+      identityKnown: false,
+      account: "",
+      canPost: false,
+    };
     account = signedIn(null, null, true);
-    await connect();
+    find<HTMLInputElement>("#stream-url").value = streamUrl;
+    find<HTMLFormElement>("#connection-form").requestSubmit();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@viewer");
+    snapshot = {
+      ...initialSnapshot,
+      title: "@streamer の配信",
+      account: "",
+      accountPhoto: "viewer-photo",
+      canPost: false,
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("ログイン中：@viewer");
+    snapshot = { ...snapshot, account: "@viewer" };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#target-title").textContent).toBe("@streamer の配信");
     expectStatus("ログイン中：@viewer");
     account = signedIn();
     await vi.advanceTimersByTimeAsync(31_000);
@@ -3487,6 +3511,7 @@ describe("認識中の表示と音声認識ログ", () => {
     expect(toggle.checked).toBe(false);
     toggle.click();
     expect(log().hidden).toBe(false);
+    expect(find<HTMLInputElement>("#toggle-recognition-log").checked).toBe(true);
     expect(log().value).toBe("");
     await closeOptions();
     expect(log().readOnly).toBe(true);
@@ -3509,6 +3534,57 @@ describe("認識中の表示と音声認識ログ", () => {
     await restartDesktop();
     expect(log().hidden).toBe(true);
     expect(log().value).toBe("");
+  });
+
+  it("文字起こし中にメイン画面でログを切り替えても認識と自動投稿を継続する", async () => {
+    await openOnDesktop("Macintosh");
+    await connect();
+    await enableAutomatic();
+    confirmSend = true;
+    mocks.recognitionState("listening");
+    mocks.progress("detected");
+    mocks.progress("sending");
+    const quick = find<HTMLInputElement>("#toggle-recognition-log");
+    expect(quick.checked).toBe(false);
+    quick.click();
+    expect(log().hidden).toBe(false);
+    expect(log().value).toBe("");
+    expect(find("#recognition-status").textContent).toBe("認識中（文字起こし中）");
+    mocks.progress("sent");
+    mocks.progress("received");
+    mocks.recognize("一つ目");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toContain("送信成功（自動）");
+    expect(log().value).not.toMatch(/認識を開始|検出|送信を開始/u);
+    quick.click();
+    mocks.progress("local");
+    mocks.progress("received");
+    mocks.recognize("二つ目");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toBe("");
+    expect(log().hidden).toBe(true);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
+    expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    expect(
+      mocks.invoke.mock.calls
+        .filter(([cmd]) => cmd === "submit_comment")
+        .map(([, args]) => args?.text),
+    ).toEqual(["一つ目", "二つ目"]);
+    quick.click();
+    await openOptions();
+    expect(find<HTMLInputElement>("#showRecognitionLog").checked).toBe(true);
+  });
+
+  it("メイン画面でログを保存できなければ保存済みの値に戻す", async () => {
+    await openOnDesktop("Windows");
+    const quick = find<HTMLInputElement>("#toggle-recognition-log");
+    mocks.invoke.mockRejectedValueOnce(new Error("保存失敗"));
+    quick.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(quick.disabled).toBe(false);
+    expect(quick.checked).toBe(false);
+    expect(log().hidden).toBe(true);
+    expect(find("#recognition-log-error").hidden).toBe(false);
   });
 
   it("結果の受信、下書きへの反映、手動送信と自動投稿の各段階を本文なしで記録する", async () => {

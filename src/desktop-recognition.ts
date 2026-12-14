@@ -75,8 +75,10 @@ function fetchSpeech(
     try {
       const responseWithBody = async () => {
         const pending = fetchClient(url, { ...options, signal: request.signal });
-        onProgress?.("sent");
+        onProgress?.("sending");
         const response = await pending;
+        // The HTTP plugin can reject during request preparation, before dispatch.
+        if (!request.signal.aborted) onProgress?.("sent");
         const body = response.body ? await response.arrayBuffer() : null;
         if (session.aborted) onProgress?.("late");
         return new Response(body, response);

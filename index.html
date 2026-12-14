@@ -62,7 +62,14 @@
         </section>
 
         <section class="voice" aria-labelledby="voice-heading">
-          <h2 id="voice-heading">音声入力</h2>
+          <div class="voice-heading">
+            <h2 id="voice-heading">音声入力</h2>
+            <label class="switch">
+              <input id="toggle-recognition-log" type="checkbox" role="switch" disabled />
+              認識ログ
+            </label>
+          </div>
+          <p id="recognition-log-error" class="error" role="status" hidden></p>
           <div class="voice-settings">
             <label for="microphone">マイク</label>
             <div class="mic-controls">

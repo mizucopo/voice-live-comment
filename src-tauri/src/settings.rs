@@ -839,6 +839,17 @@ impl SettingsData {
         }
     }
 
+    fn save_recognition_log(
+        &mut self,
+        path: &Path,
+        vault: &impl Vault,
+        enabled: bool,
+    ) -> Result<Snapshot, String> {
+        let mut preferences = self.preferences()?.clone();
+        preferences.recognition.show_recognition_log = enabled;
+        self.commit(path, vault, preferences, self.credential_values())
+    }
+
     fn save_recognition_threshold(
         &mut self,
         path: &Path,
@@ -1164,6 +1175,19 @@ pub async fn save_recognition_settings(
         data.save_recognition(path, vault, settings, save_keys)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn save_recognition_log(
+    window: WebviewWindow,
+    state: State<'_, Arc<Settings>>,
+    enabled: bool,
+) -> Result<(), String> {
+    update(window, state, move |data, path, vault| {
+        data.save_recognition_log(path, vault, enabled)
+    })
+    .await
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -2095,6 +2119,19 @@ mod tests {
             assert_eq!(restored.show_recognition_log, enabled);
             assert_eq!(restored.language, "en-US");
         }
+        fixture.data.recognition_active = true;
+        fixture
+            .data
+            .save_recognition_threshold(&fixture.path, &fixture.vault, 17)
+            .unwrap();
+        fixture
+            .data
+            .save_recognition_log(&fixture.path, &fixture.vault, true)
+            .unwrap();
+        let values = fixture.restart().recognition.values;
+        assert!(values.show_recognition_log);
+        assert_eq!(values.threshold, "0.17");
+        assert_eq!(values.language, "en-US");
     }
 
     #[test]

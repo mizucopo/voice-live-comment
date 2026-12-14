@@ -127,6 +127,9 @@ const recognitionThreshold = new RecognitionThresholdSlider(
 const microphoneStatus = element("#microphone-status");
 const recognitionStatus = element("#recognition-status");
 const recognitionLog = new RecognitionLog(element("#recognition-log"));
+const logToggle = element<HTMLInputElement>("#toggle-recognition-log");
+const logError = element("#recognition-log-error");
+let savingLogPreference: Promise<void> | undefined;
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
 const recognitionStartControl = element("#recognition-start-control");
 const recognitionStartHelp = element("#recognition-start-help");
@@ -255,7 +258,7 @@ const recognition = new DesktopRecognition(
     onMicrophoneState: setMicrophoneState,
     onProgress: (event, stillProcessing) => {
       recognitionLog.record(event);
-      if (event === "sent" || event === "local") transcribing = true;
+      if (event === "sending" || event === "sent" || event === "local") transcribing = true;
       else if (
         event === "received" ||
         event === "empty" ||
@@ -310,6 +313,7 @@ const offerAppUpdate = isTauri()
         !connection &&
         !changingAccount &&
         !pendingSend &&
+        !savingLogPreference &&
         !initializingSettings &&
         !acquiringRecognitionSettings &&
         !recognitionSettingsLocked &&
@@ -353,11 +357,39 @@ function activeSpeechMode(): SpeechMode {
   return settingsActivity ? "off" : speechMode;
 }
 
+function displayRecognitionLog(enabled: boolean): void {
+  recognitionLog.setEnabled(enabled);
+  logToggle.checked = enabled;
+  showMessage(logError);
+}
+
+// The full settings dialog pauses recognition. This switch must work mid-utterance
+// without writing back a stale threshold, dictionary or API configuration.
+logToggle.addEventListener("change", () => {
+  if (logToggle.disabled || settingsActivity) return;
+  const enabled = logToggle.checked;
+  displayRecognitionLog(enabled);
+  logToggle.disabled = true;
+  savingLogPreference = invoke<void>("save_recognition_log", { enabled })
+    .then(() => {
+      appSettings.recognition.showRecognitionLog = enabled;
+    })
+    .catch(() => {
+      displayRecognitionLog(appSettings.recognition.showRecognitionLog);
+      showMessage(logError, "認識ログの表示設定を保存できませんでした。");
+    })
+    .finally(() => {
+      savingLogPreference = undefined;
+      logToggle.disabled = acquiringRecognitionSettings;
+      offerAppUpdate();
+    });
+});
+
 function applySettings(next: Settings): void {
   const previous = appSettings.score;
   const wasEnabled = scoringEnabled();
   appSettings = next;
-  recognitionLog.setEnabled(next.recognition.showRecognitionLog);
+  displayRecognitionLog(next.recognition.showRecognitionLog);
   const current = next.score;
   const enabled = scoringEnabled();
   if (
@@ -888,7 +920,16 @@ async function pollChat(active: Connection): Promise<void> {
       snapshot &&
       (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
     ) {
-      refreshAccount();
+      // The composer can populate its photo and handle on successive startup polls.
+      // Keep the display during that lookup, but still verify on the account page.
+      const fillingIdentity =
+        !loginChanged &&
+        !next.signedOut &&
+        (!snapshot.account || !accountChanged) &&
+        (!snapshot.accountPhoto || snapshot.accountPhoto === next.accountPhoto) &&
+        accountState.status === "signedIn" &&
+        (!next.account || next.account.toLowerCase() === accountState.handle?.toLowerCase());
+      refreshAccount(fillingIdentity ? "stream" : "explicit");
     }
     if (
       !next.ready ||
@@ -1185,6 +1226,8 @@ function restoreProvider(): void {
 
 function updateRecognitionControls(): void {
   const idle = recognition.state === "idle";
+  logToggle.disabled =
+    !isTauri() || initializingSettings || acquiringRecognitionSettings || !!savingLogPreference;
   microphone.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
   provider.disabled = !idle || acquiringRecognitionSettings || providerEditingBlocked;
   refreshMics.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
@@ -1324,6 +1367,7 @@ async function startRecognition(): Promise<void> {
     let current = appSettings.recognition;
     if (isTauri()) {
       await releasingRecognitionSettings;
+      await savingLogPreference;
       if (settingsActivity) return;
       const locked = await invoke<Settings>("set_recognition_active", { active: true });
       recognitionSettingsLocked = true;
@@ -1372,6 +1416,7 @@ async function pauseForSettings(): Promise<void> {
   }
   await pendingRecognitionStart;
   await releasingRecognitionSettings;
+  await savingLogPreference;
   await settingsReady;
   await savedThreshold;
 }
@@ -1403,7 +1448,7 @@ logoutButton.addEventListener("click", () => void logout());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
-  onRecognitionLogChanged: (enabled) => recognitionLog.setEnabled(enabled),
+  onRecognitionLogChanged: displayRecognitionLog,
   onRecognitionOptionsChanged: (settings, blocked) => {
     dialogRecognitionSettings = settings;
     providerEditingBlocked = blocked;
@@ -1506,7 +1551,7 @@ const automaticDestinationReady = loadAutomaticDestination();
 const settingsReady = initializingSettings
   ? initializeSettings().finally(() => {
       initializingSettings = false;
-      offerAppUpdate();
+      updateRecognitionControls();
     })
   : Promise.resolve();
 updateMicrophoneStatus();

@@ -253,6 +253,13 @@ it("ローカルの無音を送信と数えず、確定結果の待機が終わ�
     await vi.advanceTimersByTimeAsync(3000);
     expect(onProgress).toHaveBeenLastCalledWith("empty", false);
     expect(onResult).toHaveBeenCalledOnce();
+    frame(0.3);
+    for (let i = 0; i < 6; i++) frame(0);
+    frame(0.3);
+    channel.notify({ type: "final", text: "直前の発話", from: 0.43, to: 0.51 });
+    expect(onProgress).toHaveBeenLastCalledWith("received", true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onProgress).toHaveBeenLastCalledWith("timeout");
     expect(recognition.state).toBe("listening");
   } finally {
     await recognition.close();

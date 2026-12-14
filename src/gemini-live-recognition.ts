@@ -287,7 +287,10 @@ class LiveSession {
       if (event.type === "final") this.options.onProgress?.("late");
       return;
     }
-    if (this.connection !== connection) return;
+    if (this.connection !== connection) {
+      if (event.type === "final") this.options.onProgress?.("stale");
+      return;
+    }
     if (event.type === "closed") {
       this.disconnect(connection);
       return;
@@ -325,8 +328,10 @@ class LiveSession {
     if (event.text && event.text === connection.transcript) return;
 
     if (!active) {
+      this.options.onProgress?.("stale");
       this.disconnect(connection);
     } else if (active.phase === "streaming" || !event.afterActivityEnd) {
+      this.options.onProgress?.("early");
       active.unexpectedFinal = true;
     } else {
       clearTimeout(active.noNewTextTimeout);

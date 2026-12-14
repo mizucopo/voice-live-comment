@@ -2,12 +2,15 @@ import { formatLocalTime } from "./local-time.js";
 
 const progressLabels = {
   detected: "音声を検出",
+  sending: "音声のAPI送信を開始",
   sent: "音声をAPIへ送信",
   local: "ローカルで文字起こしを開始",
   received: "文字起こし結果を受信",
   empty: "文字起こし結果なし",
   filtered: "認識結果欄への反映なし（対象外）",
-  late: "認識結果欄への反映なし（停止後の応答）",
+  late: "停止後の応答を受信（反映なし）",
+  stale: "前の接続の応答を受信（反映なし）",
+  early: "発話終了前の応答を受信（反映なし）",
   timeout: "文字起こしがタイムアウト",
   failed: "音声認識エラー",
   skipped: "音声送信なし（処理待ち上限）",
