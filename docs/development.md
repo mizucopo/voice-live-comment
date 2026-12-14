@@ -4,7 +4,7 @@
 
 ## ビルドとテスト
 
-Node.js 24、Rust stable、[Tauri の OS 別開発要件](https://v2.tauri.app/start/prerequisites/)を用意します。macOS ビルドには macOS 26 以降の SDK を含む Xcode または Command Line Tools を使用します。YouTube Live への接続を確認する場合は Google Chrome もインストールします。
+[Node.js 26](../.node-version) の最新パッチ、Rust stable、[Tauri の OS 別開発要件](https://v2.tauri.app/start/prerequisites/)を用意します。macOS ビルドには macOS 26 以降の SDK を含む Xcode または Command Line Tools を使用します。YouTube Live への接続を確認する場合は Google Chrome もインストールします。
 
 ```bash
 npm ci

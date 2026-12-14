@@ -4,7 +4,7 @@ author_email: mizu.copo@gmail.com
 author_name: みず
 dependabot_root_npm_group_exclude_patterns: []
 homebrew_tap_repository: mizucopo/homebrew-tap
-node_version: '24'
+node_version: '26'
 project_description: 音声認識でYouTube Liveにコメント投稿
 project_name: voice-live-comment
 project_version: 2.1.1
@@ -19,4 +19,3 @@ use_python: false
 use_rust: false
 use_tauri: true
 repo_template_tauri_branding_assets_created: true
-repo_template_tauri_updater_detected: true
