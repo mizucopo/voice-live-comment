@@ -15,6 +15,7 @@ import { Vad } from "../src/vad.js";
 import { MockAudioContext } from "./setup.js";
 
 const mocks = vi.hoisted(() => ({
+  getVersion: vi.fn<() => Promise<string>>(),
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   isTauri: false,
   startRecognition: vi.fn<(settings: DesktopRecognitionSettings) => Promise<void>>(),
@@ -38,6 +39,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type LiveFinal = { type: "final"; text: string; afterActivityEnd: boolean };
+vi.mock("@tauri-apps/api/app", () => ({ getVersion: mocks.getVersion }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
   isTauri: () => mocks.isTauri,
@@ -243,6 +245,7 @@ beforeEach(async () => {
   enableRequest = undefined;
   scoreReply = 2;
   settings = defaultSettings();
+  mocks.getVersion.mockResolvedValue("4.1.3");
   mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
   mocks.stopRecognition.mockImplementation(async () => mocks.recognitionState("idle"));
   mocks.refreshMicrophones.mockImplementation(async (preferredDeviceId) => {
@@ -269,6 +272,37 @@ afterEach(() => {
   mocks.focusWindow = undefined;
   mocks.toggleRecognition = undefined;
   mocks.microphones = [];
+});
+
+describe("設定画面のバージョン表示", () => {
+  it.each(["Windows", "Macintosh", "X11; Linux x86_64"])(
+    "%s で更新確認に失敗しても実行中の版を表示し、再起動後は新しい版に切り替わる",
+    async (userAgent) => {
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command === "check_app_update") throw new Error("offline");
+        return desktopCommand(command, args);
+      });
+      await openOnDesktop(userAgent);
+      await openOptions();
+      const version = find("#settings-dialog #settings-version");
+      expect(version.hidden).toBe(false);
+      expect(version.textContent).toBe("バージョン 4.1.3");
+      await closeOptions();
+
+      mocks.getVersion.mockResolvedValue("4.1.4");
+      await restartDesktop();
+      await openOptions();
+      expect(find("#settings-dialog #settings-version").textContent).toBe("バージョン 4.1.4");
+    },
+  );
+
+  it("バージョンを取得できない場合も設定を開閉できる", async () => {
+    mocks.getVersion.mockRejectedValue(new Error("unavailable"));
+    await openOnDesktop("Windows");
+    await openOptions();
+    expect(find("#settings-version").hidden).toBe(true);
+    await closeOptions();
+  });
 });
 
 describe("アプリのアップデート", () => {
