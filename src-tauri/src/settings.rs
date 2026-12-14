@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -408,7 +409,12 @@ fn scoring_service(engine: Engine) -> Service {
 }
 
 pub fn fingerprint(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    let digest = Sha256::digest(value.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 fn validate_channel_id(channel_id: &str) -> Result<(), String> {
@@ -2218,6 +2224,14 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_preserves_leading_zeroes_in_saved_connection_ids() {
+        assert_eq!(
+            fingerprint("https://example.test/v1\nmodel-102"),
+            "0089c2938283bdc5a948f5991371f2d549ebe8501039be62115a2526b8f315ea"
+        );
+    }
+
+    #[test]
     fn upgrades_existing_typesafe_settings_without_reusing_an_endpoint_only_test() {
         let mut fixture = Fixture::new();
         let endpoint = "http://localhost:1425/v1/systemone";
@@ -2238,7 +2252,7 @@ mod tests {
         fixture.vault.credentials.replace(
             serde_json::from_value(serde_json::json!({
                 "score": {"key": "saved-key", "verification": "authenticated"},
-                "score_endpoint": fingerprint(endpoint)
+                "score_endpoint": "3f2fcc8fb9e46fae8a5ea22940eceb94f31ead2ceb051fb08d84f301d8251d01"
             }))
             .unwrap(),
         );
