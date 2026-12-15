@@ -1,9 +1,11 @@
 export const DEFAULT_RECOGNITION_VOLUME_THRESHOLD = 0.05;
 export const DISABLED_RECOGNITION_VOLUME_THRESHOLD = 0;
 export const MIN_RECOGNITION_VOLUME_THRESHOLD = 0;
-export const MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD = 0.01;
+// With filtering off, speech tracking still needs a boundary for silence.
+export const UNGATED_SPEECH_THRESHOLD = 0.01;
 export const MAX_RECOGNITION_VOLUME_THRESHOLD = 0.2;
-export const RECOGNITION_VOLUME_THRESHOLD_STEP = 0.01;
+export const RECOGNITION_VOLUME_THRESHOLD_STEP = 0.001;
+const THRESHOLD_DISPLAY_SCALE = 10;
 export const DEFAULT_RECOGNITION_TARGET_DURATION_MS = 200;
 export const DEFAULT_RECOGNITION_RESULT_WINDOW_MS = 3000;
 export const DEFAULT_PCM_SAMPLE_RATE = 16000;
@@ -20,10 +22,10 @@ export function normalizeRecognitionVolumeThreshold(value: unknown): number {
 
   const clamped = Math.min(
     MAX_RECOGNITION_VOLUME_THRESHOLD,
-    Math.max(MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD, numberValue),
+    Math.max(RECOGNITION_VOLUME_THRESHOLD_STEP, numberValue),
   );
 
-  return Math.round((clamped + Number.EPSILON) * 100) / 100;
+  return Math.round((clamped + Number.EPSILON) * 1000) / 1000;
 }
 
 export function isRecognitionVolumeGateDisabled(value: unknown): boolean {
@@ -31,7 +33,11 @@ export function isRecognitionVolumeGateDisabled(value: unknown): boolean {
 }
 
 export function formatRecognitionVolumeThreshold(value: unknown): string {
-  return normalizeRecognitionVolumeThreshold(value).toFixed(2);
+  return (normalizeRecognitionVolumeThreshold(value) * THRESHOLD_DISPLAY_SCALE).toFixed(2);
+}
+
+export function thresholdFromDisplay(value: number): number {
+  return normalizeRecognitionVolumeThreshold(value / THRESHOLD_DISPLAY_SCALE);
 }
 
 export function calculateRms(pcmData: ArrayLike<number> | null | undefined): number {

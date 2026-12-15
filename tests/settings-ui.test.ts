@@ -292,11 +292,28 @@ describe("設定モーダル", () => {
     expect(stored.recognition.dictionary).toBe(rules);
   });
 
+  it("しきい値の表示を10倍にし、編集した値だけを従来の尺度で保存する", async () => {
+    stored.recognition.threshold = "0.01";
+    await open();
+    const field = find<HTMLInputElement>("threshold");
+    expect(field.value).toBe("0.10");
+    enter("threshold", "0.23");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(stored.recognition.threshold).toBe("0.023");
+    await open();
+    expect(field.value).toBe("0.23");
+    enter("dictionary", "誤認識→表記");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+    expect(stored.recognition.threshold).toBe("0.023");
+  });
+
   it("無効な編集を保存せず、有効な編集を保存し、エラーを表示する", async () => {
     stored.score.apiKey = "saved-key";
     await open();
     enter("language", "Invalid language");
-    enter("threshold", "2");
+    enter("threshold", "2.01");
     enter("dictionary", "かえる→カエル");
     enter("score-endpoint", "http://example.com");
     enter("score-model", "new-model");
@@ -307,6 +324,7 @@ describe("設定モーダル", () => {
     expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
     expect(find("language").getAttribute("aria-invalid")).toBe("true");
     expect(find("threshold").getAttribute("aria-invalid")).toBe("true");
+    expect(find("recognition-settings-status").textContent).toContain("0.00〜2.00");
     expect(find("recognition-settings-status").textContent).toContain("言語コード");
     expect(find("score-connection-status").textContent).toContain("HTTPS");
     expect(find("score-settings-status").textContent).toContain("採点基準");

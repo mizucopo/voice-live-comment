@@ -421,7 +421,7 @@ impl CredentialHarness {
 
     pub fn run_local_operation(&mut self) -> Result<(), String> {
         let saved =
-            self.edit(|data, path, vault| data.save_recognition_threshold(path, vault, 12))?;
+            self.edit(|data, path, vault| data.save_recognition_threshold(path, vault, 120))?;
         assert_eq!(saved.recognition.values.threshold, "0.12");
         Ok(())
     }

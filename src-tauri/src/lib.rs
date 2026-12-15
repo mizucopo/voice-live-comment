@@ -381,7 +381,6 @@ pub fn run() {
             jev::score_chat_comment,
             settings::load_settings,
             settings::save_recognition_settings,
-            settings::save_recognition_log,
             settings::save_recognition_threshold,
             settings::save_score_settings,
             settings::select_score_engine,

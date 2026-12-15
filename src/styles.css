@@ -251,18 +251,6 @@ button.icon-button {
   border-radius: 12px;
 }
 
-.voice-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.88rem;
-  color: var(--muted);
-}
-
-.voice-heading h2 {
-  color: #17253a;
-}
-
 .chat {
   display: flex;
   flex-direction: column;
@@ -473,7 +461,7 @@ button.icon-button {
 
 .recognition-meter {
   position: relative;
-  margin-block: 0.25rem 1.35rem;
+  margin-block: 0.55rem 1.65rem;
 }
 
 #recognition-level {
@@ -493,17 +481,25 @@ button.icon-button {
 
 #recognition-threshold-marker {
   position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+#recognition-threshold-marker::before {
+  content: "";
+  box-sizing: border-box;
+  position: absolute;
   top: 50%;
+  inset-inline-start: var(--threshold-position);
   width: 0.5rem;
   height: 1.15rem;
   transform: translate(-50%, -50%);
   border: 1px solid #fff;
   border-radius: 999px;
   background: var(--primary);
-  pointer-events: none;
 }
 
-#recognition-threshold:focus-visible + #recognition-threshold-marker {
+#recognition-threshold:focus-visible + #recognition-threshold-marker::before {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
@@ -513,22 +509,30 @@ button.icon-button {
   z-index: 1;
 }
 
-#recognition-threshold[data-dragging] + #recognition-threshold-marker::after,
-#recognition-threshold:focus-visible + #recognition-threshold-marker::after {
+#recognition-threshold-marker::after {
   content: attr(data-value);
   position: absolute;
-  inset-block-start: calc(100% + 0.12rem);
-  inset-inline-start: 50%;
+  inset-block-start: calc(100% + 0.55rem);
+  inset-inline-start: max(1.4rem, var(--threshold-position));
   transform: translateX(-50%);
-  padding-inline: 0.3rem;
+  padding-inline: 0.35rem;
   border-radius: 0.25rem;
-  background: var(--primary);
-  color: #fff;
-  font-size: 0.75rem;
+  background: #eaf2ff;
+  color: var(--primary);
+  font-size: 0.8rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
+#recognition-threshold[data-dragging] + #recognition-threshold-marker::after,
+#recognition-threshold:focus-visible + #recognition-threshold-marker::after {
+  background: var(--primary);
+  color: var(--primary-ink);
+}
+
 #recognition-threshold + #recognition-threshold-marker[data-disabled="true"]::after {
+  inset-inline-start: 0;
   transform: none;
 }
 

@@ -138,10 +138,7 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
     case "set_recognition_active":
       return structuredClone(settings);
     case "save_recognition_threshold":
-      settings.recognition.threshold = (Number(args?.hundredths) / 100).toFixed(2);
-      return undefined;
-    case "save_recognition_log":
-      settings.recognition.showRecognitionLog = args?.enabled === true;
+      settings.recognition.threshold = String(Number(args?.thousandths) / 1000);
       return undefined;
     case "save_recognition_settings":
       settings.recognition = {
@@ -591,7 +588,7 @@ describe("アプリのアップデート", () => {
     });
     await openOnDesktop("X11; Linux x86_64");
     const threshold = find<HTMLInputElement>("#recognition-threshold");
-    threshold.valueAsNumber = 0.08;
+    threshold.valueAsNumber = 0.8;
     threshold.dispatchEvent(new Event("change"));
     await vi.advanceTimersByTimeAsync(50);
     const install = find<HTMLButtonElement>("#app-update-primary");
@@ -1011,6 +1008,11 @@ describe("Voice Live Comment の配信接続", () => {
 });
 
 describe("メイン画面の設定", () => {
+  function thresholdPosition(): number {
+    const marker = find("#recognition-threshold-marker");
+    return Number.parseFloat(marker.style.getPropertyValue("--threshold-position")) / 100;
+  }
+
   it("マイクと読み上げ方式を復元し、配信や認識を開始しない", async () => {
     mocks.microphones = [{ id: "usb", label: "USB microphone" }];
     await openOnDesktop("X11; Linux x86_64");
@@ -1042,12 +1044,11 @@ describe("メイン画面の設定", () => {
     expect(recognitionStatus.textContent).toBe("");
     expect(start.textContent?.trim()).toBe("認識を開始");
     expect(threshold.hidden).toBe(false);
+    expect(threshold.dataset.value).toBe("0.50");
 
     mocks.microphoneLevels({ microphone: 0.05, recognition: 0.05 });
     expect(microphoneLevel.value).toBe(recognitionLevel.value);
-    expect(Number.parseFloat(threshold.style.insetInlineStart) / 100).toBeCloseTo(
-      recognitionLevel.value,
-    );
+    expect(thresholdPosition()).toBeCloseTo(recognitionLevel.value);
     const sameLevel = recognitionLevel.value;
     mocks.microphoneLevels({ microphone: 0.1, recognition: 0.01 });
     expect(microphoneLevel.value).toBeGreaterThan(sameLevel);
@@ -1073,7 +1074,7 @@ describe("メイン画面の設定", () => {
     settings.recognition.threshold = "0";
     await openOnDesktop("X11; Linux x86_64");
     expect(find("#recognition-threshold").getAttribute("aria-valuetext")).toBe("0.00（無効）");
-    expect(find("#recognition-threshold-marker").style.insetInlineStart).toBe("0%");
+    expect(thresholdPosition()).toBe(0);
   });
 
   it("ドラッグ中も認識を続け、対数目盛りで選んだ値を確定時に保存して復元する", async () => {
@@ -1099,57 +1100,102 @@ describe("メイン画面の設定", () => {
     const readThreshold = mocks.startRecognition.mock.calls[0]?.[0].readVolumeThreshold;
     mocks.recognitionState("listening");
     pointAt("pointerdown", 0.05);
-    pointAt("pointermove", 0.08);
-    expect(slider.dataset.dragging).toBe("true");
-    expect(slider.valueAsNumber).toBe(0.08);
-    expect(readThreshold?.()).toBe(0.08);
-    expect(
-      Number.parseFloat(find("#recognition-threshold-marker").style.insetInlineStart) / 100,
-    ).toBeCloseTo(meter.value);
+    for (const rms of [0.022, 0.023, 0.024, 0.023]) {
+      pointAt("pointermove", rms);
+      expect(slider.dataset.dragging).toBe("true");
+      const displayed = (rms * 10).toFixed(2);
+      expect(slider.valueAsNumber).toBe(Number(displayed));
+      expect(slider.getAttribute("aria-valuetext")).toBe(displayed);
+      expect(find("#recognition-threshold-marker").dataset.value).toBe(displayed);
+      expect(readThreshold?.()).toBe(rms);
+    }
+    expect(thresholdPosition()).toBeCloseTo(meter.value);
     expect(mocks.invoke).not.toHaveBeenCalledWith("save_recognition_threshold", expect.anything());
     // A release can arrive after a layout change. Save the last displayed preview.
     pointAt("pointerup", 0.16);
     await vi.waitFor(() => {
-      expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_threshold", { hundredths: 8 });
+      expect(mocks.invoke).toHaveBeenCalledWith("save_recognition_threshold", { thousandths: 23 });
     });
     expect(mocks.stopRecognition).not.toHaveBeenCalled();
     expect(find("#recognition-status").textContent).toBe("認識中");
 
-    pointAt("pointerdown", 0.08);
+    pointAt("pointerdown", 0.023);
     pointAt("pointermove", 0.02);
     expect(readThreshold?.()).toBe(0.02);
     pointAt("pointercancel", 0.02);
-    expect(readThreshold?.()).toBe(0.08);
+    expect(readThreshold?.()).toBe(0.023);
     expect(
       mocks.invoke.mock.calls.filter(([command]) => command === "save_recognition_threshold"),
     ).toHaveLength(1);
 
     await restartDesktop();
-    expect(find<HTMLInputElement>("#recognition-threshold").valueAsNumber).toBe(0.08);
+    expect(find<HTMLInputElement>("#recognition-threshold").valueAsNumber).toBe(0.23);
+    expect(find("#recognition-threshold-marker").dataset.value).toBe("0.23");
     await openOptions();
-    expect(find<HTMLInputElement>("#threshold").valueAsNumber).toBe(0.08);
+    const field = find<HTMLInputElement>("#threshold");
+    expect(field.value).toBe("0.23");
+    field.value = "2.00";
+    field.dispatchEvent(new Event("input"));
+    await closeOptions();
+    expect(Number(settings.recognition.threshold)).toBe(0.2);
+    expect(find("#recognition-threshold").getAttribute("aria-valuetext")).toBe("2.00");
   });
 
-  it("停止中にキーボードで無効から戻し、保存できなければ直前の保存値に戻す", async () => {
-    settings.recognition.threshold = "0";
+  it("1pxずつドラッグすると対数目盛りの高い側でも全201段階を往復できる", () => {
+    const slider = find<HTMLInputElement>("#recognition-threshold");
+    const width = 400;
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 20));
+    slider.setPointerCapture = vi.fn();
+    slider.hasPointerCapture = () => false;
+    const point = (type: string, clientX: number) =>
+      slider.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX }));
+    point("pointerdown", 0);
+    const steps = [slider.valueAsNumber];
+    let x = 0;
+    for (const direction of [1, -1]) {
+      const end = direction === 1 ? 2 : 0;
+      for (let i = 0; i < width && slider.valueAsNumber !== end; i++) {
+        x += direction;
+        point("pointermove", x);
+        if (slider.valueAsNumber !== steps.at(-1)) steps.push(slider.valueAsNumber);
+      }
+    }
+    point("pointerup", x);
+    const ascending = Array.from({ length: 201 }, (_, i) => i / 100);
+    expect(steps).toEqual([...ascending, ...ascending.slice(0, -1).reverse()]);
+  });
+
+  it("従来の感度を復元し、キー操作は表示値の0.01刻みで保存し失敗時は値を戻す", async () => {
+    settings.recognition.threshold = "0.01";
     await openOnDesktop("Windows NT 10.0");
     const slider = find<HTMLInputElement>("#recognition-threshold");
+    expect(slider.getAttribute("aria-valuetext")).toBe("0.10");
     // jsdom does not perform a range input's native key action.
-    const change = (value: number) => {
-      slider.valueAsNumber = value;
+    const step = (count: number) => {
+      if (count < 0) slider.stepDown(-count);
+      else slider.stepUp(count);
       slider.dispatchEvent(new Event("input"));
       slider.dispatchEvent(new Event("change"));
     };
-    change(0.01);
-    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0.01"));
+    step(-10);
+    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0"));
+    expect(slider.getAttribute("aria-valuetext")).toBe("0.00（無効）");
+    step(1);
+    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0.001"));
+    step(21);
+    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0.022"));
+    step(1);
+    await vi.waitFor(() => expect(settings.recognition.threshold).toBe("0.023"));
     mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "save_recognition_threshold") throw new Error("disk unavailable");
       return desktopCommand(command, args);
     });
-    change(0.02);
+    step(1);
+    expect(slider.getAttribute("aria-valuetext")).toBe("0.24");
     await vi.waitFor(() => expect(find("#recognition-threshold-status").hidden).toBe(false));
-    expect(slider.valueAsNumber).toBe(0.01);
-    expect(settings.recognition.threshold).toBe("0.01");
+    expect(slider.valueAsNumber).toBe(0.23);
+    expect(slider.getAttribute("aria-valuetext")).toBe("0.23");
+    expect(settings.recognition.threshold).toBe("0.023");
     expect(mocks.startRecognition).not.toHaveBeenCalled();
     expect(find("#recognition-status").textContent).toBe("");
   });
@@ -3596,18 +3642,19 @@ describe("認識中の表示と音声認識ログ", () => {
     expect(log().value).toBe("");
   });
 
-  it("設定の切り替え後だけ記録し、再起動では表示設定だけを復元する", async () => {
+  it("設定画面だけでログを切り替え、再起動では表示設定だけを復元する", async () => {
     await openOnDesktop("Windows");
+    expect(document.querySelector("#toggle-recognition-log")).toBeNull();
     expect(log().hidden).toBe(true);
     mocks.progress("detected");
     await openOptions();
-    const toggle = find<HTMLInputElement>("#showRecognitionLog");
+    const toggle = find<HTMLInputElement>("#settings-dialog #showRecognitionLog");
     expect(toggle.checked).toBe(false);
     toggle.click();
     expect(log().hidden).toBe(false);
-    expect(find<HTMLInputElement>("#toggle-recognition-log").checked).toBe(true);
     expect(log().value).toBe("");
     await closeOptions();
+    expect(log().hidden).toBe(false);
     expect(log().readOnly).toBe(true);
     expect(log().disabled).toBe(false);
     expect(log().previousElementSibling?.classList.contains("automatic")).toBe(true);
@@ -3630,55 +3677,34 @@ describe("認識中の表示と音声認識ログ", () => {
     expect(log().value).toBe("");
   });
 
-  it("文字起こし中にメイン画面でログを切り替えても認識と自動投稿を継続する", async () => {
-    await openOnDesktop("Macintosh");
+  it("認識中に設定でログを有効にすると、認識は再開し自動投稿はオフのままになる", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows");
     await connect();
     await enableAutomatic();
-    confirmSend = true;
     mocks.recognitionState("listening");
-    mocks.progress("detected");
-    mocks.progress("sending");
-    const quick = find<HTMLInputElement>("#toggle-recognition-log");
-    expect(quick.checked).toBe(false);
-    quick.click();
-    expect(log().hidden).toBe(false);
-    expect(log().value).toBe("");
-    expect(find("#recognition-status").textContent).toBe("認識中（文字起こし中）");
-    mocks.progress("sent");
-    mocks.progress("received");
-    mocks.recognize("一つ目");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(log().value).toContain("送信成功（自動）");
-    expect(log().value).not.toMatch(/認識を開始|検出|送信を開始/u);
-    quick.click();
-    mocks.progress("local");
-    mocks.progress("received");
-    mocks.recognize("二つ目");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(log().value).toBe("");
-    expect(log().hidden).toBe(true);
-    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
-    expect(mocks.stopRecognition).not.toHaveBeenCalled();
-    expect(
-      mocks.invoke.mock.calls
-        .filter(([cmd]) => cmd === "submit_comment")
-        .map(([, args]) => args?.text),
-    ).toEqual(["一つ目", "二つ目"]);
-    quick.click();
     await openOptions();
-    expect(find<HTMLInputElement>("#showRecognitionLog").checked).toBe(true);
+    expect(mocks.stopRecognition).toHaveBeenCalledOnce();
+    find("#showRecognitionLog").click();
+    await closeOptions();
+    await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledOnce());
+    expect(log().hidden).toBe(false);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
   });
 
-  it("メイン画面でログを保存できなければ保存済みの値に戻す", async () => {
+  it("設定画面でログの表示設定を保存できなければメイン画面の表示も戻す", async () => {
     await openOnDesktop("Windows");
-    const quick = find<HTMLInputElement>("#toggle-recognition-log");
+    await openOptions();
+    const toggle = find<HTMLInputElement>("#showRecognitionLog");
     mocks.invoke.mockRejectedValueOnce(new Error("保存失敗"));
-    quick.click();
+    toggle.click();
+    expect(log().hidden).toBe(false);
     await vi.advanceTimersByTimeAsync(0);
-    expect(quick.disabled).toBe(false);
-    expect(quick.checked).toBe(false);
+    expect(toggle.checked).toBe(false);
     expect(log().hidden).toBe(true);
-    expect(find("#recognition-log-error").hidden).toBe(false);
+    expect(find("#recognition-settings-status").hidden).toBe(false);
   });
 
   it("結果の受信、下書きへの反映、手動送信と自動投稿の各段階を本文なしで記録する", async () => {

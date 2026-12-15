@@ -21,7 +21,10 @@ import {
   type TestResult,
 } from "./app-settings.js";
 import { scoreCriteriaError, scoreEndpointError, scoreModelError } from "./jev-score.js";
-import { formatRecognitionVolumeThreshold } from "./recognition-volume-gate.js";
+import {
+  formatRecognitionVolumeThreshold,
+  thresholdFromDisplay,
+} from "./recognition-volume-gate.js";
 import { isValidDictionary } from "./utils/text.js";
 
 type Service = TestConfig["service"];
@@ -429,13 +432,15 @@ export function initializeSettingsDialog({
         let error: string | undefined;
         if (name === "language") error = languageError(value);
         if (name === "threshold" && (!value || !field.validity.valid)) {
-          error = "認識音量しきい値は 0〜0.20 の範囲で 0.01 刻みで入力してください。";
+          error = "認識音量しきい値は 0.00〜2.00 の範囲で 0.01 刻みで入力してください。";
         }
         if (name === "dictionary" && !isValidDictionary(value)) {
           error = "カスタム辞書は 1 行ずつ「誤認識→正しい表記」の形式で入力してください。";
         }
         recordValidation(field, error);
-        if (!error) draft[name] = value;
+        if (!error) {
+          draft[name] = name === "threshold" ? String(thresholdFromDisplay(Number(value))) : value;
+        }
       }
       editedDetails.clear();
       queueRecognitionSave(draft, false);
