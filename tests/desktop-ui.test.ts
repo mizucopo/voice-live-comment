@@ -10,6 +10,7 @@ import { createExternalPipeline } from "../src/external-pipeline.js";
 import { openGeminiLiveRecognition } from "../src/gemini-live-recognition.js";
 import { MicrophoneInput } from "../src/microphone-input.js";
 import type { MicrophoneLevels, MicrophoneState } from "../src/microphone-monitor.js";
+import type { ReportProgress } from "../src/recognition-log.js";
 import { GrokSttProvider } from "../src/stt/grok-stt-provider.js";
 import { Vad } from "../src/vad.js";
 import { MockAudioContext } from "./setup.js";
@@ -35,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   microphoneLevels: (_levels: MicrophoneLevels) => undefined as void,
   microphoneState: (_state: MicrophoneState) => undefined as void,
   recognize: (_text: string) => undefined as void,
+  progress: (() => undefined) as ReportProgress,
   recognitionState: (_state: RecognitionState) => undefined as void,
 }));
 
@@ -76,11 +78,13 @@ vi.mock("../src/desktop-recognition.js", () => ({
 
     constructor(callbacks: {
       onResult: (text: string) => void;
+      onProgress: ReportProgress;
       onStateChange: (state: RecognitionState) => void;
       onLevel: (levels: MicrophoneLevels) => void;
       onMicrophoneState: (state: MicrophoneState) => void;
     }) {
       mocks.recognize = callbacks.onResult;
+      mocks.progress = callbacks.onProgress;
       mocks.microphoneLevels = callbacks.onLevel;
       mocks.microphoneState = callbacks.onMicrophoneState;
       mocks.recognitionState = (state) => {
@@ -132,6 +136,9 @@ function desktopCommand(command: string, args?: Record<string, unknown>): unknow
       return structuredClone(settings);
     case "save_recognition_threshold":
       settings.recognition.threshold = (Number(args?.hundredths) / 100).toFixed(2);
+      return undefined;
+    case "save_recognition_log":
+      settings.recognition.showRecognitionLog = args?.enabled === true;
       return undefined;
     case "save_recognition_settings":
       settings.recognition = {
@@ -2806,7 +2813,7 @@ describe("YouTube アカウントの状態表示", () => {
     account = { status: "busy" };
     finishConnect();
     await vi.advanceTimersByTimeAsync(0);
-    expectStatus("アカウント確認中");
+    expectStatus("ログイン中：@original");
     account = signedIn();
     await vi.advanceTimersByTimeAsync(1000);
     expectStatus("ログイン中：@original");
@@ -2829,6 +2836,79 @@ describe("YouTube アカウントの状態表示", () => {
     await restartDesktop();
     expectStatus("ログイン中：@selected");
     expect(requests().at(-1)?.includeHandle).toBe(true);
+  });
+
+  it("接続・定期確認・切断では同じ選択を照合し、配信者名やキャッシュだけで投稿を許可しない", async () => {
+    account = signedIn("@viewer");
+    await openOnDesktop("Macintosh");
+    expectStatus("ログイン中：@viewer");
+    const loading = {
+      ...initialSnapshot,
+      ready: false,
+      identityKnown: false,
+      account: "",
+      canPost: false,
+    };
+    snapshot = loading;
+    account = signedIn(null, null, true);
+    find<HTMLInputElement>("#stream-url").value = streamUrl;
+    find<HTMLFormElement>("#connection-form").requestSubmit();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@viewer");
+    snapshot = {
+      ...initialSnapshot,
+      title: "@streamer の配信",
+      account: "",
+      accountPhoto: "viewer-photo",
+      canPost: false,
+    };
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("ログイン中：@viewer");
+    const withHandle = { ...snapshot, account: "@viewer" };
+    // The chat adapter restarts observation before exposing a newly found handle.
+    snapshot = loading;
+    await vi.advanceTimersByTimeAsync(750);
+    expectStatus("ログイン中：@viewer");
+    expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+    snapshot = withHandle;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(find("#target-title").textContent).toBe("@streamer の配信");
+    expectStatus("ログイン中：@viewer");
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expectStatus("ログイン中：@viewer");
+    mocks.recognize("下書き");
+    expect(find<HTMLButtonElement>("#send").disabled).toBe(true);
+    expect(find<HTMLInputElement>("#automatic").disabled).toBe(true);
+
+    account = { status: "checking" };
+    find("#disconnect").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@viewer");
+    account = signedIn();
+    await vi.advanceTimersByTimeAsync(1000);
+    expectStatus("ログイン中：@viewer");
+    expect(requests().filter((args) => args?.includeHandle)).toHaveLength(1);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+    account = signedIn(null, null, true);
+    await connect();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expectStatus("ログイン中（チャンネル取得不可）");
+  });
+
+  it("接続で中断した初回のハンドル確認を再開し、遅れた応答を破棄する", async () => {
+    remember();
+    let resolveOld!: (value: unknown) => void;
+    account = new Promise((resolve) => {
+      resolveOld = resolve;
+    });
+    await openOnDesktop("Macintosh");
+    account = signedIn("@viewer", selectedKey);
+    await connect();
+    resolveOld(signedIn("@old"));
+    await vi.advanceTimersByTimeAsync(0);
+    expectStatus("ログイン中：@viewer");
+    expect(requests().map((args) => args?.includeHandle)).toEqual([true, true]);
   });
 });
 
@@ -3086,6 +3166,7 @@ describe("Voice Live Comment の投稿操作", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("submit_comment", {
         session: 1,
         text: "修正した文",
+        attempted: expect.objectContaining({ onmessage: expect.any(Function) }),
         automatic: false,
         revision: 0,
         expectedEpoch: initialSnapshot.epoch,
@@ -3143,10 +3224,13 @@ describe("Voice Live Comment の投稿操作", () => {
     expect(localStorage.getItem("automatic-destination")).not.toContain(streamUrl);
 
     mocks.recognize("最初の起動の候補");
-    await vi.waitFor(() => expect(find("#send-status").textContent).toBe("送信しました。"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(find("#send-status").hidden).toBe(true);
+    expect(find("#send-status").textContent).toBe("");
     expect(mocks.invoke).toHaveBeenCalledWith("submit_comment", {
       session: 1,
       text: "最初の起動の候補",
+      attempted: expect.objectContaining({ onmessage: expect.any(Function) }),
       automatic: true,
       revision: 1,
       expectedEpoch: initialSnapshot.epoch,
@@ -3181,6 +3265,7 @@ describe("Voice Live Comment の投稿操作", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("submit_comment", {
         session: 1,
         text: "次回起動の候補",
+        attempted: expect.objectContaining({ onmessage: expect.any(Function) }),
         automatic: true,
         revision: 1,
         expectedEpoch: initialSnapshot.epoch,
@@ -3374,4 +3459,225 @@ describe("Voice Live Comment の投稿操作", () => {
     find<HTMLButtonElement>("#settings-dialog #open-login").click();
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("open_login"));
   });
+});
+
+describe("認識中の表示と音声認識ログ", () => {
+  function log() {
+    return find<HTMLTextAreaElement>("#recognition-log");
+  }
+
+  it("認識を手動で停止すると自動投稿を解除し、通常メッセージの領域を残さない", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows");
+    await connect();
+    await enableAutomatic();
+    mocks.recognitionState("listening");
+    mocks.progress("sent");
+    find("#toggle-recognition").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.stopRecognition).toHaveBeenCalledOnce();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      "set_automatic",
+      expect.objectContaining({ enabled: false }),
+    );
+    expect(find("#send-status").hidden).toBe(true);
+    expect(find("#send-status").textContent).toBe("");
+    expect(find("#recognition-status").textContent).toBe("");
+  });
+
+  it("ログがオフでも音声の処理中と待機を区別し、遅れた応答で新しい処理を終えない", () => {
+    const status = find("#recognition-status");
+    mocks.recognitionState("listening");
+    mocks.progress("detected");
+    expect(status.textContent).toBe("認識中");
+    for (const end of ["received", "empty", "failed", "timeout"] as const) {
+      mocks.progress("sent");
+      mocks.progress("late");
+      mocks.progress("skipped");
+      expect(status.textContent).toBe("認識中（文字起こし中）");
+      mocks.progress(end);
+      expect(status.textContent).toBe("認識中");
+    }
+    mocks.progress("local");
+    expect(status.textContent).toBe("認識中（文字起こし中）");
+    mocks.recognitionState("idle");
+    expect(status.textContent).toBe("");
+    expect(log().hidden).toBe(true);
+    expect(log().value).toBe("");
+  });
+
+  it("設定の切り替え後だけ記録し、再起動では表示設定だけを復元する", async () => {
+    await openOnDesktop("Windows");
+    expect(log().hidden).toBe(true);
+    mocks.progress("detected");
+    await openOptions();
+    const toggle = find<HTMLInputElement>("#showRecognitionLog");
+    expect(toggle.checked).toBe(false);
+    toggle.click();
+    expect(log().hidden).toBe(false);
+    expect(find<HTMLInputElement>("#toggle-recognition-log").checked).toBe(true);
+    expect(log().value).toBe("");
+    await closeOptions();
+    expect(log().readOnly).toBe(true);
+    expect(log().disabled).toBe(false);
+    expect(log().previousElementSibling?.classList.contains("automatic")).toBe(true);
+    mocks.recognitionState("listening");
+    mocks.recognitionState("idle");
+    expect(log().value).toMatch(/認識を開始\n\d\d:\d\d:\d\d 認識を停止$/u);
+    await restartDesktop();
+    expect(log().hidden).toBe(false);
+    expect(log().value).toBe("");
+    mocks.progress("local");
+    expect(log().value).toContain("ローカル");
+    await openOptions();
+    find("#showRecognitionLog").click();
+    expect(log().hidden).toBe(true);
+    mocks.progress("sent");
+    expect(log().value).toBe("");
+    await closeOptions();
+    await restartDesktop();
+    expect(log().hidden).toBe(true);
+    expect(log().value).toBe("");
+  });
+
+  it("文字起こし中にメイン画面でログを切り替えても認識と自動投稿を継続する", async () => {
+    await openOnDesktop("Macintosh");
+    await connect();
+    await enableAutomatic();
+    confirmSend = true;
+    mocks.recognitionState("listening");
+    mocks.progress("detected");
+    mocks.progress("sending");
+    const quick = find<HTMLInputElement>("#toggle-recognition-log");
+    expect(quick.checked).toBe(false);
+    quick.click();
+    expect(log().hidden).toBe(false);
+    expect(log().value).toBe("");
+    expect(find("#recognition-status").textContent).toBe("認識中（文字起こし中）");
+    mocks.progress("sent");
+    mocks.progress("received");
+    mocks.recognize("一つ目");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toContain("送信成功（自動）");
+    expect(log().value).not.toMatch(/認識を開始|検出|送信を開始/u);
+    quick.click();
+    mocks.progress("local");
+    mocks.progress("received");
+    mocks.recognize("二つ目");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toBe("");
+    expect(log().hidden).toBe(true);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
+    expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    expect(
+      mocks.invoke.mock.calls
+        .filter(([cmd]) => cmd === "submit_comment")
+        .map(([, args]) => args?.text),
+    ).toEqual(["一つ目", "二つ目"]);
+    quick.click();
+    await openOptions();
+    expect(find<HTMLInputElement>("#showRecognitionLog").checked).toBe(true);
+  });
+
+  it("メイン画面でログを保存できなければ保存済みの値に戻す", async () => {
+    await openOnDesktop("Windows");
+    const quick = find<HTMLInputElement>("#toggle-recognition-log");
+    mocks.invoke.mockRejectedValueOnce(new Error("保存失敗"));
+    quick.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(quick.disabled).toBe(false);
+    expect(quick.checked).toBe(false);
+    expect(log().hidden).toBe(true);
+    expect(find("#recognition-log-error").hidden).toBe(false);
+  });
+
+  it("結果の受信、下書きへの反映、手動送信と自動投稿の各段階を本文なしで記録する", async () => {
+    settings.recognition.showRecognitionLog = true;
+    settings.recognition.grokKey = "secret";
+    await openOnDesktop("Macintosh");
+    await connect();
+    vi.setSystemTime(new Date(2026, 11, 15, 0, 3, 7));
+    mocks.recognitionState("listening");
+    mocks.progress("detected");
+    mocks.progress("sent");
+    mocks.progress("received");
+    mocks.recognize("非公開の認識結果");
+    const editor = find<HTMLTextAreaElement>("#comment");
+    expect(editor.value).toBe("非公開の認識結果");
+    editor.value = "手入力したコメント";
+    editor.dispatchEvent(new Event("input"));
+    let finish!: () => void;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command !== "submit_comment") return desktopCommand(command, args);
+      const channel = args?.attempted as { onmessage: () => void } | undefined;
+      if (!channel) throw new Error("送信試行の通知先がありません");
+      channel.onmessage();
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { status: "sent", message: "投稿済み" };
+    });
+    find("#send").click();
+    expect(log().value.split("\n")).toEqual([
+      "00:03:07 認識を開始",
+      "00:03:07 音声を検出",
+      "00:03:07 音声をAPIへ送信",
+      "00:03:07 文字起こし結果を受信",
+      "00:03:07 認識結果欄に反映",
+      "00:03:07 コメント送信なし（自動投稿オフ）",
+      "00:03:07 コメント送信を試行（手動）",
+    ]);
+    expect(find("#send-status").hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toMatch(/00:03:08 コメント送信成功（手動）$/u);
+    expect(find("#send-status").hidden).toBe(true);
+    mocks.invoke.mockImplementation(async (command, args) => desktopCommand(command, args));
+    await enableAutomatic();
+    mocks.progress("received");
+    mocks.recognize("長".repeat(201));
+    expect(log().value).toContain("送信なし（文字数超過）");
+    confirmSend = true;
+    mocks.recognize("送信する本文");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toContain("コメント送信成功（自動）");
+    confirmSend = false;
+    mocks.recognize("確認が必要な本文");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log().value).toMatch(
+      /コメント送信を試行（自動）\n.*コメント送信結果不明（自動）\n.*認識結果欄に反映$/u,
+    );
+    expect(log().value).not.toMatch(/secret|非公開|手入力|本文|長長/u);
+    expect(find("#send-status").hidden).toBe(false);
+    expect(find("#send-status").textContent).toContain("確認できません");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+  });
+
+  it.each(["blocked", "failed", "unknown"] as const)(
+    "手動送信の %s を成功と記録せず警告を残す",
+    async (outcome) => {
+      settings.recognition.showRecognitionLog = true;
+      await openOnDesktop("Windows");
+      await connect();
+      mocks.recognize("秘密の本文");
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command !== "submit_comment") return desktopCommand(command, args);
+        if (outcome === "failed") throw new Error("送信エラーの詳細");
+        return { status: outcome, message: "確認が必要な詳細" };
+      });
+      find("#send").click();
+      await vi.advanceTimersByTimeAsync(0);
+      const expected = { blocked: "送信なし", failed: "送信失敗", unknown: "送信結果不明" };
+      expect(log().value).toContain(expected[outcome] + "（手動）");
+      expect(log().value.includes("試行")).toBe(outcome === "unknown");
+      expect(log().value).not.toMatch(/秘密|詳細|送信成功/u);
+      expect(find("#send-status").hidden).toBe(false);
+      expect(find("#send-status").textContent).toContain("詳細");
+      expect(find<HTMLTextAreaElement>("#comment").value).toBe("秘密の本文");
+    },
+  );
 });

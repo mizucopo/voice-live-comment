@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 const markup = readFileSync("index.html", "utf8");
 const onOpen = vi.fn<() => Promise<void> | void>();
 const onClose = vi.fn<(settings: Settings | undefined) => void>();
+const onRecognitionLogChanged = vi.fn<(enabled: boolean) => void>();
 let stored: Settings;
 let inactiveScores: Partial<Record<ScoreEngine, Settings["score"]>>;
 let open: () => Promise<void>;
@@ -135,7 +136,8 @@ beforeEach(() => {
   invoke.mockReset().mockImplementation(async (command, args) => localCommand(command, args));
   onOpen.mockReset();
   onClose.mockReset();
-  open = initializeSettingsDialog({ onOpen, onClose });
+  onRecognitionLogChanged.mockReset();
+  open = initializeSettingsDialog({ onOpen, onClose, onRecognitionLogChanged });
 });
 
 afterEach(() => vi.useRealTimers());
@@ -155,6 +157,53 @@ describe("設定モーダル", () => {
     await opened;
     expect(invoke).toHaveBeenCalledWith("load_settings");
     expect(find<HTMLInputElement>("language").disabled).toBe(false);
+  });
+
+  it("音声認識ログは既定でオフで、認識中も切り替えを即時反映し自動保存する", async () => {
+    stored.recognitionActive = true;
+    stored.recognition.grokKey = "saved-key";
+    await open();
+    const toggle = find<HTMLInputElement>("showRecognitionLog");
+    expect(toggle.checked).toBe(false);
+    expect(find<HTMLInputElement>("language").disabled).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    toggle.click();
+    expect(onRecognitionLogChanged).toHaveBeenCalledExactlyOnceWith(true);
+    await vi.waitFor(() => expect(stored.recognition.showRecognitionLog).toBe(true));
+    expect(invoke).toHaveBeenCalledWith("save_recognition_settings", {
+      settings: {
+        language: "ja-JP",
+        threshold: stored.recognition.threshold,
+        wordBoost: "",
+        dictionary: "",
+        showRecognitionLog: true,
+      },
+      saveKeys: false,
+    });
+    enter("dictionary", "誤認識→正しい表記");
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    await open();
+    expect(toggle.checked).toBe(true);
+    expect(stored.recognition.dictionary).toBe("誤認識→正しい表記");
+    toggle.click();
+    expect(onRecognitionLogChanged).toHaveBeenLastCalledWith(false);
+    click("close-settings");
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+    await open();
+    expect(toggle.checked).toBe(false);
+    expect(stored.recognition.grokKey).toBe("saved-key");
+  });
+
+  it("音声認識ログの保存に失敗するとスイッチと表示を保存済みの状態へ戻す", async () => {
+    await open();
+    invoke.mockRejectedValueOnce(new Error("unavailable"));
+    const toggle = find<HTMLInputElement>("showRecognitionLog");
+    toggle.click();
+    expect(onRecognitionLogChanged).toHaveBeenCalledExactlyOnceWith(true);
+    await vi.waitFor(() => expect(find("recognition-settings-status").dataset.error).toBe("true"));
+    expect(onRecognitionLogChanged).toHaveBeenLastCalledWith(false);
+    expect(toggle.checked).toBe(false);
   });
 
   it("連続編集をまとめて自動保存し、再度開いても編集を読み出せる", async () => {

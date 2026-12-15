@@ -1,5 +1,7 @@
 import { recognizeGrokSpeech } from "./grok-stt-service.js";
 import { SttProvider } from "./stt-provider.js";
+import { SttTimeoutError } from "./stt-api-error.js";
+import type { ReportProgress } from "../recognition-log.js";
 
 export class GrokSttProvider extends SttProvider {
   constructor(
@@ -8,6 +10,7 @@ export class GrokSttProvider extends SttProvider {
     private readonly boostPhrases: string[] = [],
     private readonly fetchClient: typeof fetch = fetch,
     private readonly signal?: AbortSignal,
+    private readonly onProgress?: ReportProgress,
   ) {
     super();
     this.recordingFormat = "pcm16";
@@ -33,11 +36,14 @@ export class GrokSttProvider extends SttProvider {
         },
         this.fetchClient,
         this.signal,
+        this.onProgress,
       );
       if (text) this.emitResult(text);
     } catch (error) {
-      if (!this.signal?.aborted)
+      if (!this.signal?.aborted) {
+        this.onProgress?.(error instanceof SttTimeoutError ? "timeout" : "failed");
         this.emitError(error instanceof Error ? error : new Error(String(error)));
+      }
     }
   }
 }

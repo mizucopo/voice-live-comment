@@ -582,8 +582,17 @@ mod tests {
         let desktop = Arc::new(Desktop::default());
         app.manage(Arc::clone(&desktop));
         // An empty comment exercises validation without sending anything.
-        let submit =
-            || crate::submit_comment(app.state(), 0, false, 0, String::new(), String::new());
+        let submit = || {
+            crate::submit_comment(
+                app.state(),
+                0,
+                false,
+                0,
+                String::new(),
+                String::new(),
+                tauri::ipc::Channel::new(|_| panic!("validation must not trigger a send attempt")),
+            )
+        };
         let update = desktop.update_gate.begin_update().unwrap();
         assert!(matches!(submit().await, Err(message) if message == "アップデート中です。"));
         drop(update);

@@ -1,5 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import {
@@ -24,6 +24,7 @@ import { DesktopRecognition } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
+import { RecognitionLog } from "./recognition-log.js";
 import { meterLevel, RecognitionThresholdSlider } from "./recognition-threshold-slider.js";
 import { initializeScoreLamp } from "./score-lamp.js";
 import { initializeSettingsDialog } from "./settings-ui.js";
@@ -125,6 +126,10 @@ const recognitionThreshold = new RecognitionThresholdSlider(
 );
 const microphoneStatus = element("#microphone-status");
 const recognitionStatus = element("#recognition-status");
+const recognitionLog = new RecognitionLog(element("#recognition-log"));
+const logToggle = element<HTMLInputElement>("#toggle-recognition-log");
+const logError = element("#recognition-log-error");
+let savingLogPreference: Promise<void> | undefined;
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
 const recognitionStartControl = element("#recognition-start-control");
 const recognitionStartHelp = element("#recognition-start-help");
@@ -221,13 +226,17 @@ const speechQueue = new ReadoutQueue(
   },
 );
 
+let transcribing = false;
 const recognition = new DesktopRecognition(
   {
     onStateChange: (state) => {
+      if (state === "listening") recognitionLog.record("started");
+      if (state === "idle") recognitionLog.record("stopped");
+      if (state === "idle" || state === "stopping") transcribing = false;
       recognitionStatus.textContent = {
         idle: "",
         starting: "マイクを開いています",
-        listening: "認識中",
+        listening: listeningLabel(),
         stopping: "停止しています",
       }[state];
       recognitionStatus.dataset.active = String(state === "listening");
@@ -238,7 +247,7 @@ const recognition = new DesktopRecognition(
       if (state === "idle") {
         releaseRecognitionSettings();
         if (automatic || arming || restoreAutomaticFor) {
-          void stopAutomatic("音声認識が停止しました。");
+          void stopAutomatic("音声認識が停止したため、自動投稿を停止しました。");
         }
       }
     },
@@ -247,17 +256,40 @@ const recognition = new DesktopRecognition(
       recognitionLevel.value = meterLevel(processedRms);
     },
     onMicrophoneState: setMicrophoneState,
+    onProgress: (event, stillProcessing) => {
+      recognitionLog.record(event);
+      if (event === "sending" || event === "sent" || event === "local") transcribing = true;
+      else if (
+        event === "received" ||
+        event === "empty" ||
+        event === "timeout" ||
+        event === "failed"
+      ) {
+        transcribing = stillProcessing ?? false;
+      } else return;
+      if (recognition.state === "listening") recognitionStatus.textContent = listeningLabel();
+    },
     onResult: (text) => {
-      if (settingsActivity) return;
+      if (settingsActivity) {
+        recognitionLog.record("late");
+        return;
+      }
       const result = applyDictionary(
         text,
         parseDictionaryRules(appSettings.recognition.dictionary),
       ).trim();
-      if (!result) return;
-      if (!automatic || !postingAvailable() || result.length > COMMENT_LENGTH) {
-        appendDraft(result);
+      if (!result) {
+        if (text.trim()) recognitionLog.record("filtered");
         return;
       }
+      if (!automatic || !postingAvailable() || result.length > COMMENT_LENGTH) {
+        appendDraft(result);
+        if (!automatic) recognitionLog.record("disabled");
+        else if (result.length > COMMENT_LENGTH) recognitionLog.record("tooLong");
+        else recognitionLog.posting("blocked", true);
+        return;
+      }
+      recognitionLog.record("automatic");
       pendingAutomatic.push(result);
       void drainAutomatic();
     },
@@ -269,6 +301,10 @@ const recognition = new DesktopRecognition(
   (url, init) => tauriFetch(url, { ...init, maxRedirections: 0 }),
 );
 
+function listeningLabel(): string {
+  return transcribing ? "認識中（文字起こし中）" : "認識中";
+}
+
 const offerAppUpdate = isTauri()
   ? initializeAppUpdateDialog(
       appUpdateDialog,
@@ -277,6 +313,7 @@ const offerAppUpdate = isTauri()
         !connection &&
         !changingAccount &&
         !pendingSend &&
+        !savingLogPreference &&
         !initializingSettings &&
         !acquiringRecognitionSettings &&
         !recognitionSettingsLocked &&
@@ -320,10 +357,39 @@ function activeSpeechMode(): SpeechMode {
   return settingsActivity ? "off" : speechMode;
 }
 
+function displayRecognitionLog(enabled: boolean): void {
+  recognitionLog.setEnabled(enabled);
+  logToggle.checked = enabled;
+  showMessage(logError);
+}
+
+// The full settings dialog pauses recognition. This switch must work mid-utterance
+// without writing back a stale threshold, dictionary or API configuration.
+logToggle.addEventListener("change", () => {
+  if (logToggle.disabled || settingsActivity) return;
+  const enabled = logToggle.checked;
+  displayRecognitionLog(enabled);
+  logToggle.disabled = true;
+  savingLogPreference = invoke<void>("save_recognition_log", { enabled })
+    .then(() => {
+      appSettings.recognition.showRecognitionLog = enabled;
+    })
+    .catch(() => {
+      displayRecognitionLog(appSettings.recognition.showRecognitionLog);
+      showMessage(logError, "認識ログの表示設定を保存できませんでした。");
+    })
+    .finally(() => {
+      savingLogPreference = undefined;
+      logToggle.disabled = acquiringRecognitionSettings;
+      offerAppUpdate();
+    });
+});
+
 function applySettings(next: Settings): void {
   const previous = appSettings.score;
   const wasEnabled = scoringEnabled();
   appSettings = next;
+  displayRecognitionLog(next.recognition.showRecognitionLog);
   const current = next.score;
   const enabled = scoringEnabled();
   if (
@@ -529,7 +595,7 @@ function pauseAccountCheck(): void {
   }
 }
 
-function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
+function refreshAccount(trigger: "explicit" | "periodic" | "stream" = "explicit"): void {
   if (!isTauri() || connecting || changingAccount) return;
   clearTimeout(accountTimer);
   const requestId = ++accountRequestId;
@@ -540,7 +606,9 @@ function refreshAccount(trigger: "explicit" | "periodic" = "explicit"): void {
     deadline: setTimeout(() => finish(check.fallback), ACCOUNT_CHECK_TIMEOUT_MS),
   });
   check.fallback = { status: "unavailable" };
-  if (trigger === "explicit" && accountState.status !== "loginWindowOpen") {
+  const keepHandle =
+    trigger === "stream" && accountState.status === "signedIn" && accountState.handle;
+  if (trigger !== "periodic" && !keepHandle && accountState.status !== "loginWindowOpen") {
     renderAccount({ status: "checking" });
   }
   void probe();
@@ -688,7 +756,10 @@ async function stopAutomatic(message = ""): Promise<void> {
   arming = false;
   restoreAutomaticFor = undefined;
   localStorage.removeItem(AUTOMATIC_DESTINATION_SETTING);
-  for (const candidate of pendingAutomatic.splice(0)) appendDraft(candidate);
+  for (const candidate of pendingAutomatic.splice(0)) {
+    recognitionLog.record("paused");
+    appendDraft(candidate);
+  }
   updateControls();
   if (message) showMessage(sendStatus, message);
   if (active && wasEnabled) {
@@ -762,7 +833,7 @@ async function openStream(): Promise<void> {
   } finally {
     connecting = false;
     updateControls();
-    refreshAccount();
+    refreshAccount("stream");
   }
 }
 
@@ -834,7 +905,7 @@ async function disconnect(): Promise<void> {
     connection = undefined;
     connecting = false;
     updateControls();
-    refreshAccount();
+    refreshAccount("stream");
   }
 }
 
@@ -849,7 +920,16 @@ async function pollChat(active: Connection): Promise<void> {
       snapshot &&
       (accountChanged || loginChanged || snapshot.accountPhoto !== next.accountPhoto)
     ) {
-      refreshAccount();
+      // The adapter returns an empty snapshot while it restarts observation
+      // between the composer's photo and handle becoming available.
+      const observing = !next.ready && !next.identityKnown && !next.account && !next.accountPhoto;
+      const fillingIdentity =
+        (!snapshot.account || !accountChanged) &&
+        (!snapshot.accountPhoto || snapshot.accountPhoto === next.accountPhoto) &&
+        accountState.status === "signedIn" &&
+        (!next.account || next.account.toLowerCase() === accountState.handle?.toLowerCase());
+      const keepDisplay = !loginChanged && !next.signedOut && (observing || fillingIdentity);
+      refreshAccount(keepDisplay ? "stream" : "explicit");
     }
     if (
       !next.ready ||
@@ -987,26 +1067,39 @@ function updateSpeechVolumeValue(): void {
 
 function appendDraft(text: string): void {
   editor.value = editor.value.trimEnd() ? `${editor.value.trimEnd()}\n${text}` : text;
+  recognitionLog.record("draft");
   updateControls();
 }
 
 async function transmit(text: string, useAutomatic: boolean): Promise<boolean> {
   const active = connection;
-  if (!active || !postingAvailable() || pendingSend || (useAutomatic && !automatic)) {
+  const expectedEpoch = snapshot?.epoch;
+  if (
+    !active ||
+    !postingAvailable() ||
+    pendingSend ||
+    (useAutomatic && !automatic) ||
+    !expectedEpoch
+  ) {
+    recognitionLog.posting("blocked", useAutomatic);
     return false;
   }
   if (text.length > COMMENT_LENGTH) {
+    recognitionLog.posting("blocked", useAutomatic);
     showMessage(sendStatus, `${COMMENT_LENGTH} 文字以内に編集してください。`);
     return false;
   }
 
-  const expectedEpoch = snapshot?.epoch;
-  if (!expectedEpoch) return false;
-
   const originalDraft = editor.value;
   pendingSend = active;
   updateControls();
-  showMessage(sendStatus, "送信結果を確認しています");
+  showMessage(sendStatus);
+  // Chrome may still reject a prepared draft before clicking the send button.
+  let attempted = false;
+  const onAttempt = () => {
+    if (!attempted) recognitionLog.posting("attempt", useAutomatic);
+    attempted = true;
+  };
   try {
     const result = await invoke<SendOutcome>("submit_comment", {
       session: active.session,
@@ -1014,16 +1107,19 @@ async function transmit(text: string, useAutomatic: boolean): Promise<boolean> {
       automatic: useAutomatic,
       revision: automaticRevision,
       expectedEpoch,
+      attempted: new Channel<void>(onAttempt),
     });
+    if (result.status !== "blocked") onAttempt();
+    recognitionLog.posting(result.status, useAutomatic);
     if (active !== connection) return false;
     if (result.status === "sent") {
       if (!useAutomatic && editor.value === originalDraft) editor.value = "";
-      showMessage(sendStatus, result.message || "送信しました。");
       return true;
     }
     await stopAutomatic(result.message);
     return false;
   } catch (error) {
+    recognitionLog.posting("failed", useAutomatic);
     if (active === connection) await stopAutomatic(errorMessage(error));
     return false;
   } finally {
@@ -1130,6 +1226,8 @@ function restoreProvider(): void {
 
 function updateRecognitionControls(): void {
   const idle = recognition.state === "idle";
+  logToggle.disabled =
+    !isTauri() || initializingSettings || acquiringRecognitionSettings || !!savingLogPreference;
   microphone.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
   provider.disabled = !idle || acquiringRecognitionSettings || providerEditingBlocked;
   refreshMics.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
@@ -1233,10 +1331,11 @@ async function toggleRecognition(): Promise<void> {
     return;
   }
   if (recognition.state !== "idle") {
-    void stopAutomatic("認識を停止しました。");
+    void stopAutomatic();
     try {
       await recognition.stop();
     } catch (error) {
+      recognitionLog.record("failed");
       showMessage(recognitionError, errorMessage(error));
     }
     return;
@@ -1268,6 +1367,7 @@ async function startRecognition(): Promise<void> {
     let current = appSettings.recognition;
     if (isTauri()) {
       await releasingRecognitionSettings;
+      await savingLogPreference;
       if (settingsActivity) return;
       const locked = await invoke<Settings>("set_recognition_active", { active: true });
       recognitionSettingsLocked = true;
@@ -1291,6 +1391,7 @@ async function startRecognition(): Promise<void> {
       deviceId: microphone.value,
     });
   } catch (error) {
+    recognitionLog.record("failed");
     showMessage(recognitionError, errorMessage(error));
   } finally {
     if (recognition.state === "idle") releaseRecognitionSettings();
@@ -1307,7 +1408,7 @@ async function pauseForSettings(): Promise<void> {
   stopSpeech();
   try {
     if (recognition.state !== "idle") {
-      void stopAutomatic("音声認識が停止しました。");
+      void stopAutomatic();
       await recognition.stop();
     }
   } catch (error) {
@@ -1315,6 +1416,7 @@ async function pauseForSettings(): Promise<void> {
   }
   await pendingRecognitionStart;
   await releasingRecognitionSettings;
+  await savingLogPreference;
   await settingsReady;
   await savedThreshold;
 }
@@ -1346,6 +1448,7 @@ logoutButton.addEventListener("click", () => void logout());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
+  onRecognitionLogChanged: displayRecognitionLog,
   onRecognitionOptionsChanged: (settings, blocked) => {
     dialogRecognitionSettings = settings;
     providerEditingBlocked = blocked;
@@ -1448,7 +1551,7 @@ const automaticDestinationReady = loadAutomaticDestination();
 const settingsReady = initializingSettings
   ? initializeSettings().finally(() => {
       initializingSettings = false;
-      offerAppUpdate();
+      updateRecognitionControls();
     })
   : Promise.resolve();
 updateMicrophoneStatus();

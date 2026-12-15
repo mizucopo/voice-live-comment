@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatReadout, type ChatSnapshot } from "../src/chat-readout.js";
+import { ChatView } from "../src/chat-view.js";
 
 const source = readFileSync("src-tauri/src/youtube_chat.js", "utf8");
 const videoId = "rFZHOHl-L8A";
@@ -450,6 +451,67 @@ describe("the Chrome live chat bridge", () => {
       Object.assign(own, { data: { id: "own", timestampUsec } });
       expect(page.call().messages?.at(1)).toMatchObject({ postedAt: undefined });
     }
+  });
+
+  it("shows local posting times and distinguishes verified own rows without recoloring Super Chats", () => {
+    const page = fixture();
+    page.items.insertAdjacentHTML(
+      "beforeend",
+      row("unknown", "my-channel", "同じ表示名") +
+        superChatRow("tip", "@speaker", "￥500") +
+        superChatRow("own-tip", "@my-channel", "￥200"),
+    );
+    for (const id of ["first", "own", "tip", "own-tip"]) {
+      const timestampUsec = String(new Date(2026, 11, 15, 0, 9, 12).getTime() * 1000);
+      Object.assign(page.items.querySelector(`#${id}`)!, { data: { id, timestampUsec } });
+    }
+    const styles = document.createElement("style");
+    styles.textContent = readFileSync("src/styles.css", "utf8");
+    const list = document.createElement("ol");
+    document.body.append(styles, list);
+    new ChatView(list, vi.fn()).render(page.ready().messages!);
+    const rows = Array.from(list.children);
+    expect(rows.map((item) => item.querySelector(".timestamp")!.textContent)).toEqual([
+      "00:09:12",
+      "00:09:12",
+      "12:12",
+      "00:09:12",
+      "00:09:12",
+    ]);
+    expect(rows.map((item) => item.querySelector(".author")!.textContent)).toEqual([
+      "@speaker",
+      "自分 · @my-channel",
+      "my-channel",
+      "@speaker",
+      "自分 · @my-channel",
+    ]);
+    const colors = rows.map((item) => getComputedStyle(item).backgroundColor);
+    expect(colors[1]).toBe("rgb(235, 242, 250)");
+    expect(colors[0]).toBe(colors[2]);
+    expect(colors[0]).not.toBe(colors[1]);
+    expect(colors.slice(3)).toEqual(["rgb(255, 245, 188)", "rgb(255, 245, 188)"]);
+    expect(rows[4]!.querySelector(".super-chat-amount")!.textContent).toBe("￥200");
+  });
+
+  it("keeps the available clock precision when the renderer has no absolute time", () => {
+    const page = fixture();
+    const first = page.items.querySelector("#first")!;
+    first.querySelector("#timestamp")!.remove();
+    Object.assign(first, { data: { id: "first", timestampText: { simpleText: "午後 1:02" } } });
+    page.items.querySelector("#own #timestamp")!.textContent = "12:03 AM";
+    page.items.insertAdjacentHTML("beforeend", superChatRow("tip", "@speaker", "￥500"));
+    page.items.querySelector("#tip #timestamp")!.textContent = "2:09:12 PM";
+    const list = document.createElement("ol");
+    const view = new ChatView(list, vi.fn());
+    view.render(page.ready().messages!);
+    expect(Array.from(list.querySelectorAll(".timestamp"), (time) => time.textContent)).toEqual([
+      "13:02",
+      "00:03",
+      "14:09:12",
+    ]);
+    page.items.querySelector("#own #timestamp")!.remove();
+    view.render(page.call().messages!);
+    expect(list.querySelector('[data-message-id="own"] .timestamp[hidden]')?.textContent).toBe("");
   });
 
   it("retains when a chat row first appeared even if its content became readable later", async () => {
