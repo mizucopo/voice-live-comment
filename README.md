@@ -29,7 +29,7 @@ Gemini Transcribe Live 1 または Grok STT を使う場合は API キーが必�
 - **Linux x86_64**　安定版の AppImage で「更新して再起動」を選ぶと、署名とバージョンを検証し、同じ場所のファイルを更新して再起動します。ファイル名は変わりません。
 - **Apple シリコンの Mac**　ZIP 版と Homebrew 版で「更新して再起動」を選ぶと、署名とバージョンを検証して更新します。
 
-Chrome 拡張機能版、Windows の旧インストーラー版または 4.1.0 未満の ZIP 版、macOS・Linux の 5.3.0 以前（Linux の旧 ZIP 版を含む）をお使いの方は、更新前に[旧版からの移行ガイド](docs/migration.md)をご確認ください。
+Chrome 拡張機能版、Windows の 5.0.0 未満（旧インストーラー版を含む）、macOS・Linux の 5.3.0 以前（Linux の旧 ZIP 版を含む）をお使いの方は、更新前に[旧版からの移行ガイド](docs/migration.md)をご確認ください。
 
 #### Mac での更新方法
 
