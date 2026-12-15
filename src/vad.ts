@@ -1,8 +1,8 @@
 import {
   DEFAULT_RECOGNITION_TARGET_DURATION_MS,
   DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
-  MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD,
   RecognitionVolumeGate,
+  UNGATED_SPEECH_THRESHOLD,
   calculateFrameDurationMs,
   calculateRms,
 } from "./recognition-volume-gate.js";
@@ -55,7 +55,7 @@ export class Vad {
     const gate = this.recognitionVolumeGate;
     if (threshold !== undefined) gate.setThreshold(threshold);
     const rms = calculateRms(pcmData);
-    const boundary = gate.isDisabled ? MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD : gate.threshold;
+    const boundary = gate.isDisabled ? UNGATED_SPEECH_THRESHOLD : gate.threshold;
     const isRecognitionTarget = gate.isDisabled
       ? rms >= boundary
       : gate.processRms(rms, calculateFrameDurationMs(pcmData));

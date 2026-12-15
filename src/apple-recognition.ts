@@ -6,8 +6,8 @@ import {
   DEFAULT_PCM_SAMPLE_RATE,
   DEFAULT_RECOGNITION_RESULT_WINDOW_MS,
   DEFAULT_RECOGNITION_TARGET_DURATION_MS,
-  MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD,
   RecognitionVolumeGate,
+  UNGATED_SPEECH_THRESHOLD,
 } from "./recognition-volume-gate.js";
 
 export type AppleModelStatus =
@@ -152,7 +152,7 @@ export async function openAppleRecognition({
       const previous = bypassed.at(-1);
       if (previous?.to === from) previous.to = to;
       else bypassed.push({ from, to });
-      if (rms >= MIN_ACTIVE_RECOGNITION_VOLUME_THRESHOLD) trackSpeech(from, to);
+      if (rms >= UNGATED_SPEECH_THRESHOLD) trackSpeech(from, to);
     } else if (volumeGate.processRms(rms, (to - from) * 1000, to * 1000)) {
       audible.push({ from, to });
       trackSpeech(from, to);

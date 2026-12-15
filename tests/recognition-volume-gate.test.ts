@@ -17,10 +17,23 @@ describe("recognition-volume-gate", () => {
       DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
     );
     expect(normalizeRecognitionVolumeThreshold(0)).toBe(0);
-    expect(normalizeRecognitionVolumeThreshold(0.001)).toBe(0.01);
+    expect(normalizeRecognitionVolumeThreshold(0.001)).toBe(0.001);
+    expect(normalizeRecognitionVolumeThreshold(0.023)).toBe(0.023);
     expect(normalizeRecognitionVolumeThreshold(0.205)).toBe(0.2);
     expect(formatRecognitionVolumeThreshold(0)).toBe("0.00");
-    expect(formatRecognitionVolumeThreshold(0.1)).toBe("0.10");
+    expect(formatRecognitionVolumeThreshold(0.01)).toBe("0.10");
+    expect(formatRecognitionVolumeThreshold(0.023)).toBe("0.23");
+    expect(formatRecognitionVolumeThreshold(0.2)).toBe("2.00");
+  });
+
+  it("認識中も次の入力から内部値の 0.001 の差を判定に使う", () => {
+    const gate = new RecognitionVolumeGate({ recognitionVolumeThreshold: 0.022 });
+    expect(gate.processRms(0.0225, 200)).toBe(true);
+    gate.setThreshold(0.023);
+    expect(gate.processRms(0.0225, 200)).toBe(false);
+    expect(gate.processRms(0.023, 200)).toBe(true);
+    gate.setThreshold(0.024);
+    expect(gate.processRms(0.023, 200)).toBe(false);
   });
 
   it("0なら認識音量ゲートを無効化する", () => {

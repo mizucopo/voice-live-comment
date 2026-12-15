@@ -110,6 +110,8 @@ describe("Vad", () => {
     const onSpeechStart = vi.fn();
     vad.onSpeechStart(onSpeechStart);
 
+    vad.processFrame(new Float32Array(480).fill(0.005));
+    expect(onSpeechStart).not.toHaveBeenCalled();
     vad.processFrame(new Float32Array(480).fill(0.05));
 
     expect(onSpeechStart).toHaveBeenCalled();
