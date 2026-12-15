@@ -36,6 +36,7 @@ type SettingsDialogHooks = {
     settings: Settings["recognition"] | undefined,
     blocked: boolean,
   ) => void;
+  onRecognitionLogChanged?: (enabled: boolean) => void;
   onBansChanged?: (settings: BanSettings) => void;
 };
 
@@ -98,6 +99,7 @@ export function initializeSettingsDialog({
   onOpen,
   onClose,
   onRecognitionOptionsChanged,
+  onRecognitionLogChanged,
   onBansChanged,
 }: SettingsDialogHooks): () => Promise<void> {
   const dialog = element<HTMLDialogElement>("settings-dialog");
@@ -113,6 +115,7 @@ export function initializeSettingsDialog({
   const credentialStatus = element("credential-status");
   const recognitionKeysStatus = element("recognition-keys-status");
   const recognitionStatus = element("recognition-settings-status");
+  const logToggle = element<HTMLInputElement>("showRecognitionLog");
   const detailFields = {
     language: element<HTMLInputElement>("language"),
     threshold: element<HTMLInputElement>("threshold"),
@@ -151,6 +154,7 @@ export function initializeSettingsDialog({
   let writes = Promise.resolve();
   let autosave: ReturnType<typeof setTimeout> | undefined;
   let saveProblems = 0;
+  let logRevision = 0;
   let scoreKeyEndpoint = "";
   let scoreKeyDraft: { endpoint: string; value: string } | undefined;
   const editedDetails = new Set<RecognitionDetail>();
@@ -327,6 +331,7 @@ export function initializeSettingsDialog({
     api.gemini.key.disabled =
       recognitionBlocked || api["gemini-live"].accepting || api.gemini.accepting;
     detailFields.dictionary.disabled = blocked;
+    logToggle.disabled = blocked;
 
     const activeScoreService = currentScoreService();
     const scoreBlocked = blocked || switchingEngine;
@@ -381,29 +386,29 @@ export function initializeSettingsDialog({
     render();
   }
 
-  function recognitionConfig(): RecognitionSettings {
-    const { language, threshold, wordBoost, dictionary, geminiKey, grokKey } = settings.recognition;
-    return { language, threshold, wordBoost, dictionary, geminiKey, grokKey };
-  }
-
   function queueRecognitionSave(draft: Partial<RecognitionSettings>, keys: boolean): void {
+    const revision = logRevision;
     void write(async () => {
       let failed = false;
-      const previous = recognitionConfig();
+      const previous = settings.recognition;
       try {
         if (
           Object.entries(draft).some(
             ([key, value]) => previous[key as keyof RecognitionSettings] !== value,
           )
         ) {
-          const { language, threshold, wordBoost, dictionary } = previous;
+          const { language, threshold, wordBoost, dictionary, showRecognitionLog } = previous;
           settings = await saveRecognitionSettings(
-            { language, threshold, wordBoost, dictionary, ...draft },
+            { language, threshold, wordBoost, dictionary, showRecognitionLog, ...draft },
             keys,
           );
         }
       } catch {
         failed = true;
+        if (draft.showRecognitionLog !== undefined && revision === logRevision) {
+          logToggle.checked = previous.showRecognitionLog;
+          onRecognitionLogChanged?.(logToggle.checked);
+        }
       }
       reportSave(
         keys ? recognitionKeysStatus : recognitionStatus,
@@ -646,6 +651,12 @@ export function initializeSettingsDialog({
       scheduleAutosave();
     });
   }
+  logToggle.addEventListener("change", () => {
+    if (logToggle.disabled) return;
+    logRevision++;
+    onRecognitionLogChanged?.(logToggle.checked);
+    queueRecognitionSave({ showRecognitionLog: logToggle.checked }, false);
+  });
   for (const service of services) {
     const field = api[service];
     if (service !== "gemini")
@@ -832,6 +843,7 @@ export function initializeSettingsDialog({
       }
       api.gemini.key.value = settings.recognition.geminiKey;
       api.grok.key.value = settings.recognition.grokKey;
+      logToggle.checked = settings.recognition.showRecognitionLog;
       showScoreConnection();
       scoreCriteria.value = settings.score.criteria;
       ready = true;

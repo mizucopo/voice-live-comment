@@ -1,8 +1,25 @@
 import type { BannedUser } from "./app-settings.js";
 import type { ChatMessage } from "./chat-readout.js";
+import { formatLocalTime } from "./local-time.js";
 
 type OpenBanDialog = (user: BannedUser, messageId: string, comment: string) => void;
-const chatTime = new Intl.DateTimeFormat("ja-JP", { hour: "2-digit", minute: "2-digit" });
+
+function chatTime({ postedAt, timestamp }: ChatMessage): string {
+  if (postedAt !== undefined) return formatLocalTime(new Date(postedAt));
+
+  // YouTube's localized clock label may only have minute precision.
+  const match = /^(?:(午前|午後)\s*)?(\d{1,2}):([0-5]\d(?::[0-5]\d)?)(?:\s*(am|pm))?$/iu.exec(
+    timestamp ?? "",
+  );
+  if (!match) return "";
+  const [, prefix, hours, rest, suffix] = match;
+  let hour = Number(hours);
+  if (prefix || suffix) {
+    if ((prefix && suffix) || hour > 12 || (suffix && hour === 0)) return "";
+    hour = (hour % 12) + (prefix === "午後" || suffix?.toLowerCase() === "pm" ? 12 : 0);
+  }
+  return hour < 24 ? `${String(hour).padStart(2, "0")}:${rest}` : "";
+}
 
 function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: OpenBanDialog) {
   const element = document.createElement("li");
@@ -59,9 +76,7 @@ function createRow(list: HTMLOListElement, initial: ChatMessage, openBanDialog: 
     element.classList.toggle("super-chat", Boolean(next.superChatAmount));
     avatar.textContent = next.own ? "自" : (Array.from(next.author)[0] ?? "―");
     author.textContent = next.own ? `自分 · ${next.author}` : next.author;
-    time.textContent =
-      next.timestamp ||
-      (next.superChatAmount && next.postedAt ? chatTime.format(next.postedAt) : "");
+    time.textContent = chatTime(next);
     time.hidden = !time.textContent;
     amount.textContent = next.superChatAmount ?? "";
     amount.hidden = !next.superChatAmount;

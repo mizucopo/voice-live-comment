@@ -14,6 +14,7 @@ export type RecognitionSettings = {
   threshold: string;
   wordBoost: string;
   dictionary: string;
+  showRecognitionLog: boolean;
   geminiKey: string;
   grokKey: string;
 };
@@ -89,6 +90,7 @@ export function defaultSettings(): Settings {
       threshold: String(DEFAULT_RECOGNITION_VOLUME_THRESHOLD),
       wordBoost: "",
       dictionary: "",
+      showRecognitionLog: false,
       geminiKey: "",
       grokKey: "",
       geminiLiveVerification: null,

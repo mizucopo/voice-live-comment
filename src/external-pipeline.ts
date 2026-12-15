@@ -7,6 +7,7 @@ import {
 } from "./recognition-volume-gate.js";
 import type { AudioCaptureOptions, RecordingFormat } from "./audio-capture.js";
 import type { SttProvider } from "./stt/stt-provider.js";
+import type { ReportProgress } from "./recognition-log.js";
 
 const MAX_SEGMENT_DURATION_MS = 30_000;
 const MAX_PENDING_SEGMENTS = 4;
@@ -37,6 +38,7 @@ export type ExternalPipelineOptions = {
   recognitionVolumeThreshold?: number;
   readVolumeThreshold?: () => number;
   signal?: AbortSignal;
+  onProgress?: ReportProgress | undefined;
   openInput?: AudioCaptureOptions["openInput"];
 };
 
@@ -48,6 +50,7 @@ export async function createExternalPipeline(
     recognitionVolumeThreshold = DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
     readVolumeThreshold,
     signal,
+    onProgress,
     openInput,
   }: ExternalPipelineOptions = {},
 ): Promise<{ stop: () => Promise<void> }> {
@@ -67,8 +70,12 @@ export async function createExternalPipeline(
     const blob = audioCapture.stopRecording();
     audioCapture.markPreRollBoundary?.();
     segmentDurationMs = null;
-    if (blob.size === 0) return;
+    if (blob.size === 0) {
+      onProgress?.("noAudio");
+      return;
+    }
     if (pendingSegments >= MAX_PENDING_SEGMENTS) {
+      onProgress?.("skipped");
       provider.emitError(
         new Error("音声認識の処理が追いつかなかったため、今回の発話をスキップしました。"),
       );
@@ -108,6 +115,7 @@ export async function createExternalPipeline(
     });
     vad.onSpeechStart(() => {
       if (!isStopped && !signal?.aborted) {
+        onProgress?.("detected");
         audioCapture.startRecording({ preRollMs: recognitionTargetDurationMs });
         segmentDurationMs = recognitionTargetDurationMs;
       }

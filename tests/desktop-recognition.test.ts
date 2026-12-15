@@ -24,6 +24,7 @@ function voiceFrame(amplitude: number): Float32Array<ArrayBuffer> {
 function createSession() {
   const callbacks = {
     onStateChange: vi.fn(),
+    onProgress: vi.fn(),
     onLevel: vi.fn<(levels: MicrophoneLevels) => void>(),
     onMicrophoneState: vi.fn(),
     onResult: vi.fn(),
@@ -105,10 +106,17 @@ describe("DesktopRecognition", () => {
 
     await speak();
     expect(fetchClient).not.toHaveBeenCalled();
+    expect(callbacks.onProgress).not.toHaveBeenCalled();
     threshold = 0.05;
     await speak();
     expect(callbacks.onLevel.mock.calls.some(([levels]) => levels.recognition > 0.1)).toBe(true);
     expect(callbacks.onResult).toHaveBeenCalledExactlyOnceWith("こんにちは");
+    expect(callbacks.onProgress.mock.calls).toEqual([
+      ["detected"],
+      ["sending"],
+      ["sent"],
+      ["received"],
+    ]);
     expect(recognition.state).toBe("listening");
 
     threshold = 0.2;
@@ -127,6 +135,7 @@ describe("DesktopRecognition", () => {
 
     respond(Response.json({ text: "停止後に返った文字" }));
     await vi.advanceTimersByTimeAsync(0);
+    expect(callbacks.onProgress).toHaveBeenLastCalledWith("late");
     expect(callbacks.onResult).toHaveBeenCalledExactlyOnceWith("こんにちは");
     const cachedLevels = callbacks.onLevel.mock.calls.length;
     await speak();
@@ -159,6 +168,7 @@ describe("DesktopRecognition", () => {
     };
 
     await speak();
+    expect(callbacks.onProgress.mock.calls).toEqual([["detected"], ["sending"], ["sent"]]);
     await speak();
     expect(fetchClient).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(20_000);
@@ -167,6 +177,25 @@ describe("DesktopRecognition", () => {
       new Error("音声認識サービスの応答がタイムアウトしました。"),
     );
     expect(callbacks.onResult).toHaveBeenCalledExactlyOnceWith("次の発話");
+    expect(callbacks.onProgress.mock.calls.slice(-4)).toEqual([
+      ["timeout"],
+      ["sending"],
+      ["sent"],
+      ["received"],
+    ]);
+    callbacks.onProgress.mockClear();
+    fetchClient.mockRejectedValueOnce(new Error("準備失敗 example-key"));
+    await speak();
+    expect(callbacks.onProgress.mock.calls).toEqual([["detected"], ["sending"], ["failed"]]);
+    callbacks.onProgress.mockClear();
+    fetchClient.mockResolvedValueOnce(Response.json({ text: "" }));
+    await speak();
+    expect(callbacks.onProgress.mock.calls).toEqual([
+      ["detected"],
+      ["sending"],
+      ["sent"],
+      ["empty"],
+    ]);
     expect(recognition.state).toBe("listening");
     await recognition.close();
   });
@@ -451,11 +480,13 @@ describe("Gemini Transcribe Live 1", () => {
     await live.play(0.2, 6);
     await live.end();
     expect(live.sessions).toHaveLength(0);
+    expect(live.callbacks.onProgress).not.toHaveBeenCalled();
 
     threshold = 0.05;
     await live.play(0.2, 5);
     expect(live.types()[0]).toBe("activityStart");
     expect(live.types()).toContain("audio");
+    expect(live.callbacks.onProgress.mock.calls).toEqual([["detected"], ["sent"]]);
     const voicedBytes = live.rawBytes();
     await live.play(0, 20);
     expect(live.rawBytes()).toBe(voicedBytes);
@@ -467,6 +498,7 @@ describe("Gemini Transcribe Live 1", () => {
 
     await live.final("ヤグラに乗ります。");
     await live.final("ヤグラに乗ります。");
+    expect(live.callbacks.onProgress.mock.calls).toEqual([["detected"], ["sent"], ["received"]]);
     await live.play(0, 40);
     expect(live.rawBytes()).toBe(voicedBytes);
 
@@ -496,6 +528,7 @@ describe("Gemini Transcribe Live 1", () => {
     await live.final("左の坂に行きます。ナメロウ金属です。");
     await live.play(0.2, 5);
     await live.final("区間終了前の文。", 1, false);
+    expect(live.callbacks.onProgress).toHaveBeenLastCalledWith("early");
     await live.end();
     await live.final("区間終了前の文。続き。");
     await say();
@@ -528,6 +561,7 @@ describe("Gemini Transcribe Live 1", () => {
     live.sessions[0]?.emit({ type: "turnComplete", afterActivityEnd: true });
     await vi.advanceTimersByTimeAsync(3000);
     expect(live.closed).toEqual([live.sessions[0]?.id]);
+    expect(live.callbacks.onProgress).toHaveBeenLastCalledWith("empty");
     expect(live.callbacks.onResult).toHaveBeenCalledOnce();
 
     await say();
@@ -553,6 +587,7 @@ describe("Gemini Transcribe Live 1", () => {
     await say();
     const second = live.sessions[1]?.id;
     await live.final("前の接続からの遅延応答。", 0);
+    expect(live.callbacks.onProgress).toHaveBeenLastCalledWith("stale");
     await live.final("張り直し後の発話。");
     await vi.advanceTimersByTimeAsync(60_000);
     await say();
@@ -611,6 +646,25 @@ describe("Gemini Transcribe Live 1", () => {
       "送信前の接続切れから復帰しました。",
     );
     expect(live.callbacks.onError).not.toHaveBeenCalled();
+    await live.recognition.close();
+  });
+
+  it("接続・開始のみでは送信と数えず、PCM送信後の応答待ちだけをタイムアウトにする", async () => {
+    const live = await startLive();
+    live.interruptSend(() => "notSent");
+    await live.play(0.2, 6);
+    await live.end();
+    expect(live.callbacks.onProgress.mock.calls).toEqual([["detected"], ["failed"]]);
+    live.interruptSend(() => undefined);
+    await live.play(0.2, 6);
+    await live.end();
+    expect(live.callbacks.onProgress).toHaveBeenLastCalledWith("sent");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(live.callbacks.onProgress).toHaveBeenLastCalledWith("timeout");
+    await live.recognition.stop();
+    await live.final("遅れた確定結果");
+    expect(live.callbacks.onProgress).toHaveBeenLastCalledWith("late");
+    expect(live.callbacks.onResult).not.toHaveBeenCalled();
     await live.recognition.close();
   });
 
