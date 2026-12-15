@@ -839,28 +839,21 @@ impl SettingsData {
         }
     }
 
-    fn save_recognition_log(
-        &mut self,
-        path: &Path,
-        vault: &impl Vault,
-        enabled: bool,
-    ) -> Result<Snapshot, String> {
-        let mut preferences = self.preferences()?.clone();
-        preferences.recognition.show_recognition_log = enabled;
-        self.commit(path, vault, preferences, self.credential_values())
-    }
-
     fn save_recognition_threshold(
         &mut self,
         path: &Path,
         vault: &impl Vault,
-        hundredths: u8,
+        thousandths: u8,
     ) -> Result<Snapshot, String> {
-        if hundredths > 20 {
-            return Err("認識音量しきい値の範囲は 0〜0.20 です。".into());
+        if thousandths > 200 {
+            return Err("認識音量しきい値の範囲は 0.00〜2.00 です。".into());
         }
         let mut preferences = self.preferences()?.clone();
-        preferences.recognition.threshold = format!("0.{hundredths:02}");
+        preferences.recognition.threshold = if thousandths.is_multiple_of(10) {
+            format!("0.{:02}", thousandths / 10)
+        } else {
+            format!("0.{thousandths:03}")
+        };
         self.commit(path, vault, preferences, self.credential_values())
     }
 
@@ -1178,26 +1171,13 @@ pub async fn save_recognition_settings(
 }
 
 #[tauri::command]
-pub async fn save_recognition_log(
-    window: WebviewWindow,
-    state: State<'_, Arc<Settings>>,
-    enabled: bool,
-) -> Result<(), String> {
-    update(window, state, move |data, path, vault| {
-        data.save_recognition_log(path, vault, enabled)
-    })
-    .await
-    .map(|_| ())
-}
-
-#[tauri::command]
 pub async fn save_recognition_threshold(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
-    hundredths: u8,
+    thousandths: u8,
 ) -> Result<(), String> {
     update(window, state, move |data, path, vault| {
-        data.save_recognition_threshold(path, vault, hundredths)
+        data.save_recognition_threshold(path, vault, thousandths)
     })
     .await
     .map(|_| ())
@@ -2099,7 +2079,11 @@ mod tests {
         let mut fixture = Fixture::new();
         let initial = fixture.data.snapshot().unwrap();
         assert!(!initial.recognition.values.show_recognition_log);
-        fs::write(&fixture.path, r#"{"recognition":{"language":"en-US"}}"#).unwrap();
+        fs::write(
+            &fixture.path,
+            r#"{"recognition":{"language":"en-US","threshold":"0.01"}}"#,
+        )
+        .unwrap();
         let mut restored = fixture.restart().recognition.values;
         assert!(!restored.show_recognition_log);
 
@@ -2118,20 +2102,8 @@ mod tests {
             restored = fixture.restart().recognition.values;
             assert_eq!(restored.show_recognition_log, enabled);
             assert_eq!(restored.language, "en-US");
+            assert_eq!(restored.threshold, "0.01");
         }
-        fixture.data.recognition_active = true;
-        fixture
-            .data
-            .save_recognition_threshold(&fixture.path, &fixture.vault, 17)
-            .unwrap();
-        fixture
-            .data
-            .save_recognition_log(&fixture.path, &fixture.vault, true)
-            .unwrap();
-        let values = fixture.restart().recognition.values;
-        assert!(values.show_recognition_log);
-        assert_eq!(values.threshold, "0.17");
-        assert_eq!(values.language, "en-US");
     }
 
     #[test]
@@ -2139,34 +2111,41 @@ mod tests {
         let mut fixture = Fixture::new();
         let mut initial = recognition("gemini-key", "grok-key");
         initial.values.language = "en-US".into();
+        initial.values.show_recognition_log = true;
         fixture
             .data
             .save_recognition(&fixture.path, &fixture.vault, initial, true)
             .unwrap();
+        for (thousandths, expected) in [(0, "0.00"), (1, "0.001"), (200, "0.20"), (23, "0.023")] {
+            fixture.data.recognition_active = true;
+            let saved = fixture
+                .data
+                .save_recognition_threshold(&fixture.path, &fixture.vault, thousandths)
+                .unwrap();
+            assert!(saved.recognition_active);
+            let restored = fixture.restart().recognition;
+            assert_eq!(restored.values.threshold, expected);
+            assert_eq!(restored.values.language, "en-US");
+            assert!(restored.values.show_recognition_log);
+            assert_eq!(restored.gemini_key, "gemini-key");
+        }
         fixture.data.recognition_active = true;
-        let saved = fixture
-            .data
-            .save_recognition_threshold(&fixture.path, &fixture.vault, 0)
-            .unwrap();
-        assert!(saved.recognition_active);
-        assert_eq!(saved.recognition.values.threshold, "0.00");
-        assert_eq!(saved.recognition.values.language, "en-US");
-        assert_eq!(saved.recognition.gemini_key, "gemini-key");
         assert!(
             fixture
                 .data
-                .save_recognition_threshold(&fixture.path, &fixture.vault, 21)
+                .save_recognition_threshold(&fixture.path, &fixture.vault, 201)
                 .is_err()
         );
         let mut changed = recognition("gemini-key", "grok-key");
-        changed.values.threshold = "0.00".into();
+        changed.values = fixture.data.snapshot().unwrap().recognition.values;
+        changed.values.threshold = "0.024".into();
         assert!(
             fixture
                 .data
                 .save_recognition(&fixture.path, &fixture.vault, changed, true)
                 .is_err()
         );
-        assert_eq!(fixture.restart().recognition.values.threshold, "0.00");
+        assert_eq!(fixture.restart().recognition.values.threshold, "0.023");
     }
 
     #[test]

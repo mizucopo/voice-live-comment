@@ -2,6 +2,7 @@ import {
   formatRecognitionVolumeThreshold,
   normalizeRecognitionVolumeThreshold,
   RECOGNITION_VOLUME_THRESHOLD_STEP,
+  thresholdFromDisplay,
 } from "./recognition-volume-gate.js";
 
 const METER_DISPLAY_GAIN = 100;
@@ -25,7 +26,8 @@ export class RecognitionThresholdSlider {
     private readonly status: HTMLElement,
     private readonly save: (value: number) => Promise<unknown>,
   ) {
-    this.setValue(this.input.value);
+    this.saved = this.committed = this.value;
+    this.render();
     input.addEventListener("input", () => this.render());
     input.addEventListener("change", () => {
       if (!this.drag) this.commit();
@@ -45,7 +47,7 @@ export class RecognitionThresholdSlider {
   }
 
   get value(): number {
-    return this.input.valueAsNumber;
+    return thresholdFromDisplay(this.input.valueAsNumber);
   }
 
   setValue(value: string): void {
@@ -60,17 +62,17 @@ export class RecognitionThresholdSlider {
   }
 
   private showValue(value: number): void {
-    this.input.valueAsNumber = value;
+    this.input.value = formatRecognitionVolumeThreshold(value);
     this.render();
   }
 
   private render(): void {
-    const formatted = formatRecognitionVolumeThreshold(this.value);
-    const text = this.value === 0 ? "0.00（無効）" : formatted;
+    const value = this.value;
+    const text = value === 0 ? "0.00（無効）" : this.input.valueAsNumber.toFixed(2);
     this.input.setAttribute("aria-valuetext", text);
-    this.marker.style.insetInlineStart = `${String(meterLevel(this.value) * 100)}%`;
-    this.marker.dataset.value = `しきい値 ${text}`;
-    this.marker.dataset.disabled = String(this.value === 0);
+    this.marker.style.setProperty("--threshold-position", `${String(meterLevel(value) * 100)}%`);
+    this.marker.dataset.value = text;
+    this.marker.dataset.disabled = String(value === 0);
   }
 
   private beginDrag(event: PointerEvent): void {
@@ -93,7 +95,7 @@ export class RecognitionThresholdSlider {
     const rms = Math.expm1(position * METER_DISPLAY_SCALE) / METER_DISPLAY_GAIN;
     const snapped =
       Math.round(rms / RECOGNITION_VOLUME_THRESHOLD_STEP) * RECOGNITION_VOLUME_THRESHOLD_STEP;
-    this.showValue(normalizeRecognitionVolumeThreshold(snapped));
+    this.showValue(snapped);
   }
 
   private endDrag(): void {

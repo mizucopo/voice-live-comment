@@ -62,14 +62,7 @@
         </section>
 
         <section class="voice" aria-labelledby="voice-heading">
-          <div class="voice-heading">
-            <h2 id="voice-heading">音声入力</h2>
-            <label class="switch">
-              <input id="toggle-recognition-log" type="checkbox" role="switch" disabled />
-              認識ログ
-            </label>
-          </div>
-          <p id="recognition-log-error" class="error" role="status" hidden></p>
+          <h2 id="voice-heading">音声入力</h2>
           <div class="voice-settings">
             <label for="microphone">マイク</label>
             <div class="mic-controls">
@@ -102,9 +95,9 @@
                   id="recognition-threshold"
                   type="range"
                   min="0"
-                  max="0.20"
+                  max="2.00"
                   step="0.01"
-                  value="0.05"
+                  value="0.50"
                   aria-label="認識音量しきい値"
                   disabled
                 />
@@ -487,11 +480,11 @@
                     >!</span
                   >
                   <span id="threshold-help" class="tooltip" role="tooltip"
-                    >0 にすると音量による除外なし</span
+                    >0.00〜2.00 の範囲で 0.01 刻み。0.00 にすると音量による除外なし</span
                   >
                 </span>
               </div>
-              <input id="threshold" type="number" min="0" max="0.20" step="0.01" />
+              <input id="threshold" type="number" min="0" max="2.00" step="0.01" />
             </div>
             <div id="language-field" class="settings-field" hidden>
               <label for="language">言語コード</label>

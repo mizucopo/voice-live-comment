@@ -121,16 +121,13 @@ const recognitionThreshold = new RecognitionThresholdSlider(
   element("#recognition-threshold-status"),
   async (threshold) => {
     if (isTauri()) {
-      await invoke("save_recognition_threshold", { hundredths: Math.round(threshold * 100) });
+      await invoke("save_recognition_threshold", { thousandths: Math.round(threshold * 1000) });
     }
   },
 );
 const microphoneStatus = element("#microphone-status");
 const recognitionStatus = element("#recognition-status");
 const recognitionLog = new RecognitionLog(element("#recognition-log"));
-const logToggle = element<HTMLInputElement>("#toggle-recognition-log");
-const logError = element("#recognition-log-error");
-let savingLogPreference: Promise<void> | undefined;
 const recognitionButton = element<HTMLButtonElement>("#toggle-recognition");
 const recognitionStartControl = element("#recognition-start-control");
 const recognitionStartHelp = element("#recognition-start-help");
@@ -321,7 +318,6 @@ const offerAppUpdate = isTauri()
         !connection &&
         !changingAccount &&
         !pendingSend &&
-        !savingLogPreference &&
         !initializingSettings &&
         !acquiringRecognitionSettings &&
         !recognitionSettingsLocked &&
@@ -365,39 +361,11 @@ function activeSpeechMode(): SpeechMode {
   return settingsActivity ? "off" : speechMode;
 }
 
-function displayRecognitionLog(enabled: boolean): void {
-  recognitionLog.setEnabled(enabled);
-  logToggle.checked = enabled;
-  showMessage(logError);
-}
-
-// The full settings dialog pauses recognition. This switch must work mid-utterance
-// without writing back a stale threshold, dictionary or API configuration.
-logToggle.addEventListener("change", () => {
-  if (logToggle.disabled || settingsActivity) return;
-  const enabled = logToggle.checked;
-  displayRecognitionLog(enabled);
-  logToggle.disabled = true;
-  savingLogPreference = invoke<void>("save_recognition_log", { enabled })
-    .then(() => {
-      appSettings.recognition.showRecognitionLog = enabled;
-    })
-    .catch(() => {
-      displayRecognitionLog(appSettings.recognition.showRecognitionLog);
-      showMessage(logError, "認識ログの表示設定を保存できませんでした。");
-    })
-    .finally(() => {
-      savingLogPreference = undefined;
-      logToggle.disabled = acquiringRecognitionSettings;
-      offerAppUpdate();
-    });
-});
-
 function applySettings(next: Settings): void {
   const previous = appSettings.score;
   const wasEnabled = scoringEnabled();
   appSettings = next;
-  displayRecognitionLog(next.recognition.showRecognitionLog);
+  recognitionLog.setEnabled(next.recognition.showRecognitionLog);
   const current = next.score;
   const enabled = scoringEnabled();
   if (
@@ -1245,8 +1213,6 @@ function restoreProvider(): void {
 
 function updateRecognitionControls(): void {
   const idle = recognition.state === "idle";
-  logToggle.disabled =
-    !isTauri() || initializingSettings || acquiringRecognitionSettings || !!savingLogPreference;
   microphone.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
   provider.disabled = !idle || acquiringRecognitionSettings || providerEditingBlocked;
   refreshMics.disabled = !idle || acquiringRecognitionSettings || refreshingMicrophones;
@@ -1386,7 +1352,6 @@ async function startRecognition(): Promise<void> {
     let current = appSettings.recognition;
     if (isTauri()) {
       await releasingRecognitionSettings;
-      await savingLogPreference;
       if (settingsActivity) return;
       const locked = await invoke<Settings>("set_recognition_active", { active: true });
       recognitionSettingsLocked = true;
@@ -1435,7 +1400,6 @@ async function pauseForSettings(): Promise<void> {
   }
   await pendingRecognitionStart;
   await releasingRecognitionSettings;
-  await savingLogPreference;
   await settingsReady;
   await savedThreshold;
 }
@@ -1467,7 +1431,7 @@ logoutButton.addEventListener("click", () => void logout());
 const openSettings = initializeSettingsDialog({
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
-  onRecognitionLogChanged: displayRecognitionLog,
+  onRecognitionLogChanged: (enabled) => recognitionLog.setEnabled(enabled),
   onRecognitionOptionsChanged: (settings, blocked) => {
     dialogRecognitionSettings = settings;
     providerEditingBlocked = blocked;
