@@ -261,9 +261,7 @@
       authorAvatarMatchesChannel: authorAvatarMatchesChannel || undefined,
       text,
       superChatAmount,
-      timestamp:
-        label(row.querySelector("#timestamp")) ||
-        (isSuperChat ? simpleText(data?.timestampText) : ""),
+      timestamp: label(row.querySelector("#timestamp")) || simpleText(data?.timestampText),
       postedAt: readPostedAt(data?.timestampUsec),
       own,
       ownershipKnown,

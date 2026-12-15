@@ -6,6 +6,7 @@ import type { OpenMicrophoneInput } from "./microphone-input.js";
 import type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
 import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
 import { GrokSttProvider } from "./stt/grok-stt-provider.js";
+import type { ReportProgress } from "./recognition-log.js";
 
 export type { MicrophoneLevels, MicrophoneState } from "./microphone-monitor.js";
 
@@ -25,6 +26,7 @@ type RecognitionCallbacks = {
   onLevel: (levels: MicrophoneLevels) => void;
   onMicrophoneState: (state: MicrophoneState) => void;
   onResult: (text: string) => void;
+  onProgress?: ReportProgress;
   onError: (error: Error) => void;
 };
 
@@ -51,7 +53,11 @@ function microphoneError(error: unknown): Error {
 
 const REQUEST_TIMEOUT_MS = 20_000;
 
-function fetchSpeech(fetchClient: typeof fetch, session: AbortSignal): typeof fetch {
+function fetchSpeech(
+  fetchClient: typeof fetch,
+  session: AbortSignal,
+  onProgress?: ReportProgress,
+): typeof fetch {
   return async (url, options) => {
     session.throwIfAborted();
     const request = new AbortController();
@@ -68,8 +74,13 @@ function fetchSpeech(fetchClient: typeof fetch, session: AbortSignal): typeof fe
     session.addEventListener("abort", stopRequest, { once: true });
     try {
       const responseWithBody = async () => {
-        const response = await fetchClient(url, { ...options, signal: request.signal });
+        const pending = fetchClient(url, { ...options, signal: request.signal });
+        onProgress?.("sending");
+        const response = await pending;
+        // The HTTP plugin can reject during request preparation, before dispatch.
+        if (!request.signal.aborted) onProgress?.("sent");
         const body = response.body ? await response.arrayBuffer() : null;
+        if (session.aborted) onProgress?.("late");
         return new Response(body, response);
       };
       return await Promise.race([responseWithBody(), aborted]);
@@ -93,6 +104,7 @@ export class DesktopRecognition {
     this.microphone = new MicrophoneMonitor(callbacks.onLevel, callbacks.onMicrophoneState, () => {
       if (this.session && !this.session.controller.signal.aborted) {
         void this.stop().catch(() => undefined);
+        this.callbacks.onProgress?.("failed");
         this.callbacks.onError(new Error("マイクとの接続が切れました。"));
       }
     });
@@ -127,6 +139,7 @@ export class DesktopRecognition {
     const apiKey = settings.apiKey.trim();
     if (settings.provider !== "apple" && !apiKey) {
       const service = settings.provider === "gemini-live" ? "Gemini" : "xAI";
+      this.callbacks.onProgress?.("failed");
       this.callbacks.onError(new Error(`${service}のAPIキーを入力してください。`));
       return;
     }
@@ -177,8 +190,10 @@ export class DesktopRecognition {
               readVolumeThreshold:
                 readVolumeThreshold ?? (() => DEFAULT_RECOGNITION_VOLUME_THRESHOLD),
               signal,
+              onProgress: this.callbacks.onProgress,
               onResult: (text) => this.callbacks.onResult(text),
               onError: (error) => {
+                this.callbacks.onProgress?.("failed");
                 void this.stop().catch((stopError: unknown) => {
                   this.callbacks.onError(microphoneError(stopError));
                 });
@@ -192,6 +207,7 @@ export class DesktopRecognition {
       if (!signal.aborted) {
         this.session = null;
         this.setState("idle");
+        this.callbacks.onProgress?.("failed");
         this.callbacks.onError(microphoneError(error));
       }
       return null;
@@ -209,6 +225,7 @@ export class DesktopRecognition {
     signal: AbortSignal,
     openInput: OpenMicrophoneInput,
   ): Promise<RecognitionPipeline> {
+    const { onProgress } = this.callbacks;
     const onResult = (text: string) => {
       if (!signal.aborted) this.callbacks.onResult(text);
     };
@@ -223,17 +240,26 @@ export class DesktopRecognition {
         openInput,
         signal,
         readVolumeThreshold,
+        onProgress,
         onResult,
         onError,
       });
     }
-    const fetchClient = fetchSpeech(this.fetchClient, signal);
-    const provider = new GrokSttProvider(apiKey, language, boostPhrases, fetchClient, signal);
+    const fetchClient = fetchSpeech(this.fetchClient, signal, onProgress);
+    const provider = new GrokSttProvider(
+      apiKey,
+      language,
+      boostPhrases,
+      fetchClient,
+      signal,
+      onProgress,
+    );
     provider.onResult(onResult);
     provider.onError(onError);
     return createExternalPipeline(provider, {
       openInput,
       signal,
+      onProgress,
       ...(readVolumeThreshold ? { readVolumeThreshold } : {}),
     });
   }

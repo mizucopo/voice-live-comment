@@ -39,10 +39,18 @@ it("uses the selected microphone without a key and forwards only audible final r
     return undefined;
   });
   const onResult = vi.fn();
+  const onProgress = vi.fn();
   const onError = vi.fn();
   const cloud = vi.fn<typeof fetch>();
   const recognition = new DesktopRecognition(
-    { onResult, onError, onStateChange: vi.fn(), onLevel: vi.fn(), onMicrophoneState: vi.fn() },
+    {
+      onResult,
+      onProgress,
+      onError,
+      onStateChange: vi.fn(),
+      onLevel: vi.fn(),
+      onMicrophoneState: vi.fn(),
+    },
     cloud,
   );
 
@@ -66,9 +74,12 @@ it("uses the selected microphone without a key and forwards only audible final r
     });
   };
   emitFrame(0.001);
+  expect(onProgress).not.toHaveBeenCalled();
   threshold = 0;
   channel?.notify({ type: "final", text: "小さい声", from: 0, to: 0.08 });
   expect(onResult).not.toHaveBeenCalled();
+  expect(onProgress.mock.calls).toEqual([["received", false], ["filtered"]]);
+  onProgress.mockClear();
   threshold = 0.05;
   emitFrame(0.4);
   emitFrame(0.4);
@@ -76,6 +87,7 @@ it("uses the selected microphone without a key and forwards only audible final r
   channel?.notify({ type: "partial", text: "暫定結果", from: 0.08, to: 0.34 });
   channel?.notify({ type: "final", text: "確定結果", from: 0.08, to: 0.34 });
   expect(onResult.mock.calls).toEqual([["確定結果"]]);
+  expect(onProgress.mock.calls).toEqual([["detected"], ["local"], ["received", false]]);
 
   threshold = 0.2;
   emitFrame(0.18);
@@ -120,6 +132,8 @@ it("uses the selected microphone without a key and forwards only audible final r
   await recognition.start(settings);
   expect(mockGetUserMedia).toHaveBeenCalledOnce();
   first?.notify({ type: "final", text: "停止後の結果", from: 0.08, to: 0.34 });
+  expect(onProgress).toHaveBeenLastCalledWith("late");
+  expect(onProgress).not.toHaveBeenCalledWith("sent");
   expect(onResult).toHaveBeenCalledTimes(4);
   expect(onError).not.toHaveBeenCalled();
   await recognition.close();
@@ -190,4 +204,65 @@ it("sends an upsampled Web Audio frame as bounded ordered PCM chunks", async () 
   });
   await recognition.close();
   audioContext.mockRestore();
+});
+
+it("ローカルの無音を送信と数えず、確定結果の待機が終わった後も遅延結果を取り込む", async () => {
+  vi.useFakeTimers();
+  const processor = new MockAudioContext().createScriptProcessor(4096, 1, 1);
+  vi.spyOn(MockAudioContext.prototype, "createScriptProcessor").mockReturnValue(processor);
+  const track = { addEventListener: vi.fn(), stop: vi.fn() };
+  mockGetUserMedia.mockResolvedValue({ getTracks: () => [track], getAudioTracks: () => [track] });
+  let channel!: Events;
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "apple_start") {
+      channel = args?.events as Events;
+      channel.notify({ type: "ready" });
+      return 1;
+    }
+  });
+  const onResult = vi.fn();
+  const onProgress = vi.fn();
+  const recognition = new DesktopRecognition({
+    onProgress,
+    onResult,
+    onStateChange: vi.fn(),
+    onError: vi.fn(),
+    onLevel: vi.fn(),
+    onMicrophoneState: vi.fn(),
+  });
+  const frame = (volume: number) =>
+    processor.onaudioprocess?.({
+      inputBuffer: {
+        getChannelData: () =>
+          Float32Array.from({ length: 4096 }, (_, i) => volume * Math.sin((2 * Math.PI * i) / 64)),
+      },
+    });
+  try {
+    await recognition.start({ ...settings, readVolumeThreshold: () => 0 });
+    frame(0);
+    frame(0);
+    expect(onProgress).not.toHaveBeenCalled();
+    frame(0.3);
+    frame(0.3);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onProgress.mock.calls).toEqual([["detected"], ["local"], ["timeout"]]);
+    channel.notify({ type: "final", text: "遅延結果", from: 0.2, to: 0.3 });
+    expect(onResult).toHaveBeenCalledExactlyOnceWith("遅延結果");
+    frame(0.3);
+    channel.notify({ type: "final", text: "", from: 0.31, to: 0.42 });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onProgress).toHaveBeenLastCalledWith("empty", false);
+    expect(onResult).toHaveBeenCalledOnce();
+    frame(0.3);
+    for (let i = 0; i < 6; i++) frame(0);
+    frame(0.3);
+    channel.notify({ type: "final", text: "直前の発話", from: 0.43, to: 0.51 });
+    expect(onProgress).toHaveBeenLastCalledWith("received", true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onProgress).toHaveBeenLastCalledWith("timeout");
+    expect(recognition.state).toBe("listening");
+  } finally {
+    await recognition.close();
+    vi.useRealTimers();
+  }
 });
