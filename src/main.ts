@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
@@ -1425,6 +1426,10 @@ window.addEventListener(
 );
 
 if (isTauri()) {
+  const settingsVersion = element("#settings-version");
+  void getVersion()
+    .then((version) => showMessage(settingsVersion, `バージョン ${version}`))
+    .catch(() => undefined);
   initializeScoreLamp(element("#score-lamp"));
   refreshAccount();
   void listen("toggle-recognition", () => void toggleRecognition())
