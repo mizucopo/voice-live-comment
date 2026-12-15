@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   microphoneLevels: (_levels: MicrophoneLevels) => undefined as void,
   microphoneState: (_state: MicrophoneState) => undefined as void,
   recognize: (_text: string) => undefined as void,
+  recognitionError: (_error: Error) => undefined as void,
   progress: (() => undefined) as ReportProgress,
   recognitionState: (_state: RecognitionState) => undefined as void,
 }));
@@ -78,12 +79,14 @@ vi.mock("../src/desktop-recognition.js", () => ({
 
     constructor(callbacks: {
       onResult: (text: string) => void;
+      onError: (error: Error) => void;
       onProgress: ReportProgress;
       onStateChange: (state: RecognitionState) => void;
       onLevel: (levels: MicrophoneLevels) => void;
       onMicrophoneState: (state: MicrophoneState) => void;
     }) {
       mocks.recognize = callbacks.onResult;
+      mocks.recognitionError = callbacks.onError;
       mocks.progress = callbacks.onProgress;
       mocks.microphoneLevels = callbacks.onLevel;
       mocks.microphoneState = callbacks.onMicrophoneState;
@@ -3465,6 +3468,90 @@ describe("認識中の表示と音声認識ログ", () => {
   function log() {
     return find<HTMLTextAreaElement>("#recognition-log");
   }
+
+  it("認識エラーだけを8秒で消し、停止状態、マイクの案内、自動投稿の停止理由とログを残す", async () => {
+    settings.recognition.showRecognitionLog = true;
+    await openOnDesktop("Windows");
+    await connect();
+    await enableAutomatic();
+    mocks.recognitionState("starting");
+    mocks.microphoneState("permission-denied");
+    mocks.recognitionState("idle");
+    mocks.progress("failed");
+    mocks.recognitionError(new Error("OSの設定から許可してください。"));
+    const error = find("#recognition-error");
+    const history = log().value;
+    expect(history).toContain("音声認識エラー");
+    expect(history).not.toContain("OSの設定");
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("OSの設定から許可してください。");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(error.hidden).toBe(true);
+    expect(error.textContent).toBe("");
+    expect(log().value).toBe(history);
+    expect(find("#microphone-status").textContent).toContain("許可されていません");
+    expect(find("#recognition-status").dataset.active).toBe("false");
+    expect(find("#toggle-recognition").textContent).toBe("認識を開始");
+    expect(find("#send-status").textContent).toContain("自動投稿を停止");
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("submit_comment", expect.anything());
+  });
+
+  it.each(["接続失敗", "応答なし"])(
+    "7秒後に別の発話が失敗したら「%s」をそこから8秒表示し、ログがオフなら記録しない",
+    async (message) => {
+      mocks.recognitionState("listening");
+      mocks.progress("failed");
+      mocks.recognitionError(new Error("接続失敗"));
+      await vi.advanceTimersByTimeAsync(7000);
+      mocks.progress("detected");
+      mocks.progress("failed");
+      mocks.recognitionError(new Error(message));
+      const error = find("#recognition-error");
+      expect(error.textContent).toBe(message);
+      await vi.advanceTimersByTimeAsync(7999);
+      expect(error.textContent).toBe(message);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(error.hidden).toBe(true);
+      expect(log().value).toBe("");
+      expect(find("#recognition-status").textContent).toBe("認識中");
+      expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    },
+  );
+
+  it("同じ認識処理の停止時に同じエラーが再通知されても表示を延長しない", async () => {
+    mocks.recognitionState("listening");
+    mocks.progress("failed");
+    mocks.recognitionState("stopping");
+    mocks.recognitionError(new Error("入力失敗"));
+    await vi.advanceTimersByTimeAsync(7000);
+    mocks.recognitionState("idle");
+    mocks.recognitionError(new Error("入力失敗"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(find("#recognition-error").hidden).toBe(true);
+  });
+
+  it("認識の再試行で前のエラーを消し、同じ開始エラーも改めて8秒表示する", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows");
+    mocks.startRecognition.mockRejectedValue(new Error("開始失敗"));
+    const start = find("#toggle-recognition");
+    const error = find("#recognition-error");
+    start.click();
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(error.textContent).toBe("開始失敗");
+    start.click();
+    expect(error.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(error.textContent).toBe("開始失敗");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(error.hidden).toBe(true);
+    expect(mocks.startRecognition).toHaveBeenCalledTimes(2);
+  });
 
   it("認識を手動で停止すると自動投稿を解除し、通常メッセージの領域を残さない", async () => {
     settings.recognition.grokKey = "test-key";

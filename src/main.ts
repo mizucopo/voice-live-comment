@@ -55,6 +55,7 @@ const ACCOUNT_UNAVAILABLE_POLL_MS = 60_000;
 const ACCOUNT_RETRY_MS = 1000;
 const ACCOUNT_CHECK_LIMIT = 12;
 const ACCOUNT_CHECK_TIMEOUT_MS = 15_000;
+const RECOGNITION_ERROR_MS = 8000;
 const ACCOUNT_CACHE_SETTING = "youtube-account-display";
 const ACCOUNT_LOGIN_PENDING_SETTING = "youtube-login-pending";
 const COMMENT_LENGTH = 200;
@@ -136,6 +137,8 @@ const recognitionStartHelp = element("#recognition-start-help");
 const recognitionStartStatus = element("#recognition-start-status");
 const shortcut = element("#shortcut");
 const recognitionError = element("#recognition-error");
+let recognitionErrorTimer: ReturnType<typeof setTimeout> | undefined;
+let lastRecognitionError = "";
 const editor = element<HTMLTextAreaElement>("#comment");
 const sendButton = element<HTMLButtonElement>("#send");
 const sendStatus = element("#send-status");
@@ -232,6 +235,7 @@ const recognition = new DesktopRecognition(
     onStateChange: (state) => {
       if (state === "listening") recognitionLog.record("started");
       if (state === "idle") recognitionLog.record("stopped");
+      if (state === "stopping") lastRecognitionError = "";
       if (state === "idle" || state === "stopping") transcribing = false;
       recognitionStatus.textContent = {
         idle: "",
@@ -258,6 +262,10 @@ const recognition = new DesktopRecognition(
     onMicrophoneState: setMicrophoneState,
     onProgress: (event, stillProcessing) => {
       recognitionLog.record(event);
+      // A new failed utterance can have the same message as the previous one.
+      if (event === "failed" || event === "timeout" || event === "skipped") {
+        lastRecognitionError = "";
+      }
       if (event === "sending" || event === "sent" || event === "local") transcribing = true;
       else if (
         event === "received" ||
@@ -294,7 +302,7 @@ const recognition = new DesktopRecognition(
       void drainAutomatic();
     },
     onError: (error) => {
-      showMessage(recognitionError, errorMessage(error));
+      showRecognitionError(error.message);
       if (provider.value === "apple") void refreshAppleModel();
     },
   },
@@ -493,6 +501,17 @@ function restoreAutomatic(saved: AutomaticDestination, next: ChatSnapshot): void
 function showMessage(target: HTMLElement, message = ""): void {
   target.textContent = message;
   target.hidden = message === "";
+}
+
+function showRecognitionError(message = ""): void {
+  // Apple may report the same failure again when the session finishes stopping.
+  if (message && message === lastRecognitionError) return;
+  lastRecognitionError = message;
+  clearTimeout(recognitionErrorTimer);
+  showMessage(recognitionError, message);
+  if (message) {
+    recognitionErrorTimer = setTimeout(() => showMessage(recognitionError), RECOGNITION_ERROR_MS);
+  }
 }
 
 function setConnectionStatus(message: string, active = false): void {
@@ -1336,7 +1355,7 @@ async function toggleRecognition(): Promise<void> {
       await recognition.stop();
     } catch (error) {
       recognitionLog.record("failed");
-      showMessage(recognitionError, errorMessage(error));
+      showRecognitionError(errorMessage(error));
     }
     return;
   }
@@ -1360,7 +1379,7 @@ async function startRecognition(): Promise<void> {
   }
   if (selectedProvider === "apple" && (!macDesktop || appleModel?.type !== "ready")) return;
   if (selectedProvider !== "apple" && !cloudKey(selectedProvider)) return;
-  showMessage(recognitionError);
+  showRecognitionError();
   acquiringRecognitionSettings = true;
   updateRecognitionControls();
   try {
@@ -1392,7 +1411,7 @@ async function startRecognition(): Promise<void> {
     });
   } catch (error) {
     recognitionLog.record("failed");
-    showMessage(recognitionError, errorMessage(error));
+    showRecognitionError(errorMessage(error));
   } finally {
     if (recognition.state === "idle") releaseRecognitionSettings();
     acquiringRecognitionSettings = false;
@@ -1412,7 +1431,7 @@ async function pauseForSettings(): Promise<void> {
       await recognition.stop();
     }
   } catch (error) {
-    showMessage(recognitionError, errorMessage(error));
+    showRecognitionError(errorMessage(error));
   }
   await pendingRecognitionStart;
   await releasingRecognitionSettings;
@@ -1472,7 +1491,7 @@ provider.addEventListener("change", () => {
   if (provider.disabled || !option || option.disabled || option.hidden) return;
   localStorage.setItem(provider.id, option.value);
   unavailableProviderMessage = "";
-  showMessage(recognitionError);
+  showRecognitionError();
   updateRecognitionControls();
   if (provider.value === "apple") void refreshAppleModel();
 });
@@ -1522,6 +1541,7 @@ window.addEventListener(
   () => {
     void accountFocusListener?.then((unlisten) => unlisten?.()).catch(() => undefined);
     cancelAccountCheck();
+    clearTimeout(recognitionErrorTimer);
     superChatSound.close();
     void recognition.close().catch(() => undefined);
   },
