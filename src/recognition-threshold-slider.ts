@@ -1,5 +1,6 @@
 import {
   formatRecognitionVolumeThreshold,
+  MAX_RECOGNITION_VOLUME_THRESHOLD,
   normalizeRecognitionVolumeThreshold,
   RECOGNITION_VOLUME_THRESHOLD_STEP,
   thresholdFromDisplay,
@@ -13,8 +14,26 @@ export function meterLevel(rms: number): number {
   return Math.log1p(Math.min(rms, 1) * METER_DISPLAY_GAIN) / METER_DISPLAY_SCALE;
 }
 
+function thresholdAtLevel(level: number): number {
+  return Math.expm1(level * METER_DISPLAY_SCALE) / METER_DISPLAY_GAIN;
+}
+
+function dragScale(width: number) {
+  // Switch to one pixel per step where the slope of the log meter falls below
+  // that spacing. Keep the meter itself unchanged so it still matches the audio.
+  const step = RECOGNITION_VOLUME_THRESHOLD_STEP;
+  const boundary = Math.max(0, (width * step) / METER_DISPLAY_SCALE - 1 / METER_DISPLAY_GAIN);
+  const boundaryX = meterLevel(boundary) * width;
+  return {
+    position: (rms: number) =>
+      rms <= boundary ? meterLevel(rms) * width : boundaryX + (rms - boundary) / step,
+    threshold: (x: number) =>
+      x <= boundaryX ? thresholdAtLevel(x / width) : boundary + (x - boundaryX) * step,
+  };
+}
+
 export class RecognitionThresholdSlider {
-  private drag: { pointerId: number; offset: number } | undefined;
+  private drag: { pointerId: number; thresholdAt: (clientX: number) => number } | undefined;
   private saved = 0;
   private committed = 0;
   private revision = 0;
@@ -77,22 +96,28 @@ export class RecognitionThresholdSlider {
 
   private beginDrag(event: PointerEvent): void {
     if (event.button !== 0 || this.drag) return;
+    const { left, width } = this.input.getBoundingClientRect();
+    if (width <= 0) return;
     event.preventDefault();
     this.input.focus({ preventScroll: true });
     this.input.setPointerCapture(event.pointerId);
-    const { left, width } = this.input.getBoundingClientRect();
-    const offset = event.clientX - (left + meterLevel(this.value) * width);
-    this.drag = { pointerId: event.pointerId, offset: Math.abs(offset) <= 8 ? offset : 0 };
+    const x = event.clientX - left;
+    const onThumb = Math.abs(x - meterLevel(this.value) * width) <= 8;
+    const rms = onThumb ? this.value : thresholdAtLevel(x / width);
+    const scale = dragScale(width);
+    const start = scale.position(Math.min(MAX_RECOGNITION_VOLUME_THRESHOLD, Math.max(0, rms)));
+    const origin = event.clientX;
+    this.drag = {
+      pointerId: event.pointerId,
+      thresholdAt: (clientX) => scale.threshold(start + (clientX - origin)),
+    };
     this.input.dataset.dragging = "true";
     this.moveDrag(event);
   }
 
   private moveDrag(event: PointerEvent): void {
     if (event.pointerId !== this.drag?.pointerId) return;
-    const { left, width } = this.input.getBoundingClientRect();
-    if (width <= 0) return;
-    const position = Math.min(1, Math.max(0, (event.clientX - left - this.drag.offset) / width));
-    const rms = Math.expm1(position * METER_DISPLAY_SCALE) / METER_DISPLAY_GAIN;
+    const rms = this.drag.thresholdAt(event.clientX);
     const snapped =
       Math.round(rms / RECOGNITION_VOLUME_THRESHOLD_STEP) * RECOGNITION_VOLUME_THRESHOLD_STEP;
     this.showValue(snapped);

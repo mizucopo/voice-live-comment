@@ -1141,6 +1141,30 @@ describe("メイン画面の設定", () => {
     expect(find("#recognition-threshold").getAttribute("aria-valuetext")).toBe("2.00");
   });
 
+  it("1pxずつドラッグすると対数目盛りの高い側でも全201段階を往復できる", () => {
+    const slider = find<HTMLInputElement>("#recognition-threshold");
+    const width = 400;
+    vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 20));
+    slider.setPointerCapture = vi.fn();
+    slider.hasPointerCapture = () => false;
+    const point = (type: string, clientX: number) =>
+      slider.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX }));
+    point("pointerdown", 0);
+    const steps = [slider.valueAsNumber];
+    let x = 0;
+    for (const direction of [1, -1]) {
+      const end = direction === 1 ? 2 : 0;
+      for (let i = 0; i < width && slider.valueAsNumber !== end; i++) {
+        x += direction;
+        point("pointermove", x);
+        if (slider.valueAsNumber !== steps.at(-1)) steps.push(slider.valueAsNumber);
+      }
+    }
+    point("pointerup", x);
+    const ascending = Array.from({ length: 201 }, (_, i) => i / 100);
+    expect(steps).toEqual([...ascending, ...ascending.slice(0, -1).reverse()]);
+  });
+
   it("従来の感度を復元し、キー操作は表示値の0.01刻みで保存し失敗時は値を戻す", async () => {
     settings.recognition.threshold = "0.01";
     await openOnDesktop("Windows NT 10.0");
@@ -3651,6 +3675,23 @@ describe("認識中の表示と音声認識ログ", () => {
     await restartDesktop();
     expect(log().hidden).toBe(true);
     expect(log().value).toBe("");
+  });
+
+  it("認識中に設定でログを有効にすると、認識は再開し自動投稿はオフのままになる", async () => {
+    settings.recognition.grokKey = "test-key";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows");
+    await connect();
+    await enableAutomatic();
+    mocks.recognitionState("listening");
+    await openOptions();
+    expect(mocks.stopRecognition).toHaveBeenCalledOnce();
+    find("#showRecognitionLog").click();
+    await closeOptions();
+    await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledOnce());
+    expect(log().hidden).toBe(false);
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(false);
   });
 
   it("設定画面でログの表示設定を保存できなければメイン画面の表示も戻す", async () => {
