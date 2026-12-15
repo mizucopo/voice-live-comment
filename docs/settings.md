@@ -37,7 +37,7 @@
 - **Apple（ローカル）**は macOS 26 以降の対応 Mac で日本語を認識します。モデルのダウンロードを求められたら、インターネットに接続して「日本語モデルをダウンロード」を押します。導入後はモデルの案内が消え、API キーなしでオフライン認識できます。失敗時はモデル欄から再試行でき、選択中の認識サービスは維持されます。
 - **Windows（ローカル・実験機能）**は Windows の選択肢に表示されます。インストーラー版と ZIP 版は Windows のパッケージ ID がないため、この機能を利用できません。Linux ではクラウドの認識サービスを選べます。
 - **Gemini Transcribe Live 1** または **Grok STT** を使うには、「API設定 → 音声認識API」のキー欄に入力し、横のプラグボタンで疎通テストを実行します。テストに合格したサービスを「音声認識の詳細設定」で選べます。音声認識を開始すると、発話区間の音声を選んだサービスに送信します。
-- **Gemini API キー**は Gemini Transcribe Live 1 と Gemini Decision 1 で共用します。Live 1 と採点の疎通テストはそれぞれ実行してください。キーの変更後は両方のテストが必要です。旧 Google Cloud STT を選んでいた場合は、Gemini のキーで Live 1 の疎通テストを実行し、音声認識エンジンを選び直してください。
+- **Gemini API キー**は Gemini Transcribe Live 1 と Gemini Decision 1 で共用します。Live 1 と採点の疎通テストはそれぞれ実行してください。キーの変更後は両方のテストが必要です。[旧 Google Cloud STT からの移行](migration.md#音声認識と採点の再設定)
 - **Gemini Transcribe Live 1** は、発話区間をストリーミングし、既存の無音待ちで区間を区切ります。SMART モードでフィラーや言い直しを整理し、確定文から今回の発話と判別できた部分をコメント候補にします。前の発話も書き換わった場合や、通信断で確認できない発話は候補から除きます。
 - **Grok STT のフィラー除去**は自動で有効になります。アプリは文字起こし時に `filler_words=false` を指定し、どの語をフィラーと判断するかは Grok STT に委ねます。[公式 API 仕様](https://docs.grok.com/developers/model-capabilities/audio/speech-to-text#transcribe-audio)
 - **言語コード**は Gemini Transcribe Live 1 と Grok STT を選ぶと表示され、既定の `ja-JP` を変更できます。例として英語は `en-US`、韓国語は `ko-KR` です。
@@ -66,15 +66,9 @@
 
 API キーは OS の認証情報保管に自動保存されます。エラーが出たときは OS の認証情報保管を利用できる状態にして、キー欄を編集してください。保存済みのキーを削除するには、欄を空にします。
 
-### Windows 版の更新と旧版への復帰
+Windows では、資格情報マネージャーに Gemini、Grok、TypeSafe / OpenJev、OpenAI のキーを個別に保存します。Gemini のキーは音声認識と採点で共用します。macOS と Linux では複数のキーを 1 件にまとめて保存します。
 
-Windows では、資格情報マネージャーに Gemini、Grok、TypeSafe / OpenJev、OpenAI のキーを個別に保存します。Gemini のキーは音声認識と採点で共用します。macOS と Linux では引き続き複数のキーを 1 件にまとめて保存します。
-
-Windows の新版は、旧版がまとめて保存した項目にアクセスしません。旧版にしか保存していないキーは、新版では未設定になります。
-
-1. バージョンを切り替える前に、使うキーをパスワード管理アプリなどから再入力できることを確認し、Voice Live Comment を終了します。
-2. 更新後は「API設定」で必要なキーを入力し直し、使う API ごとに疎通テストを実行します。
-3. 旧版に戻す場合は、利用前に旧版の設定を確認してください。旧版は新版のキーを読み取れず、新版で変更・削除したキーも以前の値で残っている場合があります。不要なキーを削除し、必要なキーを入れ直して疎通テストを実行します。
+[Windows 版の更新と旧版への復帰に伴う API キーの再設定](migration.md#windows)
 
 ## 混雑時の読み上げ
 
@@ -90,7 +84,7 @@ Windows の新版は、旧版がまとめて保存した項目にアクセスし
 | Gemini Decision 1    | Gemini API キーで利用します。[Google の Decisions API](https://aistudio.google.com/docs/decisions-api)                                                                                                                                                                                                                                                                                                               |
 | GPT-6 Luna Decisions | OpenAI API キーで利用します。特典 API クレジットを使う場合は、特典を有効にして紐付けた API 組織のキーを使います。特典残高がない場合は API 組織の課金設定に従います。通常の API 課金でも利用できます。[OpenAI の Decisions API](https://developers.openai.com/api/docs/guides/decisions) · [特典 API クレジット](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) |
 
-アップデート前の接続設定は TypeSafe / OpenJev に引き継ぎます。以前に確認済みの接続も、採点応答を確認する新しい疎通テストを実行してください。
+[旧版の採点設定を引き継ぐ場合](migration.md#音声認識と採点の再設定)
 
 TypeSafe / OpenJev で「認証なし」を選ぶと、Bearer キーの入力欄が隠れ、疎通テストと採点はキーを送らずに実行します。キーは OS の認証情報保管に残り、設定を閉じたりアプリを再起動したりしても、同じ接続先で Bearer に戻すとマスク表示で復元されます。認証方法を変えた後は、疎通テストに合格すると絞り込みを有効にできます。キーを削除するには Bearer を選んで欄を空にします。採点エンジンごとの接続設定とキーは、エンジンを切り替えても保持されます。
 
