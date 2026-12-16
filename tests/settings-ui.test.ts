@@ -665,7 +665,7 @@ describe("設定モーダル", () => {
     }
     expect(
       [...find<HTMLSelectElement>("score-engine").options].map((option) => option.textContent),
-    ).toEqual(["TypeSafe / OpenJev", "Gemini Decision 1", "GPT-6 Luna Decisions"]);
+    ).toEqual(["TypeSafe / OpenJev", "Gemini Decision 2", "GPT-6 Luna Decisions"]);
 
     expect(find("score-typesafe-fields").hidden).toBe(false);
     expect(find("score-gemini-fields").hidden).toBe(true);
@@ -673,6 +673,10 @@ describe("設定モーダル", () => {
     await selectEngine("gemini");
     expect(find("score-typesafe-fields").hidden).toBe(true);
     expect(find("score-gemini-fields").hidden).toBe(false);
+    expect(find("test-gemini").getAttribute("aria-label")).toBe("Gemini Decision 2 の疎通テスト");
+    expect(find("gemini-live-key-help").textContent).toContain(
+      "Gemini Transcribe Live 1 と Gemini Decision 2",
+    );
     expect(find("score-openai-fields").hidden).toBe(true);
     expect(
       document.querySelector("#score-gemini-help, #score-gemini-fields .help-icon"),

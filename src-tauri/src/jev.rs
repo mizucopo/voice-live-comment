@@ -32,7 +32,7 @@ impl Engine {
     pub fn fixed_connection(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::TypeSafe => None,
-            Self::Gemini => Some((GEMINI_ENDPOINT, "gemini-decision-1")),
+            Self::Gemini => Some((GEMINI_ENDPOINT, "gemini-decision-2")),
             Self::Openai => Some((OPENAI_ENDPOINT, "gpt-6-luna")),
         }
     }
@@ -438,12 +438,12 @@ mod tests {
             (
                 Engine::Gemini,
                 "https://generativelanguage.googleapis.com/v1beta/decisions",
-                "gemini-decision-1",
+                "gemini-decision-2",
                 "gemini-fixture-key",
                 "x-goog-api-key: gemini-fixture-key",
                 concat!(
                     "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-                    r#"{"answers":{"readout":{"type":"score","score":1.25}}}"#,
+                    r#"{"answers":{"readout":{"type":"score","score":1.25,"confidence":0.9}}}"#,
                 ),
                 json!({"readout": {"type": "score", "instructions": INSTRUCTIONS, "criteria": criteria}}),
             ),
@@ -501,6 +501,47 @@ mod tests {
                 payload,
                 json!({"model": model, "input": body, "questions": questions}),
             );
+        }
+    }
+
+    #[test]
+    fn gemini_probe_requires_a_successful_response_with_a_valid_score() {
+        for (response, expected) in [
+            (
+                concat!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                    r#"{"answers":{"readout":{"type":"score","score":0.7}}}"#,
+                ),
+                Ok(true),
+            ),
+            (
+                "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n",
+                Err(ScoreError::AuthenticationFailed),
+            ),
+            (
+                concat!(
+                    "HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n",
+                    r#"{"answers":{"readout":{"type":"score","score":0.7}}}"#,
+                ),
+                Err(ScoreError::RateLimited),
+            ),
+            (
+                concat!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                    r#"{"answers":{"readout":{"type":"score","confidence":0.99}}}"#,
+                ),
+                Err(ScoreError::InvalidResponse),
+            ),
+        ] {
+            let mut request = ScoreRequest::new(Engine::Gemini, None, "fixture-key").unwrap();
+            let (url, worker) = mock_api(request.url.path(), response, Duration::ZERO);
+            request.url = url;
+            assert_eq!(
+                tauri::async_runtime::block_on(request.probe(TIMEOUT)),
+                expected
+            );
+            let (_, payload) = worker.join().unwrap();
+            assert_eq!(payload["model"], "gemini-decision-2");
         }
     }
 

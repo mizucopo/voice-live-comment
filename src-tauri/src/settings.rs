@@ -1850,6 +1850,44 @@ mod tests {
     }
 
     #[test]
+    fn saved_gemini_selection_uses_decision_2_without_reconfiguration() {
+        let mut fixture = Fixture::new();
+        fs::write(
+            &fixture.path,
+            r#"{"score":{"engine":"gemini","model":"custom-model","criteria":"挨拶\n質問","enabled":true}}"#,
+        )
+        .unwrap();
+        fixture.vault.credentials.replace(
+            serde_json::from_value(serde_json::json!({
+                "gemini": {"key": "shared-key", "verification": "authenticated"},
+                "gemini_live_verification": "authenticated"
+            }))
+            .unwrap(),
+        );
+
+        let saved = fixture.restart();
+        assert_eq!(saved.score.engine, Engine::Gemini);
+        assert_eq!(saved.score.model, "gemini-decision-2");
+        assert!(saved.score.enabled);
+        assert_eq!(saved.recognition.gemini_key, "shared-key");
+        assert_eq!(
+            saved.recognition.gemini_live_verification,
+            Some(Verification::Authenticated)
+        );
+
+        let settings = Settings {
+            data: Mutex::new(fixture.data),
+        };
+        let active = settings
+            .scoring_config(Engine::Gemini, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.model, saved.score.model);
+        assert_eq!(active.api_key, saved.recognition.gemini_key);
+        assert_eq!(active.criteria, ["挨拶", "質問"]);
+    }
+
+    #[test]
     fn gemini_live_and_scoring_share_one_key_and_verify_independently() {
         let mut fixture = Fixture::new();
         let live = Config::GeminiLive {
