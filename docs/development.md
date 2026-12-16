@@ -28,7 +28,9 @@ Windows は ZIP 版で `latest.json` の版番号だけを参照します。x64 
 
 Linux と macOS は、署名に版を含める設定と HTTPS の更新先を持つ安定版で Tauri Updater を使います。「更新して再起動」を押した時点で設定の保存と作業の終了を確認してからダウンロードします。
 
-[共通の更新処理](../src-tauri/src/update_policy.rs)を[独自の更新画面から利用](tauri-updater.md#独自の更新画面で使う)します。Windows の案内と Linux・macOS の署名付き更新は、どちらも Rust で `UpdateOffer` を保持します。5.0.0 のスキップ設定をそのまま読み込めるため、移行操作は不要です。
+[アプリの更新処理](../src/app-update.ts)から[共通の更新ダイアログ](tauri-updater.md#アプリ独自のコマンドから同じ画面を使う)を呼び出します。`src/main.ts` が作業状態の変化を通知し、作業が終わると保留中の案内を再表示します。しきい値の保存中に作業が始まった場合は、作業がすぐに終わっても再操作まで更新を保留します。
+
+Windows の案内と Linux・macOS の署名付き更新は、どちらも Rust で [`UpdateOffer`](../src-tauri/src/update_policy.rs) を保持します。5.0.0 のスキップ設定をそのまま読み込めるため、移行操作は不要です。
 
 `Desktop` が保持する一つの `UpdateGate` を、専用 Chrome の操作、コメント送信、音声認識の開始、スキップの保存、更新で共有します。`install_app_update` はダウンロード前に更新を開始し、適用・再起動までガードを保持します。接続や音声認識の継続状態はダウンロード前と適用直前に再確認します。Linux では [`appimage::install`](../src-tauri/src/appimage.rs) を呼び出し、macOS では下記の隔離情報を維持する処理を使います。
 

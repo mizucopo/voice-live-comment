@@ -85,7 +85,6 @@ const chatEmpty = element("#chat-empty");
 const chatMessages = element<HTMLOListElement>("#chat-messages");
 const chatAvatars = new ChatAvatars(chatMessages);
 const banDialog = element<HTMLDialogElement>("#ban-user-dialog");
-const appUpdateDialog = element<HTMLDialogElement>("#app-update-dialog");
 const banQuestion = element("#ban-user-question");
 const banError = element("#ban-user-error");
 const confirmBan = element<HTMLButtonElement>("#confirm-ban");
@@ -310,20 +309,19 @@ function listeningLabel(): string {
   return transcribing ? "認識中（文字起こし中）" : "認識中";
 }
 
-const offerAppUpdate = isTauri()
+const refreshAppUpdate = isTauri()
   ? initializeAppUpdateDialog(
-      appUpdateDialog,
       () =>
-        !connecting &&
-        !connection &&
-        !changingAccount &&
-        !pendingSend &&
-        !initializingSettings &&
-        !acquiringRecognitionSettings &&
-        !recognitionSettingsLocked &&
-        recognition.state === "idle" &&
-        !settingsActivity &&
-        !banDialog.open,
+        connecting ||
+        !!connection ||
+        changingAccount ||
+        !!pendingSend ||
+        initializingSettings ||
+        acquiringRecognitionSettings ||
+        recognitionSettingsLocked ||
+        recognition.state !== "idle" ||
+        !!settingsActivity ||
+        banDialog.open,
       () => recognitionThreshold.finishPendingSave(),
     )
   : () => undefined;
@@ -733,7 +731,7 @@ function updateControls(): void {
   autoToggle.checked = automatic || !!restoreAutomaticFor;
   autoToggle.disabled = connecting || arming || (!autoToggle.checked && !targetVerified);
   showMessage(autoStatus, restoreAutomaticFor ? "投稿先の確認待ち" : "");
-  offerAppUpdate();
+  refreshAppUpdate();
 }
 
 async function stopAutomatic(message = ""): Promise<void> {
@@ -990,6 +988,7 @@ function openBanDialog(user: BannedUser, messageId: string, comment: string): vo
   banQuestion.textContent = `${user.name}をBANしますか？`;
   showMessage(banError);
   banDialog.showModal();
+  refreshAppUpdate();
   cancelBan.focus();
 }
 
@@ -1000,7 +999,7 @@ function cancelBanDialog(): void {
 }
 
 cancelBan.addEventListener("click", cancelBanDialog);
-banDialog.addEventListener("close", offerAppUpdate);
+banDialog.addEventListener("close", refreshAppUpdate);
 banDialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   cancelBanDialog();
@@ -1271,7 +1270,7 @@ function updateRecognitionControls(): void {
     };
     appleStatus.textContent = appleModel ? labels[appleModel.type] : "日本語モデルを確認中…";
   }
-  offerAppUpdate();
+  refreshAppUpdate();
 }
 
 async function refreshAppleModel(install = false): Promise<void> {
@@ -1298,7 +1297,7 @@ function releaseRecognitionSettings(): void {
   releasingRecognitionSettings = invoke<void>("set_recognition_active", { active: false })
     .then(() => {
       recognitionSettingsLocked = false;
-      offerAppUpdate();
+      refreshAppUpdate();
     })
     .catch(() => showMessage(settingsError, "音声認識の設定ロックを解除できませんでした。"))
     .finally(() => {
@@ -1308,7 +1307,7 @@ function releaseRecognitionSettings(): void {
 
 async function toggleRecognition(): Promise<void> {
   if (
-    appUpdateDialog.open ||
+    document.querySelector("#app-update-dialog[open]") ||
     settingsActivity ||
     recognition.state === "stopping" ||
     acquiringRecognitionSettings
@@ -1389,6 +1388,7 @@ async function pauseForSettings(): Promise<void> {
   settingsActivity = {
     resumeRecognition: recognition.state === "listening",
   };
+  refreshAppUpdate();
   stopSpeech();
   try {
     if (recognition.state !== "idle") {
@@ -1415,7 +1415,7 @@ function resumeAfterSettings(next: Settings | undefined): void {
   chat.skipReadoutThrough(Date.now());
   speechQueue.configure(scoringEnabled() && activeSpeechMode() !== "off");
   if (paused?.resumeRecognition) void toggleRecognition();
-  offerAppUpdate();
+  refreshAppUpdate();
 }
 
 const shortcutLabel = navigator.userAgent.includes("Mac") ? "⌘ + Shift + 9" : "Ctrl + Shift + 9";
