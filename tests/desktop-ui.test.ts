@@ -195,19 +195,21 @@ async function enableAutomatic(): Promise<void> {
   });
 }
 
+// jsdom exposes the open attribute but lacks the native dialog methods.
+Object.assign(HTMLDialogElement.prototype, {
+  showModal(this: HTMLDialogElement) {
+    this.open = true;
+  },
+  close(this: HTMLDialogElement) {
+    this.open = false;
+  },
+});
+
 async function openDesktop(): Promise<void> {
   vi.resetModules();
-  const html = readFileSync("index.html", "utf8");
-  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
-  for (const selector of ["#settings-dialog", "#ban-user-dialog", "#app-update-dialog"]) {
-    const dialog = find<HTMLDialogElement>(selector);
-    dialog.showModal = () => {
-      dialog.open = true;
-    };
-    dialog.close = () => {
-      dialog.open = false;
-    };
-  }
+  const html = new DOMParser().parseFromString(readFileSync("index.html", "utf8"), "text/html");
+  document.title = html.title;
+  document.body.innerHTML = html.body.innerHTML;
   await import("../src/main.js");
   await vi.advanceTimersByTimeAsync(0);
 }
@@ -322,6 +324,15 @@ describe("アプリのアップデート", () => {
   const windowsRelease = { ...linuxRelease, action: "openReleasePage" };
   const macosRelease = { ...linuxRelease, macosLaunchApproval: true };
 
+  function updateButton(label: string): HTMLButtonElement {
+    const buttons = document.querySelectorAll<HTMLButtonElement>("#app-update-dialog button");
+    const button = [...buttons].find(
+      (item) => (item.getAttribute("aria-label") ?? item.textContent) === label,
+    );
+    if (!button) throw new Error(`Missing update button: ${label}`);
+    return button;
+  }
+
   it.each([null, new Error("offline")])(
     "起動時の確認を一度だけ行い、新版がなければ表示しない (%s)",
     async (result) => {
@@ -333,10 +344,10 @@ describe("アプリのアップデート", () => {
       });
       await openOnDesktop("Windows");
 
-      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      expect(document.querySelector("#app-update-dialog")).toBeNull();
       await connect();
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      expect(document.querySelector("#app-update-dialog")).toBeNull();
       expect(
         mocks.invoke.mock.calls.filter(([command]) => command === "check_app_update"),
       ).toHaveLength(1);
@@ -360,8 +371,7 @@ describe("アプリのアップデート", () => {
     await openOnDesktop("Windows");
     await connect();
     await vi.advanceTimersByTimeAsync(100);
-    const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    expect(dialog.open).toBe(false);
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
 
     const draft = find<HTMLTextAreaElement>("#comment");
     draft.value = "テストコメント";
@@ -370,13 +380,17 @@ describe("アプリのアップデート", () => {
     find<HTMLButtonElement>("#disconnect").click();
     await vi.advanceTimersByTimeAsync(50);
     expect(find("#connection-status").textContent).toBe("未接続");
-    expect(dialog.open).toBe(false);
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
 
     await vi.advanceTimersByTimeAsync(100);
-    expect(dialog.open).toBe(true);
-    expect(find("#app-update-current-version").textContent).toBe(windowsRelease.currentVersion);
-    expect(find("#app-update-new-version").textContent).toBe(windowsRelease.version);
-    expect(find("#app-update-launch-approval").hidden).toBe(true);
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
+    expect(find("#app-update-dialog dl div:first-child dd").textContent).toBe(
+      windowsRelease.currentVersion,
+    );
+    expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe(
+      windowsRelease.version,
+    );
+    expect(find("#app-update-dialog [role=note]").hidden).toBe(true);
     expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
   });
 
@@ -399,14 +413,13 @@ describe("アプリのアップデート", () => {
     find<HTMLButtonElement>("#toggle-recognition").click();
     await vi.advanceTimersByTimeAsync(100);
     expect(mocks.startRecognition).toHaveBeenCalledOnce();
-    const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    expect(dialog.open).toBe(false);
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
 
     find<HTMLButtonElement>("#toggle-recognition").click();
     await vi.advanceTimersByTimeAsync(199);
-    expect(dialog.open).toBe(false);
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
     await vi.advanceTimersByTimeAsync(1);
-    expect(dialog.open).toBe(true);
+    expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
 
     mocks.toggleRecognition?.();
     expect(mocks.startRecognition).toHaveBeenCalledOnce();
@@ -417,7 +430,7 @@ describe("アプリのアップデート", () => {
     ["X11; Linux x86_64", linuxRelease],
     ["Macintosh", macosRelease],
   ])("%s", (userAgent, release) => {
-    it.each(["#app-update-later", "#app-update-close", "Escape"])(
+    it.each(["あとで", "閉じる", "Escape"])(
       "あとで・閉じる・Esc は同じ版を次回起動時に再表示する (%s)",
       async (control) => {
         mocks.invoke.mockImplementation(async (command, args) =>
@@ -427,11 +440,13 @@ describe("アプリのアップデート", () => {
         const dialog = find<HTMLDialogElement>("#app-update-dialog");
         expect(dialog.open).toBe(true);
         if (control === "Escape") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
-        else find<HTMLButtonElement>(control).click();
+        else updateButton(control).click();
 
         expect(dialog.open).toBe(false);
+        mocks.recognitionState("listening");
+        mocks.recognitionState("idle");
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(dialog.open).toBe(false);
+        expect(document.querySelector("#app-update-dialog")).toBeNull();
         expect(mocks.invoke).not.toHaveBeenCalledWith("skip_app_update", expect.anything());
         expect(mocks.invoke).not.toHaveBeenCalledWith("open_app_release_page", expect.anything());
         expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
@@ -451,19 +466,19 @@ describe("アプリのアップデート", () => {
         return desktopCommand(command, args);
       });
       await openOnDesktop(userAgent);
-      find<HTMLButtonElement>("#app-update-skip").click();
+      updateButton("このバージョンはスキップ").click();
       await vi.advanceTimersByTimeAsync(0);
       expect(mocks.invoke).toHaveBeenCalledWith("skip_app_update", { version: latest });
       expect(mocks.invoke).not.toHaveBeenCalledWith("open_app_release_page", expect.anything());
       expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
-      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      expect(document.querySelector("#app-update-dialog")).toBeNull();
 
       await restartDesktop();
-      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(false);
+      expect(document.querySelector("#app-update-dialog")).toBeNull();
       latest = "4.1.5";
       await restartDesktop();
       expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
-      expect(find("#app-update-new-version").textContent).toBe(latest);
+      expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe(latest);
     });
   });
 
@@ -479,10 +494,9 @@ describe("アプリのアップデート", () => {
     });
     await openOnDesktop("Windows");
     const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    const button = find<HTMLButtonElement>("#app-update-primary");
-    expect(button.textContent).toBe("リリースページを開く");
-    expect(find("#app-update-current-version").textContent).toBe("4.1.3");
-    expect(find("#app-update-new-version").textContent).toBe("4.1.4");
+    const button = updateButton("リリースページを開く");
+    expect(find("#app-update-dialog dl div:first-child dd").textContent).toBe("4.1.3");
+    expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe("4.1.4");
     expect(openPage).not.toHaveBeenCalled();
 
     button.click();
@@ -490,7 +504,9 @@ describe("アプリのアップデート", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(openPage).toHaveBeenCalledExactlyOnceWith({ version: "4.1.4" });
     expect(dialog.open).toBe(true);
-    expect(find("#app-update-feedback").textContent).toContain("リリースページを開けませんでした");
+    expect(find("#app-update-dialog [role=status]").textContent).toContain(
+      "リリースページを開けませんでした",
+    );
     expect(button.disabled).toBe(false);
 
     button.click();
@@ -516,23 +532,25 @@ describe("アプリのアップデート", () => {
     });
     await openOnDesktop("X11; Linux x86_64");
     const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    const button = find<HTMLButtonElement>("#app-update-primary");
-    const status = find("#app-update-feedback");
-    expect(button.textContent).toBe("更新して再起動");
-    expect(find("#app-update-launch-approval").hidden).toBe(true);
+    const button = updateButton("更新して再起動");
+    const status = find("#app-update-dialog [role=status]");
+    expect(find("#app-update-dialog [role=note]").hidden).toBe(true);
     expect(install).not.toHaveBeenCalled();
     mocks.recognitionState("listening");
     button.click();
     expect(install).not.toHaveBeenCalled();
-    expect(status.textContent).toContain("音声認識");
+    expect(dialog.open).toBe(false);
 
     mocks.recognitionState("idle");
+    expect(dialog.open).toBe(true);
+    expect(install).not.toHaveBeenCalled();
     button.click();
     button.dispatchEvent(new Event("click"));
     dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
     expect(button.disabled).toBe(true);
     expect(dialog.open).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
+    expect(status.textContent).toContain("取得しています");
     expect(install).toHaveBeenCalledExactlyOnceWith({ version: linuxRelease.version });
 
     await vi.advanceTimersByTimeAsync(100);
@@ -553,13 +571,13 @@ describe("アプリのアップデート", () => {
     });
     await openOnDesktop("Macintosh");
 
-    const approval = find("#app-update-launch-approval");
-    const feedback = find("#app-update-feedback");
+    const approval = find("#app-update-dialog [role=note]");
+    const feedback = find("#app-update-dialog [role=status]");
     expect(approval.hidden).toBe(false);
     expect(approval.textContent).toContain("インストール済み");
+    expect(approval.textContent).toContain("Voice Live Comment");
     expect(approval.textContent).toContain("このまま開く");
-    const button = find<HTMLButtonElement>("#app-update-primary");
-    expect(button.textContent).toBe("更新して再起動");
+    const button = updateButton("更新して再起動");
     button.click();
     await vi.advanceTimersByTimeAsync(0);
 
@@ -572,15 +590,43 @@ describe("アプリのアップデート", () => {
     expect(approval.hidden).toBe(false);
     expect(feedback.textContent).toContain("更新が完了しました");
     expect(button.disabled).toBe(true);
-    expect(find<HTMLButtonElement>("#app-update-close").disabled).toBe(false);
+    expect(updateButton("このバージョンはスキップ").disabled).toBe(true);
+    expect(updateButton("閉じる").disabled).toBe(false);
+    updateButton("あとで").click();
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
   });
 
-  it("認識しきい値の保存が終わってから更新を適用する", async () => {
+  it("スキップの保存に失敗した場合は同じ版で再試行できる", async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("write failed"))
+      .mockResolvedValue(undefined);
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "check_app_update") return windowsRelease;
+      if (command === "skip_app_update") return save(args);
+      return desktopCommand(command, args);
+    });
+    await openOnDesktop("Windows");
+
+    const skip = updateButton("このバージョンはスキップ");
+    skip.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(find("#app-update-dialog [role=status]").textContent).toContain("保存できませんでした");
+    expect(skip.disabled).toBe(false);
+    skip.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ version: windowsRelease.version });
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
+  });
+
+  async function prepareUpdateWhileSaving(): Promise<void> {
     mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "check_app_update") {
         await new Promise((resolve) => setTimeout(resolve, 50));
         return linuxRelease;
       }
+      if (command === "install_app_update") return true;
       if (command === "save_recognition_threshold") {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -591,14 +637,41 @@ describe("アプリのアップデート", () => {
     threshold.valueAsNumber = 0.8;
     threshold.dispatchEvent(new Event("change"));
     await vi.advanceTimersByTimeAsync(50);
-    const install = find<HTMLButtonElement>("#app-update-primary");
-    install.click();
-    expect(install.disabled).toBe(true);
+    updateButton("更新して再起動").click();
+    expect(updateButton("更新して再起動").disabled).toBe(true);
+    expect(find("#app-update-dialog [role=status]").textContent).toContain("準備しています");
     expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+  }
+
+  it("しきい値の保存中に音声認識が始まったら、停止後も再操作まで更新を保留する", async () => {
+    await prepareUpdateWhileSaving();
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    mocks.recognitionState("listening");
+    expect(dialog.open).toBe(false);
+    mocks.recognitionState("idle");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(dialog.open).toBe(true);
+    expect(find("#app-update-dialog [role=status]").textContent).toContain("保留");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+
+    updateButton("更新して再起動").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.invoke).toHaveBeenCalledWith("install_app_update", {
+      version: linuxRelease.version,
+    });
+  });
+
+  it("認識しきい値の保存が終わってから更新を適用し、再起動中は操作を受け付けない", async () => {
+    await prepareUpdateWhileSaving();
     await vi.advanceTimersByTimeAsync(50);
     expect(mocks.invoke).toHaveBeenCalledWith("install_app_update", {
       version: linuxRelease.version,
     });
+    const dialog = find<HTMLDialogElement>("#app-update-dialog");
+    expect(find("#app-update-dialog [role=status]").textContent).toContain("再起動しています");
+    expect(dialog.querySelector("button:enabled")).toBeNull();
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    expect(dialog.open).toBe(true);
   });
 });
 

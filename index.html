@@ -623,36 +623,6 @@
       </div>
     </dialog>
 
-    <dialog id="app-update-dialog" aria-labelledby="app-update-heading">
-      <header class="app-update-header">
-        <p>アップデート</p>
-        <button id="app-update-close" type="button" aria-label="閉じる">×</button>
-      </header>
-      <section class="app-update-content">
-        <h2 id="app-update-heading">新しいバージョンがあります</h2>
-        <dl class="app-update-versions">
-          <div>
-            <dt>現在のバージョン</dt>
-            <dd id="app-update-current-version"></dd>
-          </div>
-          <div>
-            <dt>新しいバージョン</dt>
-            <dd id="app-update-new-version"></dd>
-          </div>
-        </dl>
-        <p id="app-update-launch-approval" role="note" hidden>
-          更新後に macOS が開発元を確認できず起動を保留しても、新版はインストール済みです。
-          配布元を信頼できる場合のみ、「システム設定」→「プライバシーとセキュリティ」で Voice Live
-          Comment の「このまま開く」を選んでください。
-        </p>
-        <p id="app-update-feedback" class="settings-feedback" role="status" hidden></p>
-      </section>
-      <footer class="dialog-actions app-update-actions">
-        <button id="app-update-skip" type="button">このバージョンはスキップ</button>
-        <button id="app-update-later" type="button" autofocus>あとで</button>
-        <button id="app-update-primary" class="primary" type="button">更新して再起動</button>
-      </footer>
-    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
