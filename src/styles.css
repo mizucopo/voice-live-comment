@@ -882,10 +882,6 @@ footer {
   margin-block-start: 0.55rem;
 }
 
-.settings-grid .settings-grid {
-  margin-block-start: 0;
-}
-
 .settings-full-width,
 .settings-feedback {
   grid-column: 1 / -1;
@@ -942,7 +938,7 @@ footer {
   inline-size: 1rem;
   block-size: 1rem;
   place-items: center;
-  color: var(--muted);
+  color: #273b55;
   border-radius: 50%;
 }
 
@@ -958,9 +954,15 @@ footer {
   gap: 0.45rem;
 }
 
-.score-test-control {
-  grid-column: 2;
-  align-self: end;
+#score-gemini-key {
+  background: #ebf2fa;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#score-gemini-key::placeholder {
+  color: var(--muted);
 }
 
 .key-entry,

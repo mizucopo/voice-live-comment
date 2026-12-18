@@ -6,7 +6,6 @@ const COMBINED: &str = "api-credentials";
 const GEMINI: &str = "api-gemini";
 const GROK: &str = "api-grok";
 const OPENAI: &str = "api-openai";
-const TYPESAFE: &str = "api-typesafe";
 const WINDOWS_MAX_BYTES: usize = 2560;
 
 type OpenCredential<'a> = dyn Fn(&str, &str) -> keyring::Result<Entry> + 'a;
@@ -22,13 +21,6 @@ pub(super) struct SystemVault<'a> {
 struct GeminiItem {
     credential: Credential,
     live_verification: Option<Verification>,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-struct TypeSafeItem {
-    credential: Credential,
-    endpoint: Option<String>,
-    verified_model: Option<String>,
 }
 
 fn encode(data: &impl Serialize) -> Result<Vec<u8>, String> {
@@ -68,7 +60,7 @@ impl SystemVault<'_> {
     fn write_windows(&self, previous: &Credentials, next: &Credentials) -> Result<(), String> {
         // The caller holds the settings lock from the initial read through the entire save.
         let mut changes = Vec::new();
-        for account in [GEMINI, GROK, OPENAI, TYPESAFE] {
+        for account in [GEMINI, GROK, OPENAI] {
             let before = windows_item(previous, account)?;
             let after = windows_item(next, account)?;
             if before != after {
@@ -107,11 +99,6 @@ fn windows_item(values: &Credentials, account: &str) -> Result<Option<Vec<u8>>, 
         })?,
         GROK if !values.grok.key.is_empty() => encode(&values.grok)?,
         OPENAI if !values.openai.key.is_empty() => encode(&values.openai)?,
-        TYPESAFE if !values.score.key.is_empty() => encode(&TypeSafeItem {
-            credential: values.score.clone(),
-            endpoint: values.score_endpoint.clone(),
-            verified_model: values.score_verified_model.clone(),
-        })?,
         _ => return Ok(None),
     };
     Ok(Some(bytes))
@@ -123,16 +110,12 @@ impl Vault for SystemVault<'_> {
             return self.load(COMBINED);
         }
         let gemini: GeminiItem = self.load(GEMINI)?;
-        let score: TypeSafeItem = self.load(TYPESAFE)?;
         Ok(Credentials {
             gemini: gemini.credential,
             gemini_live_verification: gemini.live_verification,
             grok: self.load(GROK)?,
             openai: self.load(OPENAI)?,
-            score: score.credential,
-            score_endpoint: score.endpoint,
-            score_verified_model: score.verified_model,
-            legacy_google: None,
+            ..Default::default()
         })
     }
 

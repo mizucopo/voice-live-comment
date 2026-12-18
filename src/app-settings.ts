@@ -1,13 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import {
-  DEFAULT_SCORE_CRITERIA,
-  DEFAULT_SCORE_ENDPOINT,
-  DEFAULT_SCORE_MODEL,
-} from "./jev-score.js";
+import { DEFAULT_SCORE_CRITERIA } from "./jev-score.js";
 import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
 
-export type Verification = "authenticated" | "connected";
-export type ScoreEngine = "typesafe" | "gemini" | "openai";
+export type Verification = "authenticated";
+export type ScoreEngine = "gemini" | "openai";
 
 export type RecognitionSettings = {
   language: string;
@@ -24,9 +20,6 @@ export type RecognitionUpdate = Omit<RecognitionSettings, "geminiKey" | "grokKey
 
 export type ScoreConfig = {
   engine: ScoreEngine;
-  endpoint: string;
-  model: string;
-  auth: "bearer" | "none";
   apiKey: string;
   criteria: string;
 };
@@ -54,15 +47,7 @@ export type Settings = BanSettings & {
   recognitionActive: boolean;
 };
 
-export type TestConfig =
-  | { service: "gemini-live" | "grok" | "gemini" | "openai"; apiKey: string }
-  | {
-      service: "score";
-      endpoint: string;
-      model: string;
-      auth: ScoreConfig["auth"];
-      apiKey: string;
-    };
+export type TestConfig = { service: "gemini-live" | "grok" | ScoreEngine; apiKey: string };
 
 export type TestResult =
   | Verification
@@ -77,9 +62,6 @@ const legacyFields = {
   threshold: "threshold",
   wordBoost: "word-boost",
   dictionary: "dictionary",
-  scoreEndpoint: "score-endpoint",
-  scoreModel: "score-model",
-  scoreAuth: "score-auth",
   scoreCriteria: "score-criteria",
 };
 
@@ -97,10 +79,7 @@ export function defaultSettings(): Settings {
       grokVerification: null,
     },
     score: {
-      engine: "typesafe",
-      endpoint: DEFAULT_SCORE_ENDPOINT,
-      model: DEFAULT_SCORE_MODEL,
-      auth: "bearer",
+      engine: "gemini",
       apiKey: "",
       criteria: DEFAULT_SCORE_CRITERIA,
       enabled: false,
@@ -113,14 +92,25 @@ export function defaultSettings(): Settings {
   };
 }
 
+export function scoringApiKey({ score, recognition }: Settings): string {
+  return score.engine === "gemini" ? recognition.geminiKey : score.apiKey;
+}
+
 export async function loadSettings(migrate = false): Promise<Settings> {
   if (!migrate) return invoke<Settings>("load_settings");
   const legacy = Object.fromEntries(
     Object.entries(legacyFields).map(([field, key]) => [field, localStorage.getItem(key)]),
   );
-  if (legacy.scoreAuth !== "bearer" && legacy.scoreAuth !== "none") legacy.scoreAuth = null;
   const settings = await invoke<Settings>("load_settings", { legacy });
-  for (const key of [...Object.values(legacyFields), "score-enabled"]) localStorage.removeItem(key);
+  for (const key of [
+    ...Object.values(legacyFields),
+    "score-endpoint",
+    "score-model",
+    "score-auth",
+    "score-enabled",
+  ]) {
+    localStorage.removeItem(key);
+  }
   return settings;
 }
 
