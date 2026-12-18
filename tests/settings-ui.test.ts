@@ -448,8 +448,45 @@ describe("設定モーダル", () => {
       expect(input.getAttribute("aria-invalid")).toBe("false");
       expect(status.textContent).toBe("");
       expect(plug.disabled).toBe(true);
+      esc();
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+      expect(input.value).toBe("");
     },
   );
+
+  it("疎通成功の保存中に Esc で閉じようとして辞書の入力エラーが残っても成功を表示する", async () => {
+    stored.recognition.grokKey = "fixture";
+    await open();
+    const accepted = pending<Settings>();
+    invoke.mockResolvedValueOnce({ result: "authenticated", testId: 1 });
+    invoke.mockReturnValueOnce(accepted.promise);
+    click("test-grok");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("accept_api_test", expect.anything()),
+    );
+    enter("dictionary", "置換先がない");
+    esc();
+    stored.recognition.grokVerification = "authenticated";
+    accepted.resolve(structuredClone(stored));
+    await vi.waitFor(() => expect(find<HTMLButtonElement>("close-settings").disabled).toBe(false));
+    expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
+    expect(find("dictionary").getAttribute("aria-invalid")).toBe("true");
+    expect(find("grok-key-status").textContent).toContain("成功");
+    expect(find("grok-key").getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("空白だけのキーは保存時と同じく空欄として示す", async () => {
+    stored.recognition.grokKey = "fixture";
+    await open();
+    vi.useFakeTimers();
+    enter("grok-key", "   ");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(stored.recognition.grokKey).toBe("");
+    expect(find<HTMLInputElement>("grok-key").value).toBe("");
+    expect(find("grok-key").getAttribute("aria-invalid")).toBe("false");
+    expect(find("grok-key-status").textContent).toBe("");
+    expect(find<HTMLButtonElement>("test-grok").disabled).toBe(true);
+  });
 
   it("疎通テストの連打を防ぎ、閉じるときは応答を待たずに古いテストを破棄する", async () => {
     stored.recognition.geminiKey = "fixture-key";

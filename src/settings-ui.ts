@@ -478,6 +478,7 @@ export function initializeSettingsDialog({
 
   function changeApiKey(service: Exclude<Service, "gemini">): void {
     invalidateTest(service);
+    if (!enteredKey(service)) api[service].setValue("");
     api[service].failure = "";
     if (service === "gemini-live") {
       invalidateTest("gemini");
@@ -511,18 +512,21 @@ export function initializeSettingsDialog({
         await write(() => discardTest(service));
         return cancelled;
       }
+      // A close request can still be rejected by validation of another setting.
+      // Keep the result if the backend has already accepted this probe.
+      let outcome: string | null = cancelled;
       await write(async () => {
         if (!current()) return;
         field.accepting = true;
         render();
         try {
           settings = await acceptApiTest(config, testId);
+          outcome = result === "authenticated" ? null : testFailures[result];
         } finally {
           field.accepting = false;
         }
       });
-      if (!current()) return cancelled;
-      return result === "authenticated" ? null : testFailures[result];
+      return outcome;
     } catch {
       return current() ? "時間をおいて再試行してください。" : cancelled;
     } finally {
