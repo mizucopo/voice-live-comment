@@ -943,10 +943,7 @@ footer {
   block-size: 1rem;
   place-items: center;
   color: var(--muted);
-  border: 1px solid currentColor;
   border-radius: 50%;
-  font-size: 0.7rem;
-  font-weight: 700;
 }
 
 .icon-definitions {
