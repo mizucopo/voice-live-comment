@@ -181,8 +181,8 @@ struct Score {
     engine: Engine,
     criteria: String,
     enabled: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    requires_test: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_tests: Vec<Engine>,
 }
 
 impl Default for Score {
@@ -191,7 +191,7 @@ impl Default for Score {
             engine: Engine::Gemini,
             criteria: DEFAULT_CRITERIA.into(),
             enabled: false,
-            requires_test: true,
+            pending_tests: vec![Engine::Gemini, Engine::Openai],
         }
     }
 }
@@ -203,9 +203,11 @@ fn deserialize_score<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Score
     if let Some(fields) = saved.as_object_mut()
         && (!fields.contains_key("engine") || fields["engine"] == "typesafe")
     {
-        fields.remove("engine");
-        fields.insert("enabled".into(), Value::Bool(false));
-        fields.insert("requiresTest".into(), Value::Bool(true));
+        let mut score = Score::default();
+        if let Some(criteria) = fields.remove("criteria") {
+            score.criteria = serde_json::from_value(criteria).map_err(serde::de::Error::custom)?;
+        }
+        return Ok(score);
     }
     serde_json::from_value(saved).map_err(serde::de::Error::custom)
 }
@@ -312,7 +314,7 @@ impl Score {
         let credential = self.credential(credentials);
         credential
             .verification
-            .filter(|_| !self.requires_test && !credential.key.is_empty())
+            .filter(|_| !self.pending_tests.contains(&self.engine) && !credential.key.is_empty())
     }
 
     fn view(&self, credentials: &Credentials) -> ScoreView {
@@ -336,7 +338,7 @@ impl Score {
             Engine::Openai => credentials.openai.verification = verification,
         }
         if verification.is_some() {
-            self.requires_test = false;
+            self.pending_tests.retain(|engine| *engine != self.engine);
         }
         self.enabled &= verification.is_some();
     }
@@ -2221,6 +2223,31 @@ mod tests {
                 fixture.restart().score.verification,
                 Some(Verification::Authenticated)
             );
+            fixture
+                .data
+                .set_score_enabled(&fixture.path, &fixture.vault, true)
+                .unwrap();
+            assert!(fixture.restart().score.enabled);
+            let other = fixture
+                .data
+                .select_score_engine(&fixture.path, &fixture.vault, Engine::Openai)
+                .unwrap();
+            assert!(!other.score.enabled);
+            assert_eq!(fixture.restart().score.verification, None);
+            assert!(
+                fixture
+                    .data
+                    .set_score_enabled(&fixture.path, &fixture.vault, true)
+                    .is_err()
+            );
+            let tested = fixture.accept(
+                Config::Openai {
+                    api_key: "other-key".into(),
+                },
+                TestResult::Authenticated,
+            );
+            assert!(!tested.score.enabled);
+            assert_eq!(tested.score.verification, Some(Verification::Authenticated));
             fixture
                 .data
                 .set_score_enabled(&fixture.path, &fixture.vault, true)
