@@ -21,6 +21,7 @@ import {
   type TestConfig,
   type TestResult,
 } from "./app-settings.js";
+import { createApiKeyField, createHelp, mountGui } from "./lib/tauri-gui.js";
 import { scoreCriteriaError } from "./jev-score.js";
 import {
   formatRecognitionVolumeThreshold,
@@ -33,6 +34,7 @@ type RecognitionService = "gemini-live" | "grok";
 type RecognitionDetail = "language" | "threshold" | "wordBoost" | "dictionary";
 type ScoreEdit = "key" | "criteria";
 type SettingsDialogHooks = {
+  version: string;
   onOpen: () => Promise<void> | void;
   onClose: (settings: Settings | undefined) => void;
   onRecognitionOptionsChanged?: (
@@ -68,18 +70,13 @@ async function showBannedUserAvatar(slot: HTMLElement, channelId: string): Promi
   }
 }
 
-function apiField(service: Service, keyId = `${service}-key`) {
-  return {
-    key: element<HTMLInputElement>(keyId),
-    button: element<HTMLButtonElement>(`test-${service}`),
-    status: element(`${service}-test-result`),
-    revision: 0,
-    pending: undefined as number | undefined,
-    accepting: false,
-    result: undefined as TestResult | undefined,
-    error: "",
-  };
-}
+const testFailures: Record<Exclude<TestResult, "authenticated">, string> = {
+  connection_failed: "接続できません。",
+  authentication_failed: "認証に失敗しました。",
+  invalid_settings: "接続先またはキーを確認してください。",
+  timeout: "接続がタイムアウトしました。",
+  rate_limited: "API の利用制限に達しました。時間をおいて再試行してください。",
+};
 
 function showStatus(target: HTMLElement, text = "", error = false): void {
   if (target.textContent !== text) target.textContent = text;
@@ -97,19 +94,89 @@ function languageError(value: string): string | undefined {
 }
 
 export function initializeSettingsDialog({
+  version,
   onOpen,
   onClose,
   onRecognitionOptionsChanged,
   onRecognitionLogChanged,
   onBansChanged,
-}: SettingsDialogHooks): () => Promise<void> {
-  const dialog = element<HTMLDialogElement>("settings-dialog");
-  const closeButton = element<HTMLButtonElement>("close-settings");
+}: SettingsDialogHooks) {
+  const sections = element("settings");
+  const gui = mountGui({
+    main: document.querySelector("main")!,
+    header: document.querySelector(".connection-settings")!,
+    settings: sections,
+    version,
+  });
+  const dialog = gui.settingsDialog!;
+  const settingsButton = gui.settingsButton!;
+  const closeButton = dialog.querySelector<HTMLButtonElement>(".gui-close")!;
+  dialog.id = "settings-dialog";
+  settingsButton.id = "open-settings";
+  settingsButton.title = "設定";
+  settingsButton.setAttribute("aria-haspopup", "dialog");
+  settingsButton.setAttribute("aria-controls", dialog.id);
+  closeButton.id = "close-settings";
+  sections.hidden = false;
+  if (!version) dialog.querySelector<HTMLElement>(".gui-version")!.hidden = true;
+  for (const note of sections.querySelectorAll<HTMLElement>("[data-help]")) {
+    const help = createHelp(note.textContent.trim(), note.dataset.help);
+    const toggle = note.parentElement?.querySelector('[role="switch"]');
+    toggle?.setAttribute("aria-describedby", help.querySelector('[role="tooltip"]')!.id);
+    note.replaceWith(help);
+  }
+
+  function apiField(service: Service, id: string, label: string, name: string, help = "") {
+    const field = createApiKeyField({
+      id,
+      label,
+      help,
+      test: () => runTest(service),
+    });
+    const button = field.element.querySelector<HTMLButtonElement>(".gui-key-row button")!;
+    button.id = `test-${service}`;
+    button.setAttribute("aria-label", `${name} の疎通テスト`);
+    if (service === "gemini") {
+      field.input.disabled = true;
+      field.input.readOnly = true;
+    } else {
+      field.input.autocapitalize = "off";
+      field.input.placeholder = "APIキーを入力";
+    }
+    return {
+      ...field,
+      button,
+      status: field.element.querySelector<HTMLElement>('[role="status"]')!,
+      revision: 0,
+      pending: false,
+      accepting: false,
+      failure: "",
+    };
+  }
+
   const api = {
-    "gemini-live": apiField("gemini-live", "gemini-key"),
-    grok: apiField("grok"),
-    gemini: apiField("gemini"),
-    openai: apiField("openai"),
+    "gemini-live": apiField(
+      "gemini-live",
+      "gemini-key",
+      "Gemini API キー",
+      "Gemini Transcribe Live 1",
+      "Gemini Transcribe Live 1 と Gemini Decision 2 で共用します。疎通テストは個別に実行します。",
+    ),
+    grok: apiField(
+      "grok",
+      "grok-key",
+      "Grok STT API キー",
+      "Grok STT",
+      "疎通テストに合格するまで、このAPIは有効になりません。",
+    ),
+    gemini: apiField("gemini", "score-gemini-key", "Gemini API キーを共用", "Gemini Decision 2"),
+    openai: apiField(
+      "openai",
+      "openai-key",
+      "OpenAI API キー",
+      "GPT-6 Luna Decisions",
+      "疎通テストに合格するまで、このAPIは有効になりません。",
+    ),
   };
   const pageStatus = element("settings-status");
   const credentialStatus = element("credential-status");
@@ -127,7 +194,9 @@ export function initializeSettingsDialog({
   const scoreEngine = element<HTMLSelectElement>("score-engine");
   const geminiScoreFields = element("score-gemini-fields");
   const openaiScoreFields = element("score-openai-fields");
-  const geminiKeyMask = element<HTMLInputElement>("score-gemini-key");
+  recognitionKeysStatus.before(api["gemini-live"].element, api.grok.element);
+  geminiScoreFields.append(api.gemini.element);
+  openaiScoreFields.append(api.openai.element);
   const scoreCriteria = element<HTMLTextAreaElement>("score-criteria");
   const scoreEnabled = element<HTMLInputElement>("score-enabled");
   const resetScoreButton = element<HTMLButtonElement>("reset-score-criteria");
@@ -204,65 +273,12 @@ export function initializeSettingsDialog({
     );
   }
 
+  function enteredKey(service: Service): string {
+    return api[service === "gemini" ? "gemini-live" : service].input.value.trim();
+  }
+
   function scoreMatchesSaved(): boolean {
-    return api[settings.score.engine].key.value.trim() === scoringApiKey(settings);
-  }
-
-  function savedVerification(service: Service): TestResult | undefined {
-    if (service === settings.score.engine) {
-      return scoreMatchesSaved() ? (settings.score.verification ?? undefined) : undefined;
-    }
-    if (
-      service === "gemini-live" &&
-      api.gemini.key.value.trim() === settings.recognition.geminiKey
-    ) {
-      return settings.recognition.geminiLiveVerification ?? undefined;
-    }
-    if (service === "grok" && api.grok.key.value.trim() === settings.recognition.grokKey) {
-      return settings.recognition.grokVerification ?? undefined;
-    }
-  }
-
-  function renderApiField(service: Service): void {
-    const field = api[service];
-    const pending = field.pending === field.revision;
-    const result = pending ? undefined : (field.result ?? savedVerification(service));
-    const hasKey = Boolean(field.key.value.trim());
-    const passed = result === "authenticated";
-    if (service !== "gemini") {
-      if (hasKey && !passed) {
-        field.key.setAttribute("aria-invalid", "true");
-        field.key.setAttribute("aria-describedby", `${service}-key-help`);
-      } else {
-        field.key.removeAttribute("aria-invalid");
-        field.key.removeAttribute("aria-describedby");
-      }
-    }
-    field.button.setAttribute(
-      "aria-disabled",
-      String(
-        (service === "gemini"
-          ? settings.score.engine !== "gemini" || switchingEngine || field.accepting
-          : field.key.disabled) ||
-          !ready ||
-          closing ||
-          field.pending !== undefined ||
-          !hasKey,
-      ),
-    );
-    const messages: Record<TestResult, string> = {
-      authenticated: "接続・認証OK",
-      connection_failed: "接続できません。",
-      authentication_failed: "認証に失敗しました。",
-      invalid_settings: "接続先またはキーを確認してください。",
-      timeout: "接続がタイムアウトしました。",
-      rate_limited: "API の利用制限に達しました。時間をおいて再試行してください。",
-    };
-    showStatus(
-      field.status,
-      pending ? "確認中…" : field.error || (result ? messages[result] : ""),
-      !pending && Boolean(field.error || (result && !passed)),
-    );
+    return enteredKey(settings.score.engine) === scoringApiKey(settings);
   }
 
   function render(): void {
@@ -279,8 +295,8 @@ export function initializeSettingsDialog({
     for (const field of [detailFields.language, detailFields.threshold, detailFields.wordBoost]) {
       field.disabled = recognitionBlocked;
     }
-    api.grok.key.disabled = recognitionBlocked || api.grok.accepting;
-    api.gemini.key.disabled =
+    api.grok.input.disabled = recognitionBlocked || api.grok.accepting;
+    api["gemini-live"].input.disabled =
       recognitionBlocked || api["gemini-live"].accepting || api.gemini.accepting;
     detailFields.dictionary.disabled = blocked;
     logToggle.disabled = blocked;
@@ -290,13 +306,21 @@ export function initializeSettingsDialog({
     scoreEngine.disabled = scoreBlocked || api[engine].accepting;
     geminiScoreFields.hidden = engine !== "gemini";
     openaiScoreFields.hidden = engine !== "openai";
-    api.openai.key.disabled = scoreEngine.disabled || openaiScoreFields.hidden;
+    api.openai.input.disabled = scoreEngine.disabled || openaiScoreFields.hidden;
     // A placeholder cannot be selected or copied. The field itself always stays empty.
-    geminiKeyMask.placeholder = ready && settings.recognition.geminiKey ? "••••••••••••" : "";
+    api.gemini.input.placeholder = ready && settings.recognition.geminiKey ? "••••••••••••" : "";
     scoreCriteria.disabled = scoreBlocked;
     resetScoreButton.disabled = scoreBlocked || scoreActionBusy;
     closeButton.disabled = closing;
-    for (const service of services) renderApiField(service);
+    for (const service of services) {
+      const field = api[service];
+      const unavailable =
+        service === "gemini"
+          ? scoreBlocked || engine !== "gemini" || field.accepting
+          : field.input.disabled;
+      // Rust accepts only one in-flight probe per service, even after an edit.
+      field.button.disabled = unavailable || field.pending || !enteredKey(service);
+    }
 
     const canEnableScore = settings.score.verification === "authenticated" && scoreMatchesSaved();
     scoreEnabled.checked = canEnableScore && settings.score.enabled;
@@ -388,7 +412,7 @@ export function initializeSettingsDialog({
     if (editedKeys.size) {
       const draft: Partial<RecognitionSettings> = {};
       for (const service of editedKeys) {
-        draft[service === "gemini-live" ? "geminiKey" : "grokKey"] = api[service].key.value.trim();
+        draft[service === "gemini-live" ? "geminiKey" : "grokKey"] = enteredKey(service);
       }
       editedKeys.clear();
       queueRecognitionSave(draft, true);
@@ -398,7 +422,7 @@ export function initializeSettingsDialog({
       const edits = [...editedScore];
       const { engine } = settings.score;
       const draft: Partial<ScoreUpdate> = {};
-      if (editedScore.has("key")) draft.apiKey = api.openai.key.value.trim();
+      if (editedScore.has("key")) draft.apiKey = enteredKey("openai");
       if (editedScore.has("criteria")) {
         const criteria = scoreCriteria.value.trim();
         const error = scoreCriteriaError(criteria);
@@ -445,8 +469,7 @@ export function initializeSettingsDialog({
         try {
           await discardTest(service);
         } catch {
-          field.error = "疎通テストの結果を更新できませんでした。";
-          renderApiField(service);
+          showStatus(pageStatus, "疎通テストの結果を更新できませんでした。", true);
         }
       });
     }
@@ -454,54 +477,60 @@ export function initializeSettingsDialog({
   }
 
   function changeApiKey(service: Exclude<Service, "gemini">): void {
-    const field = api[service];
     invalidateTest(service);
-    field.result = undefined;
-    field.error = "";
+    if (!enteredKey(service)) api[service].setValue("");
+    api[service].failure = "";
+    if (service === "gemini-live") {
+      invalidateTest("gemini");
+      api.gemini.failure = "";
+      api.gemini.setValue("");
+    }
     if (service === "gemini-live" || service === "grok") editedKeys.add(service);
     else editedScore.add("key");
     scheduleAutosave();
     render();
   }
 
-  async function runTest(service: Service): Promise<void> {
+  async function runTest(service: Service): Promise<string | null> {
     const field = api[service];
-    if (field.button.getAttribute("aria-disabled") === "true") return;
-
-    const config: TestConfig = { service, apiKey: field.key.value.trim() };
+    const config: TestConfig = { service, apiKey: enteredKey(service) };
     const revision = field.revision;
-    field.pending = revision;
-    field.result = undefined;
-    field.error = "";
+    const current = () =>
+      !closing && field.revision === revision && enteredKey(service) === config.apiKey;
+    const cancelled = "設定が変更されました。";
+    field.pending = true;
+    field.failure = "";
     render();
     try {
       flushAutosave();
       await writes;
-      if (closing || field.revision !== revision) return;
+      if (!current()) return cancelled;
       testsToDiscard.add(service);
       const { result, testId } = await testApi(config);
-      if (closing || field.revision !== revision) {
-        // Discard after the response as well in case the earlier discard arrived before the probe.
+      if (!current()) {
+        // An earlier discard may have arrived before the probe.
         await write(() => discardTest(service));
-        return;
+        return cancelled;
       }
+      // A close request can still be rejected by validation of another setting.
+      // Keep the result if the backend has already accepted this probe.
+      let outcome: string | null = cancelled;
       await write(async () => {
-        if (closing || field.revision !== revision) return;
+        if (!current()) return;
         field.accepting = true;
         render();
         try {
           settings = await acceptApiTest(config, testId);
-          field.result = result;
+          outcome = result === "authenticated" ? null : testFailures[result];
         } finally {
           field.accepting = false;
         }
       });
+      return outcome;
     } catch {
-      if (field.revision === revision) {
-        field.error = "疎通テストに失敗しました。時間をおいて再試行してください。";
-      }
+      return current() ? "時間をおいて再試行してください。" : cancelled;
     } finally {
-      if (field.pending === revision) field.pending = undefined;
+      field.pending = false;
       render();
     }
   }
@@ -528,18 +557,8 @@ export function initializeSettingsDialog({
     onRecognitionLogChanged?.(logToggle.checked);
     queueRecognitionSave({ showRecognitionLog: logToggle.checked }, false);
   });
-  for (const service of services) {
-    const field = api[service];
-    if (service !== "gemini")
-      onInput(field.key, () => {
-        if (service === "gemini-live") {
-          invalidateTest("gemini");
-          api.gemini.result = undefined;
-          api.gemini.error = "";
-        }
-        changeApiKey(service);
-      });
-    field.button.addEventListener("click", () => void runTest(service));
+  for (const service of ["gemini-live", "grok", "openai"] as const) {
+    onInput(api[service].input, () => changeApiKey(service));
   }
   for (const id of ["recognition-keys", "score-form"]) {
     element(id).addEventListener("submit", (event) => event.preventDefault());
@@ -551,15 +570,31 @@ export function initializeSettingsDialog({
   });
 
   function showScoreConnection(): void {
-    const { engine, apiKey } = settings.score;
+    const { engine, apiKey, verification } = settings.score;
     scoreEngine.value = engine;
-    api.openai.key.value = engine === "openai" ? apiKey : "";
+    const { status, failure } = api[engine];
+    const verified = !failure && verification === "authenticated";
+    api.openai.setValue(engine === "openai" ? apiKey : "", verified);
+    // The shared field never has a value. Restore its independent result and
+    // retain a failed probe's reason when switching back to either engine.
+    api.gemini.setValue("");
+    if (failure) {
+      status.dataset.state = "failed";
+      status.textContent = failure;
+    } else if (engine === "gemini" && verified && scoreMatchesSaved()) {
+      status.dataset.state = "verified";
+      status.textContent = "疎通テストに成功しました。";
+    }
   }
 
   scoreEngine.addEventListener("change", () => {
     const engine = scoreEngine.value as ScoreEngine;
     if (scoreEngine.disabled || engine === settings.score.engine) return;
+    const previous = api[settings.score.engine];
+    previous.failure =
+      previous.status.dataset.state === "failed" ? previous.status.textContent : "";
     invalidateTest(settings.score.engine);
+    if (previous.pending) previous.setValue(previous.input.value);
     switchingEngine = true;
     flushAutosave();
     render();
@@ -650,7 +685,7 @@ export function initializeSettingsDialog({
       dialog.close();
       const saved = ready ? settings : undefined;
       ready = false;
-      for (const service of services) api[service].key.value = "";
+      for (const service of services) api[service].setValue("");
       onClose(saved);
     } catch {
       showStatus(pageStatus, "設定を閉じられませんでした。時間をおいて再試行してください。", true);
@@ -660,7 +695,15 @@ export function initializeSettingsDialog({
     }
   }
 
-  closeButton.addEventListener("click", () => void requestClose());
+  // Defer the shared button's synchronous close until autosave has finished.
+  closeButton.addEventListener(
+    "click",
+    (event) => {
+      event.stopImmediatePropagation();
+      void requestClose();
+    },
+    { capture: true },
+  );
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     if (resetDialog.open) resetDialog.close();
@@ -678,8 +721,9 @@ export function initializeSettingsDialog({
         detailFields[name].value =
           name === "threshold" ? formatRecognitionVolumeThreshold(Number.parseFloat(value)) : value;
       }
-      api.gemini.key.value = settings.recognition.geminiKey;
-      api.grok.key.value = settings.recognition.grokKey;
+      const { geminiKey, geminiLiveVerification, grokKey, grokVerification } = settings.recognition;
+      api["gemini-live"].setValue(geminiKey, geminiLiveVerification === "authenticated");
+      api.grok.setValue(grokKey, grokVerification === "authenticated");
       logToggle.checked = settings.recognition.showRecognitionLog;
       showScoreConnection();
       scoreCriteria.value = settings.score.criteria;
@@ -691,8 +735,8 @@ export function initializeSettingsDialog({
     }
   }
 
-  return async () => {
-    if (dialog.open) return;
+  settingsButton.addEventListener("click", () => {
+    dialog.scrollTop = 0;
     showStatus(pageStatus);
     showStatus(recognitionStatus);
     showStatus(recognitionKeysStatus);
@@ -703,13 +747,9 @@ export function initializeSettingsDialog({
     bannedUsersEmpty.hidden = true;
     for (const field of invalidFields.keys()) field.removeAttribute("aria-invalid");
     invalidFields.clear();
-    for (const service of services) {
-      api[service].result = undefined;
-      api[service].error = "";
-    }
+    for (const service of services) api[service].failure = "";
     render();
-    dialog.showModal();
     opening = prepare();
-    await opening;
-  };
+  });
+  return gui;
 }

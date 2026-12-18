@@ -24,7 +24,12 @@ const onClose = vi.fn<(settings: Settings | undefined) => void>();
 const onRecognitionLogChanged = vi.fn<(enabled: boolean) => void>();
 let stored: Settings;
 let inactiveScores: Partial<Record<ScoreEngine, Settings["score"]>>;
-let open: () => Promise<void>;
+let gui: ReturnType<typeof initializeSettingsDialog>;
+
+async function open(): Promise<void> {
+  click("open-settings");
+  await vi.waitFor(() => expect(find<HTMLInputElement>("showRecognitionLog").disabled).toBe(false));
+}
 
 function find<T extends HTMLElement>(id: string): T {
   const target = document.querySelector<T>(`#${id}`);
@@ -115,16 +120,13 @@ function localCommand(command: string, args?: Record<string, unknown>): Settings
 
 beforeEach(() => {
   document.body.innerHTML = new DOMParser().parseFromString(markup, "text/html").body.innerHTML;
-  for (const id of ["settings-dialog", "reset-score-dialog"]) {
-    const dialog = find<HTMLDialogElement>(id);
-    // jsdom provides the open attribute but does not implement native modal methods.
-    dialog.showModal = () => {
-      dialog.open = true;
-    };
-    dialog.close = () => {
-      dialog.open = false;
-    };
-  }
+  // The shared GUI creates its dialogs when mounted.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
 
   stored = defaultSettings();
   inactiveScores = {};
@@ -133,10 +135,13 @@ beforeEach(() => {
   onOpen.mockReset();
   onClose.mockReset();
   onRecognitionLogChanged.mockReset();
-  open = initializeSettingsDialog({ onOpen, onClose, onRecognitionLogChanged });
+  gui = initializeSettingsDialog({ version: "1.2.3", onOpen, onClose, onRecognitionLogChanged });
 });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  gui.dispose();
+  vi.useRealTimers();
+});
 
 describe("設定モーダル", () => {
   it("開いた時点で停止処理を開始し、完了してから設定を読み込む", async () => {
@@ -366,29 +371,121 @@ describe("設定モーダル", () => {
     stored.score.apiKey = "openai-key";
     await open();
 
-    expect(find("gemini-key").hasAttribute("aria-invalid")).toBe(false);
-    expect(find("gemini-live-test-result").textContent).toBe("接続・認証OK");
-    expect(find("grok-key").getAttribute("aria-describedby")).toBe("grok-key-help");
+    expect(find("gemini-key").getAttribute("aria-invalid")).toBe("false");
+    expect(find("gemini-key-status").textContent).toContain("成功");
+    expect(find("grok-key").getAttribute("aria-describedby")).toBe("grok-key-status");
     expect(find("openai-key").getAttribute("aria-invalid")).toBe("true");
 
     invoke.mockResolvedValueOnce({ result: "authentication_failed", testId: 3 });
     invoke.mockResolvedValueOnce(stored);
     click("test-grok");
     await vi.waitFor(() =>
-      expect(find("grok-test-result").textContent).toBe("認証に失敗しました。"),
+      expect(find("grok-key-status").textContent).toContain("認証に失敗しました。"),
     );
     expect(invoke).toHaveBeenCalledWith("test_api", {
       config: { service: "grok", apiKey: "grok-key" },
     });
     expect(invoke).not.toHaveBeenCalledWith("save_recognition_settings", expect.anything());
     expect(find("grok-key").getAttribute("aria-invalid")).toBe("true");
-    expect(find("openai-test-result").hidden).toBe(true);
+    expect(find("openai-key-status").textContent).toBe("未確認");
 
     enter("grok-key", "");
-    expect(find("grok-test-result").hidden).toBe(true);
-    expect(find("test-grok").getAttribute("aria-disabled")).toBe("true");
+    expect(find("grok-key-status").textContent).toBe("");
+    expect(find<HTMLButtonElement>("test-grok").disabled).toBe(true);
     click("close-settings");
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it.each(["gemini-live", "grok", "openai"] as const)(
+    "%s の編集中のキーだけを確認し、再確認・変更・クリアを表示に反映する",
+    async (service) => {
+      stored.score.engine = "openai";
+      await open();
+      const id = service === "gemini-live" ? "gemini-key" : `${service}-key`;
+      const input = find<HTMLInputElement>(id);
+      const status = find(`${id}-status`);
+      const plug = find<HTMLButtonElement>(`test-${service}`);
+      const probe = pending<{ result: string; testId: number }>();
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "test_api") return probe.promise;
+        if (command === "accept_api_test") {
+          if (service === "grok") stored.recognition.grokVerification = "authenticated";
+          if (service === "gemini-live")
+            stored.recognition.geminiLiveVerification = "authenticated";
+          if (service === "openai") stored.score.verification = "authenticated";
+          return structuredClone(stored);
+        }
+        return localCommand(command, args);
+      });
+      expect(input.getAttribute("aria-invalid")).toBe("false");
+      expect(plug.disabled).toBe(true);
+      enter(id, "first");
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(status.textContent).toBe("未確認");
+      plug.click();
+      expect(status.textContent).toContain("確認中");
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(plug.disabled).toBe(true);
+      await vi.waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith("test_api", { config: { service, apiKey: "first" } }),
+      );
+      probe.resolve({ result: "authenticated", testId: 1 });
+      await vi.waitFor(() => expect(status.textContent).toContain("成功"));
+      expect(input.getAttribute("aria-invalid")).toBe("false");
+      esc();
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      await open();
+      expect(input.value).toBe("first");
+      expect(input.getAttribute("aria-invalid")).toBe("false");
+      plug.click();
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(status.textContent).toContain("確認中");
+      await vi.waitFor(() => expect(status.textContent).toContain("成功"));
+      enter(id, "other");
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(status.textContent).toBe("未確認");
+      enter(id, "");
+      expect(input.getAttribute("aria-invalid")).toBe("false");
+      expect(status.textContent).toBe("");
+      expect(plug.disabled).toBe(true);
+      esc();
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
+      expect(input.value).toBe("");
+    },
+  );
+
+  it("疎通成功の保存中に Esc で閉じようとして辞書の入力エラーが残っても成功を表示する", async () => {
+    stored.recognition.grokKey = "fixture";
+    await open();
+    const accepted = pending<Settings>();
+    invoke.mockResolvedValueOnce({ result: "authenticated", testId: 1 });
+    invoke.mockReturnValueOnce(accepted.promise);
+    click("test-grok");
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("accept_api_test", expect.anything()),
+    );
+    enter("dictionary", "置換先がない");
+    esc();
+    stored.recognition.grokVerification = "authenticated";
+    accepted.resolve(structuredClone(stored));
+    await vi.waitFor(() => expect(find<HTMLButtonElement>("close-settings").disabled).toBe(false));
+    expect(find<HTMLDialogElement>("settings-dialog").open).toBe(true);
+    expect(find("dictionary").getAttribute("aria-invalid")).toBe("true");
+    expect(find("grok-key-status").textContent).toContain("成功");
+    expect(find("grok-key").getAttribute("aria-invalid")).toBe("false");
+  });
+
+  it("空白だけのキーは保存時と同じく空欄として示す", async () => {
+    stored.recognition.grokKey = "fixture";
+    await open();
+    vi.useFakeTimers();
+    enter("grok-key", "   ");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(stored.recognition.grokKey).toBe("");
+    expect(find<HTMLInputElement>("grok-key").value).toBe("");
+    expect(find("grok-key").getAttribute("aria-invalid")).toBe("false");
+    expect(find("grok-key-status").textContent).toBe("");
+    expect(find<HTMLButtonElement>("test-grok").disabled).toBe(true);
   });
 
   it("疎通テストの連打を防ぎ、閉じるときは応答を待たずに古いテストを破棄する", async () => {
@@ -404,7 +501,7 @@ describe("設定モーダル", () => {
         config: { service: "gemini-live", apiKey: "fixture-key" },
       }),
     );
-    expect(find("gemini-live-test-result").textContent).toBe("確認中…");
+    expect(find("gemini-key-status").textContent).toBe("確認中…");
 
     esc();
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith(stored));
@@ -414,10 +511,10 @@ describe("設定モーダル", () => {
     await open();
     probe.resolve({ result: "authenticated", testId: 1 });
     await vi.waitFor(() =>
-      expect(find("test-gemini-live").getAttribute("aria-disabled")).toBe("false"),
+      expect(find<HTMLButtonElement>("test-gemini-live").disabled).toBe(false),
     );
     expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
-    expect(find("gemini-live-test-result").hidden).toBe(true);
+    expect(find("gemini-key-status").textContent).toBe("未確認");
   });
 
   it("テスト後に入力を変えて元に戻しても実行中の結果を受け入れない", async () => {
@@ -434,9 +531,11 @@ describe("設定モーダル", () => {
     );
     probe.resolve({ result: "authenticated", testId: 1 });
     await vi.waitFor(() =>
-      expect(find("test-gemini-live").getAttribute("aria-disabled")).toBe("false"),
+      expect(find<HTMLButtonElement>("test-gemini-live").disabled).toBe(false),
     );
     expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
+    expect(find("gemini-key-status").textContent).toBe("未確認");
+    expect(find("gemini-key").getAttribute("aria-invalid")).toBe("true");
     click("close-settings");
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   });
@@ -467,10 +566,10 @@ describe("設定モーダル", () => {
     vi.useFakeTimers();
     await open();
     const mask = find<HTMLInputElement>("score-gemini-key");
-    const testButton = find("test-gemini");
+    const testButton = find<HTMLButtonElement>("test-gemini");
     expect(mask.value).toBe("");
     expect(mask.placeholder).toBe("");
-    expect(testButton.getAttribute("aria-disabled")).toBe("true");
+    expect(testButton.disabled).toBe(true);
     click("test-gemini");
     for (const key of ["short", "a-much-longer-gemini-api-key"]) {
       enter("gemini-key", key);
@@ -483,12 +582,12 @@ describe("設定モーダル", () => {
       expect(document.activeElement).not.toBe(mask);
       mask.select();
       expect(mask.selectionEnd).toBe(0);
-      expect(testButton.getAttribute("aria-disabled")).toBe("false");
+      expect(testButton.disabled).toBe(false);
     }
     enter("gemini-key", "");
     await vi.advanceTimersByTimeAsync(300);
     expect(mask.placeholder).toBe("");
-    expect(testButton.getAttribute("aria-disabled")).toBe("true");
+    expect(testButton.disabled).toBe(true);
     expect(invoke).not.toHaveBeenCalledWith("test_api", expect.anything());
     expect(invoke).not.toHaveBeenCalledWith("save_score_settings", expect.anything());
   });
@@ -520,8 +619,8 @@ describe("設定モーダル", () => {
     acceptance.resolve(stored);
     await vi.waitFor(() => expect(toggle.disabled).toBe(false));
     expect(toggle.checked).toBe(false);
-    expect(find("gemini-test-result").textContent).toBe("接続・認証OK");
-    expect(find("gemini-test-result").closest("[hidden]")).toBeNull();
+    expect(find("score-gemini-key-status").textContent).toContain("成功");
+    expect(find("score-gemini-key-status").closest("[hidden]")).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("set_score_enabled", expect.anything());
 
     toggle.click();
@@ -533,7 +632,7 @@ describe("設定モーダル", () => {
     localStorage.setItem("speech-mode", "off");
     await open();
     expect(toggle.disabled).toBe(true);
-    expect(find("test-gemini").getAttribute("aria-disabled")).toBe("false");
+    expect(find<HTMLButtonElement>("test-gemini").disabled).toBe(false);
     click("close-settings");
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(2));
   });
@@ -570,7 +669,7 @@ describe("設定モーダル", () => {
 
   it("API設定と読み上げ設定を分け、選択した採点エンジンの項目だけを表示する", async () => {
     await open();
-    const sections = [...document.querySelectorAll(".settings-workspace section")];
+    const sections = [...document.querySelectorAll(".gui-sections section")];
     expect(sections.map((section) => section.querySelector("h2")?.textContent)).toEqual([
       "YouTube アカウント",
       "API設定",
@@ -591,29 +690,34 @@ describe("設定モーダル", () => {
     ).toEqual(["Gemini Decision 2", "GPT-6 Luna Decisions"]);
 
     for (const [service, key] of [
+      ["gemini-live", "gemini-key"],
+      ["grok", "grok-key"],
       ["gemini", "score-gemini-key"],
       ["openai", "openai-key"],
     ] as const) {
-      const row = find(key).closest(".api-key-row");
-      expect(row?.previousElementSibling?.getAttribute("for")).toBe(key);
-      expect(row?.contains(find(`test-${service}`))).toBe(true);
-      expect(row?.nextElementSibling).toBe(find(`${service}-test-result`));
+      const input = find<HTMLInputElement>(key);
+      expect(input.type).toBe("password");
+      expect(input.labels?.length).toBe(1);
+      const row = input.closest(".gui-key-row");
+      const button = find(`test-${service}`);
+      expect(row?.contains(button)).toBe(true);
+      expect(button.getAttribute("aria-label")).toContain("疎通テスト");
+      expect(find(button.getAttribute("aria-describedby")!).textContent).toBe("疎通テスト");
+      expect(row?.nextElementSibling).toBe(find(input.getAttribute("aria-describedby")!));
     }
     expect(find("score-gemini-fields").hidden).toBe(false);
     expect(find("test-gemini").getAttribute("aria-label")).toBe("Gemini Decision 2 の疎通テスト");
-    expect(find("gemini-live-key-help").textContent).toContain(
+    expect(find("gemini-key").closest(".gui-key")?.textContent).toContain(
       "Gemini Transcribe Live 1 と Gemini Decision 2",
     );
     expect(find("score-openai-fields").hidden).toBe(true);
-    expect(
-      document.querySelector("#score-gemini-help, #score-gemini-fields .help-icon"),
-    ).toBeNull();
+    expect(document.querySelector("#score-gemini-help, #score-gemini-fields .gui-help")).toBeNull();
     await selectEngine("openai");
     expect(find("score-gemini-fields").hidden).toBe(true);
     expect(find("score-openai-fields").hidden).toBe(false);
-    expect(
-      document.querySelector("#score-openai-help, #score-openai-fields .help-icon"),
-    ).toBeNull();
+    expect(find("test-openai").getAttribute("aria-label")).toBe(
+      "GPT-6 Luna Decisions の疎通テスト",
+    );
   });
 
   it("採点基準を共用し、エンジンごとにキーと確認状態を保持する", async () => {
@@ -621,10 +725,10 @@ describe("設定モーダル", () => {
     await open();
     enter("score-criteria", criteria);
     const toggle = find<HTMLInputElement>("score-enabled");
-    expect(find("gemini-key").hasAttribute("aria-invalid")).toBe(false);
+    expect(find("gemini-key").getAttribute("aria-invalid")).toBe("false");
     expect(toggle.disabled).toBe(true);
     enter("gemini-key", "gemini-fixture");
-    expect(find("gemini-key").getAttribute("aria-describedby")).toBe("gemini-live-key-help");
+    expect(find("gemini-key").getAttribute("aria-describedby")).toBe("gemini-key-status");
 
     invoke.mockImplementation(async (command, args) => {
       if (command === "test_api") {
@@ -645,7 +749,7 @@ describe("設定モーダル", () => {
       config: { service: "gemini", apiKey: "gemini-fixture" },
     });
     expect(find("gemini-key").getAttribute("aria-invalid")).toBe("true");
-    expect(find("gemini-live-test-result").hidden).toBe(true);
+    expect(find("gemini-key-status").textContent).toBe("未確認");
     expect(toggle.checked).toBe(false);
 
     await selectEngine("openai");
@@ -654,7 +758,7 @@ describe("設定モーダル", () => {
     enter("openai-key", "openai-fixture");
     click("test-openai");
     await vi.waitFor(() =>
-      expect(find("openai-test-result").textContent).toContain("API の利用制限"),
+      expect(find("openai-key-status").textContent).toContain("API の利用制限"),
     );
     expect(invoke).toHaveBeenCalledWith("test_api", {
       config: { service: "openai", apiKey: "openai-fixture" },
@@ -664,14 +768,50 @@ describe("設定モーダル", () => {
 
     await selectEngine("gemini");
     expect(find<HTMLInputElement>("gemini-key").value).toBe("gemini-fixture");
-    expect(find("gemini-test-result").textContent).toBe("接続・認証OK");
+    expect(find("score-gemini-key-status").textContent).toContain("成功");
     expect(toggle.disabled).toBe(false);
     expect(find<HTMLTextAreaElement>("score-criteria").value).toBe(criteria);
     expect(stored.score.criteria).toBe(criteria);
     await selectEngine("openai");
     expect(find<HTMLInputElement>("openai-key").value).toBe("openai-fixture");
-    expect(find("openai-test-result").textContent).toContain("API の利用制限");
+    expect(find("openai-key-status").textContent).toContain("API の利用制限");
     expect(toggle.disabled).toBe(true);
+  });
+
+  it("確認済みの OpenAI キーの再テストに失敗したら、採点エンジンを往復しても失敗を示す", async () => {
+    stored.score.engine = "openai";
+    stored.score.apiKey = "fixture";
+    stored.score.verification = "authenticated";
+    await open();
+    invoke.mockRejectedValueOnce(new Error("secret"));
+    click("test-openai");
+    const status = find("openai-key-status");
+    await vi.waitFor(() => expect(status.textContent).toContain("失敗"));
+    expect(status.textContent).not.toContain("secret");
+    const failure = status.textContent;
+    await selectEngine("gemini");
+    await selectEngine("openai");
+    expect(status.textContent).toBe(failure);
+    expect(find("openai-key").getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("OpenAI の疎通中にエンジンを往復すると遅延応答を反映せず未確認に戻る", async () => {
+    stored.score.engine = "openai";
+    stored.score.apiKey = "fixture";
+    await open();
+    const probe = pending<{ result: string; testId: number }>();
+    invoke.mockReturnValueOnce(probe.promise);
+    const plug = find<HTMLButtonElement>("test-openai");
+    plug.click();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("test_api", expect.anything()));
+    await selectEngine("gemini");
+    await selectEngine("openai");
+    expect(plug.disabled).toBe(true);
+    probe.resolve({ result: "authenticated", testId: 7 });
+    await vi.waitFor(() => expect(plug.disabled).toBe(false));
+    expect(find("openai-key-status").textContent).toBe("未確認");
+    expect(find("openai-key").getAttribute("aria-invalid")).toBe("true");
+    expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
   });
 
   it("疎通テスト中に採点エンジンを切り替えて元に戻しても古い応答を受け入れない", async () => {
@@ -685,10 +825,10 @@ describe("設定モーダル", () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("test_api", expect.anything()));
     await selectEngine("openai");
     await selectEngine("gemini");
-    expect(find("gemini-test-result").hidden).toBe(true);
+    expect(find("score-gemini-key-status").textContent).toBe("");
     expect(invoke).toHaveBeenCalledWith("discard_api_test", { service: "gemini" });
     probe.resolve({ result: "authenticated", testId: 1 });
-    await vi.waitFor(() => expect(find("test-gemini").getAttribute("aria-disabled")).toBe("false"));
+    await vi.waitFor(() => expect(find<HTMLButtonElement>("test-gemini").disabled).toBe(false));
     expect(invoke).not.toHaveBeenCalledWith("accept_api_test", expect.anything());
     expect(find<HTMLInputElement>("score-enabled").disabled).toBe(true);
   });
@@ -741,7 +881,7 @@ describe("設定モーダル", () => {
       enter(key, "edited-key");
       expect(toggle.disabled).toBe(true);
       expect(find(key).getAttribute("aria-invalid")).toBe("true");
-      expect(find(`${engine}-test-result`).hidden).toBe(true);
+      expect(find(`${key}-status`).textContent).toBe("未確認");
       click("close-settings");
       await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       await open();
