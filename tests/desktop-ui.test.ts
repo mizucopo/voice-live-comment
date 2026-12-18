@@ -283,7 +283,32 @@ afterEach(() => {
   mocks.microphones = [];
 });
 
-describe("設定画面のバージョン表示", () => {
+describe("設定画面", () => {
+  it("設定の共通アイコンにフォーカスでき、各項目の補足説明を参照できる", async () => {
+    settings.recognition.grokKey = "grok-test-key";
+    settings.recognition.grokVerification = "authenticated";
+    await openOnDesktop("Macintosh");
+    await openOptions();
+    selectProvider("grok");
+
+    const groups = document.querySelectorAll("#settings-dialog .label-with-help");
+    expect(groups).toHaveLength(7);
+    expect(document.querySelector("symbol#help-icon")).not.toBeNull();
+    for (const group of groups) {
+      const icon = group.querySelector<HTMLElement>('[role="img"]');
+      if (!icon) throw new Error("補足アイコンがありません");
+      const tooltip = group.querySelector('[role="tooltip"]');
+      expect(tooltip?.textContent.trim()).toBeTruthy();
+      expect(icon.getAttribute("aria-describedby")).toBe(tooltip?.id);
+      expect(icon.closest("[hidden]")).toBeNull();
+      expect(icon.querySelector("svg use")?.getAttribute("href")).toBe("#help-icon");
+      expect(icon.getAttribute("aria-label")).toBeTruthy();
+      expect(icon.tabIndex).toBe(0);
+      icon.focus();
+      expect(document.activeElement).toBe(icon);
+    }
+  });
+
   it.each(["Windows", "Macintosh", "X11; Linux x86_64"])(
     "%s で更新確認に失敗しても実行中の版を表示し、再起動後は新しい版に切り替わる",
     async (userAgent) => {

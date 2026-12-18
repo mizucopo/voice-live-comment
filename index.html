@@ -209,6 +209,10 @@
         </button>
       </header>
       <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <symbol id="help-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+          <circle cx="8" cy="8" r="6.25" />
+          <path d="M8 4.5v4.25M8 11v.25" stroke-linecap="round" />
+        </symbol>
         <symbol id="plug-icon" viewBox="0 0 24 24">
           <path
             d="M9 3v5m6-5v5M6 8h12m-2 0v4a4 4 0 0 1-8 0V8m4 8v5"
@@ -305,8 +309,9 @@
                 tabindex="0"
                 aria-label="採点APIのヘルプ"
                 aria-describedby="score-api-help"
-                >!</span
               >
+                <svg width="14" height="14" aria-hidden="true"><use href="#help-icon" /></svg>
+              </span>
               <span id="score-api-help" class="tooltip" role="tooltip">
                 混雑時に新着コメントを採点し、得点の高いものを優先します。
               </span>
@@ -348,8 +353,11 @@
                         tabindex="0"
                         aria-label="API キーのヘルプ"
                         aria-describedby="score-auth-help"
-                        >!</span
                       >
+                        <svg width="14" height="14" aria-hidden="true">
+                          <use href="#help-icon" />
+                        </svg>
+                      </span>
                       <span id="score-auth-help" class="tooltip" role="tooltip">
                         接続先で発行したAPIキーを入力し、疎通テストを実行してください。
                       </span>
@@ -477,8 +485,9 @@
                     tabindex="0"
                     aria-label="認識音量しきい値のヘルプ"
                     aria-describedby="threshold-help"
-                    >!</span
                   >
+                    <svg width="14" height="14" aria-hidden="true"><use href="#help-icon" /></svg>
+                  </span>
                   <span id="threshold-help" class="tooltip" role="tooltip"
                     >0.00〜2.00 の範囲で 0.01 刻み。0.00 にすると音量による除外なし</span
                   >
@@ -500,8 +509,9 @@
                     tabindex="0"
                     aria-label="ワードブーストのヘルプ"
                     aria-describedby="word-boost-help"
-                    >!</span
                   >
+                    <svg width="14" height="14" aria-hidden="true"><use href="#help-icon" /></svg>
+                  </span>
                   <span id="word-boost-help" class="tooltip" role="tooltip">
                     登録したゲーム名や人名などを認識しやすくします。1行に1語入力してください。
                   </span>
@@ -519,8 +529,9 @@
                     tabindex="0"
                     aria-label="カスタム辞書のヘルプ"
                     aria-describedby="dictionary-help"
-                    >!</span
                   >
+                    <svg width="14" height="14" aria-hidden="true"><use href="#help-icon" /></svg>
+                  </span>
                   <span id="dictionary-help" class="tooltip" role="tooltip">
                     認識結果を指定した表記に置き換えます。1行に1件、誤認識→正しい表記の形式で入力してください。
                   </span>
@@ -548,8 +559,9 @@
                   tabindex="0"
                   aria-label="混雑時のスコア絞り込みのヘルプ"
                   aria-describedby="score-toggle-help"
-                  >!</span
                 >
+                  <svg width="14" height="14" aria-hidden="true"><use href="#help-icon" /></svg>
+                </span>
                 <span id="score-toggle-help" class="tooltip tooltip-right" role="tooltip"
                   >選択した採点APIの疎通テストに合格すると有効にできます。</span
                 >
@@ -575,8 +587,9 @@
                   tabindex="0"
                   aria-label="採点基準のヘルプ"
                   aria-describedby="score-criteria-help"
-                  >!</span
                 >
+                  <svg width="14" height="14" aria-hidden="true"><use href="#help-icon" /></svg>
+                </span>
                 <span id="score-criteria-help" class="tooltip" role="tooltip"
                   >混雑時は、選択した採点エンジンにコメント本文と採点基準のみを送信します。</span
                 >
