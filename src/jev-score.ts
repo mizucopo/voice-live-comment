@@ -1,8 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ScoreEngine } from "./app-settings.js";
 
-export const DEFAULT_SCORE_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
-export const DEFAULT_SCORE_MODEL = "jev-latest";
 export const DEFAULT_SCORE_CRITERIA = [
   "荒らし・宣伝・連投、配信に無関係な発言、攻撃的な内容や個人情報を含む投稿。",
   "挨拶・絵文字・短い相づちだけ、または配信に関係していても内容をほとんど伝えない反応。",
@@ -16,29 +14,6 @@ export function parseScoreCriteria(input: string): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-}
-
-export function scoreEndpointError(endpoint: string): string | undefined {
-  let url: URL | undefined;
-  try {
-    url = new URL(endpoint);
-  } catch {
-    // Report invalid URLs through the settings form.
-  }
-  const loopback = url && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (
-    !url ||
-    (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
-    url.username ||
-    url.password ||
-    url.href.includes("#")
-  ) {
-    return "HTTPS の採点 API URL を入力してください。端末内の接続先には HTTP も使えます。";
-  }
-}
-
-export function scoreModelError(model: string): string | undefined {
-  if (!model || model.length > 200) return "モデル名を入力してください。";
 }
 
 export function scoreCriteriaError(input: string): string | undefined {

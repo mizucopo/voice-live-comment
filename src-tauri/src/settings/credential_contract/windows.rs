@@ -7,7 +7,7 @@ use uuid::Uuid;
 const CHILD_ID: &str = "VLC_TEST_CREDENTIAL_CHILD_ID";
 const LEGACY: &[u8] = br#"{"gemini":{"key":"old-dummy"}}"#;
 
-struct TestEntries([Entry; 5]);
+struct TestEntries([Entry; 4]);
 
 impl Drop for TestEntries {
     fn drop(&mut self) {
@@ -62,31 +62,24 @@ fn windows_credential_manager_round_trip() {
     if child.is_some() {
         // A fresh process must recover both keys before replacing just one.
         let restored = load();
-        assert!(restored.gemini.key == recognition && restored.score.key == scoring);
+        assert!(restored.gemini.key == recognition && restored.openai.key == scoring);
         save(Provider::Gemini, Some("replacement")).unwrap();
         return;
     }
 
-    let entries = [
-        "api-credentials",
-        "api-gemini",
-        "api-typesafe",
-        "api-grok",
-        "api-openai",
-    ]
-    .map(|account| Entry::new(&service, account).unwrap());
+    let entries = ["api-credentials", "api-gemini", "api-grok", "api-openai"]
+        .map(|account| Entry::new(&service, account).unwrap());
     for entry in &entries {
         assert_absent(entry);
     }
     let fixtures = TestEntries(entries);
-    let [legacy, gemini, typesafe, grok, openai] = &fixtures.0;
+    let [legacy, gemini, grok, openai] = &fixtures.0;
     legacy.set_secret(LEGACY).unwrap();
     assert!(load() == Default::default());
     save(Provider::Gemini, Some(&recognition)).unwrap();
-    save(Provider::TypeSafe, Some(&scoring)).unwrap();
-    assert!(gemini.get_secret().unwrap().len() + typesafe.get_secret().unwrap().len() > 2560);
+    save(Provider::Openai, Some(&scoring)).unwrap();
+    assert!(gemini.get_secret().unwrap().len() + openai.get_secret().unwrap().len() > 2560);
     assert_absent(grok);
-    assert_absent(openai);
 
     let status = Command::new(env::current_exe().unwrap())
         .arg("windows_credential_manager_round_trip")
@@ -95,7 +88,7 @@ fn windows_credential_manager_round_trip() {
         .unwrap();
     assert!(status.success());
     let restored = load();
-    assert!(restored.gemini.key == "replacement" && restored.score.key == scoring);
+    assert!(restored.gemini.key == "replacement" && restored.openai.key == scoring);
 
     // Include the serialized metadata in the byte limit, even if the format changes.
     let overhead = gemini.get_secret().unwrap().len() - restored.gemini.key.len();
@@ -104,13 +97,13 @@ fn windows_credential_manager_round_trip() {
     assert_eq!(gemini.get_secret().unwrap().len(), 2560);
     assert!(save(Provider::Gemini, Some(&format!("{limit}x"))).is_err());
     let restored = load();
-    assert!(restored.gemini.key == limit && restored.score.key == scoring);
+    assert!(restored.gemini.key == limit && restored.openai.key == scoring);
 
     save(Provider::Gemini, None).unwrap();
     assert_absent(gemini);
-    assert!(load().score.key == scoring);
-    save(Provider::TypeSafe, None).unwrap();
-    assert_absent(typesafe);
+    assert!(load().openai.key == scoring);
+    save(Provider::Openai, None).unwrap();
+    assert_absent(openai);
     assert!(load() == Default::default());
     assert!(legacy.get_secret().unwrap() == LEGACY);
     legacy.delete_credential().unwrap();

@@ -1,6 +1,6 @@
 use crate::{
     Desktop,
-    api_test::{self, Auth, Config, Service, TestResult, Verification},
+    api_test::{self, Config, Service, TestResult, Verification},
     chat_avatar::{MAX_IMAGE_BYTES, valid_saved_avatar},
     jev::{self, Engine},
     lock, worker,
@@ -41,6 +41,7 @@ const MAX_BAN_COMMENT_BYTES: usize = 512;
 #[serde(default, rename_all = "camelCase")]
 struct Preferences {
     recognition: Recognition,
+    #[serde(deserialize_with = "deserialize_score")]
     score: Score,
     banned_users: Vec<BannedUser>,
     #[serde(
@@ -121,17 +122,11 @@ struct BannedUserView {
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 struct Credentials {
-    // Keep the old key available to installed versions that still support Google Cloud STT.
-    #[serde(
-        rename = "google",
-        deserialize_with = "deserialize_legacy_google",
-        skip_serializing_if = "Option::is_none"
-    )]
-    legacy_google: Option<Credential>,
+    // Preserve retired providers in the combined OS item for older installations.
+    // They are opaque here and never used to authenticate or sent over IPC.
+    #[serde(flatten, deserialize_with = "deserialize_legacy_credentials")]
+    legacy: BTreeMap<String, Value>,
     grok: Credential,
-    score: Credential,
-    score_endpoint: Option<String>,
-    score_verified_model: Option<String>,
     gemini: Credential,
     gemini_live_verification: Option<Verification>,
     openai: Credential,
@@ -144,12 +139,18 @@ struct Credential {
     verification: Option<Verification>,
 }
 
-fn deserialize_legacy_google<'de, D: Deserializer<'de>>(
+fn deserialize_legacy_credentials<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Credential>, D::Error> {
-    // Older versions serialized this field even when the Google key was unset.
-    Ok(Option::<Credential>::deserialize(deserializer)?
-        .filter(|credential| *credential != Credential::default()))
+) -> Result<BTreeMap<String, Value>, D::Error> {
+    let mut legacy = BTreeMap::<String, Value>::deserialize(deserializer)?;
+    // Empty placeholders and connection metadata alone must not keep a vault item alive.
+    if !legacy
+        .values()
+        .any(|item| item["key"].as_str().is_some_and(|key| !key.is_empty()))
+    {
+        legacy.clear();
+    }
+    Ok(legacy)
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -178,26 +179,35 @@ impl Default for Recognition {
 #[serde(default, rename_all = "camelCase")]
 struct Score {
     engine: Engine,
-    endpoint: String,
-    model: String,
-    auth: Auth,
     criteria: String,
     enabled: bool,
-    anonymous_verified_connection: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    requires_test: bool,
 }
 
 impl Default for Score {
     fn default() -> Self {
         Self {
-            engine: Engine::TypeSafe,
-            endpoint: jev::DEFAULT_ENDPOINT.into(),
-            model: jev::DEFAULT_MODEL.into(),
-            auth: Auth::default(),
+            engine: Engine::Gemini,
             criteria: DEFAULT_CRITERIA.into(),
             enabled: false,
-            anonymous_verified_connection: None,
+            requires_test: true,
         }
     }
+}
+
+// Only persisted settings may name the retired engine. A missing selection used
+// that same default. Never inherit its opt-in or reuse a cached cloud test.
+fn deserialize_score<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Score, D::Error> {
+    let mut saved = Value::deserialize(deserializer)?;
+    if let Some(fields) = saved.as_object_mut()
+        && (!fields.contains_key("engine") || fields["engine"] == "typesafe")
+    {
+        fields.remove("engine");
+        fields.insert("enabled".into(), Value::Bool(false));
+        fields.insert("requiresTest".into(), Value::Bool(true));
+    }
+    serde_json::from_value(saved).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -207,9 +217,6 @@ pub struct Legacy {
     threshold: Option<String>,
     word_boost: Option<String>,
     dictionary: Option<String>,
-    score_endpoint: Option<String>,
-    score_model: Option<String>,
-    score_auth: Option<Auth>,
     score_criteria: Option<String>,
 }
 
@@ -225,9 +232,6 @@ impl From<Legacy> for Preferences {
                 ..defaults.recognition
             },
             score: Score {
-                endpoint: legacy.score_endpoint.unwrap_or(defaults.score.endpoint),
-                model: legacy.score_model.unwrap_or(defaults.score.model),
-                auth: legacy.score_auth.unwrap_or(defaults.score.auth),
                 criteria: legacy.score_criteria.unwrap_or(defaults.score.criteria),
                 ..defaults.score
             },
@@ -249,9 +253,6 @@ pub struct RecognitionInput {
 #[serde(rename_all = "camelCase")]
 pub struct ScoreInput {
     engine: Engine,
-    endpoint: String,
-    model: String,
-    auth: Auth,
     api_key: Option<String>,
     criteria: String,
 }
@@ -282,9 +283,6 @@ struct RecognitionView {
 #[serde(rename_all = "camelCase")]
 struct ScoreView {
     engine: Engine,
-    endpoint: String,
-    model: String,
-    auth: Auth,
     api_key: String,
     criteria: String,
     enabled: bool,
@@ -294,12 +292,6 @@ struct ScoreView {
 impl Score {
     fn connection(&self, credentials: &Credentials) -> Config {
         match self.engine {
-            Engine::TypeSafe => Config::Score {
-                endpoint: self.endpoint.clone(),
-                model: self.model.clone(),
-                auth: self.auth,
-                api_key: self.key(credentials).into(),
-            },
             Engine::Gemini => Config::Gemini {
                 api_key: credentials.gemini.key.clone(),
             },
@@ -309,63 +301,25 @@ impl Score {
         }
     }
 
-    fn anonymous_connection(&self) -> String {
-        fingerprint(&format!("{}\n{}", self.endpoint, self.model))
+    fn credential<'a>(&self, credentials: &'a Credentials) -> &'a Credential {
+        match self.engine {
+            Engine::Gemini => &credentials.gemini,
+            Engine::Openai => &credentials.openai,
+        }
     }
 
     fn verification(&self, credentials: &Credentials) -> Option<Verification> {
-        if let Some(credential) = credentials.cloud_score(self.engine) {
-            return credential
-                .verification
-                .filter(|_| !credential.key.is_empty());
-        }
-        match self.auth {
-            Auth::None
-                if self.anonymous_verified_connection.as_deref()
-                    == Some(self.anonymous_connection().as_str()) =>
-            {
-                Some(Verification::Connected)
-            }
-            Auth::Bearer
-                if !self.key(credentials).is_empty()
-                    && credentials.score_verified_model.as_deref() == Some(self.model.as_str()) =>
-            {
-                credentials.score.verification
-            }
-            _ => None,
-        }
-    }
-
-    fn key<'a>(&self, credentials: &'a Credentials) -> &'a str {
-        if self.engine == Engine::TypeSafe && self.auth == Auth::None {
-            return "";
-        }
-        self.stored_key(credentials)
-    }
-
-    fn stored_key<'a>(&self, credentials: &'a Credentials) -> &'a str {
-        if let Some(credential) = credentials.cloud_score(self.engine) {
-            return &credential.key;
-        }
-        if credentials.score_endpoint.as_deref() == Some(&fingerprint(&self.endpoint)) {
-            &credentials.score.key
-        } else {
-            ""
-        }
+        let credential = self.credential(credentials);
+        credential
+            .verification
+            .filter(|_| !self.requires_test && !credential.key.is_empty())
     }
 
     fn view(&self, credentials: &Credentials) -> ScoreView {
         let verification = self.verification(credentials);
-        let (endpoint, model, auth) = match self.engine.fixed_connection() {
-            Some((endpoint, model)) => (endpoint, model, Auth::Bearer),
-            None => (self.endpoint.as_str(), self.model.as_str(), self.auth),
-        };
         ScoreView {
             engine: self.engine,
-            endpoint: endpoint.into(),
-            model: model.into(),
-            auth,
-            api_key: self.stored_key(credentials).into(),
+            api_key: self.credential(credentials).key.clone(),
             criteria: self.criteria.clone(),
             enabled: self.enabled && verification.is_some(),
             verification,
@@ -380,32 +334,16 @@ impl Score {
         match self.engine {
             Engine::Gemini => credentials.gemini.verification = verification,
             Engine::Openai => credentials.openai.verification = verification,
-            Engine::TypeSafe => {
-                self.anonymous_verified_connection = verification
-                    .filter(|_| self.auth == Auth::None)
-                    .map(|_| self.anonymous_connection());
-                let authenticated = verification.filter(|_| self.auth == Auth::Bearer);
-                credentials.score.verification = authenticated;
-                credentials.score_verified_model = authenticated.map(|_| self.model.clone());
-            }
+        }
+        if verification.is_some() {
+            self.requires_test = false;
         }
         self.enabled &= verification.is_some();
     }
 }
 
-impl Credentials {
-    fn cloud_score(&self, engine: Engine) -> Option<&Credential> {
-        match engine {
-            Engine::TypeSafe => None,
-            Engine::Gemini => Some(&self.gemini),
-            Engine::Openai => Some(&self.openai),
-        }
-    }
-}
-
 fn scoring_service(engine: Engine) -> Service {
     match engine {
-        Engine::TypeSafe => Service::Score,
         Engine::Gemini => Service::Gemini,
         Engine::Openai => Service::Openai,
     }
@@ -679,8 +617,11 @@ impl SettingsData {
     fn snapshot(&self) -> Result<Snapshot, String> {
         let preferences = self.preferences()?;
         let credentials = self.credential_values();
-        let score = &preferences.score;
-        let score = score.view(&credentials);
+        let mut score = preferences.score.view(&credentials);
+        // Keep the shared key only in recognition settings in the IPC snapshot.
+        if score.engine == Engine::Gemini {
+            score.api_key.clear();
+        }
         Ok(Snapshot {
             recognition: RecognitionView {
                 values: preferences.recognition.clone(),
@@ -808,7 +749,7 @@ impl SettingsData {
                 credentials.grok.verification = verification;
                 true
             }
-            Config::Score { .. } | Config::Gemini { .. } | Config::Openai { .. } => {
+            Config::Gemini { .. } | Config::Openai { .. } => {
                 if score.connection(&credentials) != config {
                     return Err(STALE_TEST.into());
                 }
@@ -923,67 +864,33 @@ impl SettingsData {
         if input.engine != score.engine {
             return Err("採点エンジンが変わりました。現在の選択を確認してください。".into());
         }
-        let auth = if score.engine == Engine::TypeSafe {
-            input.auth
-        } else {
-            Auth::Bearer
-        };
-        if (auth == Auth::Bearer || input.api_key.is_some()) && self.credentials.is_none() {
+        if self.credentials.is_none() {
             return Err(CREDENTIAL_ERROR.into());
         }
         let mut credentials = self.credential_values();
-        let old_connection = score.connection(&credentials);
         let criteria = input.criteria.trim().to_owned();
-        let api_key = input.api_key.map(|key| key.trim().to_owned());
         if !jev::valid_criteria(&jev::parse_criteria(&criteria)) {
             return Err(
                 "採点基準を低い順に 2〜10 行、1 行あたり 1000 文字以内で入力してください。".into(),
             );
         }
 
-        match score.engine {
-            Engine::Gemini => {
-                if let Some(key) = api_key {
-                    if self.recognition_active && key != credentials.gemini.key {
-                        return Err("音声認識を停止してから設定を変更してください。".into());
-                    }
-                    credentials.gemini.key = key;
-                }
-            }
-            Engine::Openai => credentials.openai.key = api_key.unwrap_or(credentials.openai.key),
-            Engine::TypeSafe => {
-                let endpoint = input.endpoint.trim();
-                let model = input.model.trim();
-                if jev::endpoint(endpoint).is_err() {
-                    return Err(
-                        "HTTPS の採点 API URL を入力してください。端末内の接続先には HTTP も使えます。"
-                            .into(),
-                    );
-                }
-                if !jev::valid_model(model) {
-                    return Err("モデル名を入力してください。".into());
-                }
-                if let Some(key) =
-                    api_key.or_else(|| (endpoint != score.endpoint).then(String::new))
-                {
-                    credentials.score_endpoint = (!key.is_empty()).then(|| fingerprint(endpoint));
-                    credentials.score.key = key;
-                }
-                score.endpoint = endpoint.into();
-                score.model = model.into();
-                score.auth = auth;
-            }
-        }
         score.criteria = criteria;
-        let connection_changed = score.connection(&credentials) != old_connection;
-        if connection_changed {
+        let new_key = input
+            .api_key
+            .filter(|_| score.engine == Engine::Openai)
+            .map(|key| key.trim().to_owned())
+            .filter(|key| *key != credentials.openai.key);
+        let changed = new_key.is_some();
+        if let Some(key) = new_key {
+            credentials.openai.key = key;
             score.store_verification(&mut credentials, None);
         }
-        let result = self.commit(path, vault, preferences, credentials);
-        if result.is_ok() && connection_changed {
-            self.discard_test(old_connection.service());
+        let snapshot = self.commit(path, vault, preferences, credentials)?;
+        if changed {
+            self.discard_test(Service::Openai);
         }
-        result
+        Ok(snapshot)
     }
 
     fn select_score_engine(
@@ -1349,8 +1256,6 @@ pub async fn discard_api_test(
 }
 
 pub struct ScoringConfig {
-    pub endpoint: String,
-    pub model: String,
     pub criteria: Vec<String>,
     pub api_key: String,
     pub generation: u64,
@@ -1381,15 +1286,9 @@ impl Settings {
         if !score.enabled || score.verification(&credentials).is_none() {
             return Err(jev::ScoreError::Settings);
         }
-        let (endpoint, model) = match engine.fixed_connection() {
-            Some(connection) => connection,
-            None => (score.endpoint.as_str(), score.model.as_str()),
-        };
         Ok(Some(ScoringConfig {
-            endpoint: endpoint.into(),
-            model: model.into(),
             criteria: jev::parse_criteria(&score.criteria),
-            api_key: score.key(&credentials).into(),
+            api_key: score.credential(&credentials).key.clone(),
             generation: data.scoring_generation,
         }))
     }
@@ -1486,23 +1385,11 @@ mod tests {
         }
     }
 
-    fn score(endpoint: &str, auth: Auth, api_key: &str) -> ScoreInput {
+    fn openai_score(api_key: &str) -> ScoreInput {
         ScoreInput {
-            engine: Engine::TypeSafe,
-            endpoint: endpoint.into(),
-            auth,
-            model: "custom-model".into(),
+            engine: Engine::Openai,
             criteria: "custom low\ncustom high".into(),
-            api_key: (auth == Auth::Bearer || !api_key.is_empty()).then(|| api_key.into()),
-        }
-    }
-
-    fn score_check(endpoint: &str, auth: Auth, api_key: &str) -> Config {
-        Config::Score {
-            endpoint: endpoint.into(),
-            model: "custom-model".into(),
-            auth,
-            api_key: api_key.into(),
+            api_key: Some(api_key.into()),
         }
     }
 
@@ -1832,11 +1719,11 @@ mod tests {
             data: Mutex::new(fixture.data),
         };
         assert!(matches!(
-            settings.scoring_config(Engine::TypeSafe, Some(DEMO_CHANNEL_ID)),
+            settings.scoring_config(Engine::Gemini, Some(DEMO_CHANNEL_ID)),
             Ok(None)
         ));
         assert!(matches!(
-            settings.scoring_config(Engine::TypeSafe, None),
+            settings.scoring_config(Engine::Gemini, None),
             Err(jev::ScoreError::Settings)
         ));
         lock(&settings.data)
@@ -1844,13 +1731,13 @@ mod tests {
             .unban_user(&fixture.path, &fixture.vault, DEMO_CHANNEL_ID)
             .unwrap();
         assert!(matches!(
-            settings.scoring_config(Engine::TypeSafe, Some(DEMO_CHANNEL_ID)),
+            settings.scoring_config(Engine::Gemini, Some(DEMO_CHANNEL_ID)),
             Err(jev::ScoreError::Settings)
         ));
     }
 
     #[test]
-    fn saved_gemini_selection_uses_decision_2_without_reconfiguration() {
+    fn saved_gemini_selection_stays_enabled_without_reconfiguration() {
         let mut fixture = Fixture::new();
         fs::write(
             &fixture.path,
@@ -1867,7 +1754,7 @@ mod tests {
 
         let saved = fixture.restart();
         assert_eq!(saved.score.engine, Engine::Gemini);
-        assert_eq!(saved.score.model, "gemini-decision-2");
+        assert!(saved.score.api_key.is_empty());
         assert!(saved.score.enabled);
         assert_eq!(saved.recognition.gemini_key, "shared-key");
         assert_eq!(
@@ -1882,7 +1769,6 @@ mod tests {
             .scoring_config(Engine::Gemini, None)
             .unwrap()
             .unwrap();
-        assert_eq!(active.model, saved.score.model);
         assert_eq!(active.api_key, saved.recognition.gemini_key);
         assert_eq!(active.criteria, ["挨拶", "質問"]);
     }
@@ -1922,7 +1808,7 @@ mod tests {
             .data
             .select_score_engine(&fixture.path, &fixture.vault, Engine::Gemini)
             .unwrap();
-        assert_eq!(selected.score.api_key, selected.recognition.gemini_key);
+        assert!(selected.score.api_key.is_empty());
         assert_eq!(selected.score.verification, None);
         let checked = fixture.accept(scoring.clone(), TestResult::AuthenticationFailed);
         assert_eq!(
@@ -1952,7 +1838,8 @@ mod tests {
             .unwrap();
         assert_eq!(changed.recognition.gemini_live_verification, None);
         assert_eq!(changed.score.verification, None);
-        assert_eq!(changed.score.api_key, "changed-key");
+        assert!(changed.score.api_key.is_empty());
+        assert_eq!(changed.recognition.gemini_key, "changed-key");
         assert_eq!(changed.recognition.grok_key, "grok-key");
         assert_eq!(
             changed.recognition.grok_verification,
@@ -2005,6 +1892,7 @@ mod tests {
     #[test]
     fn ignores_the_legacy_google_key_and_retains_existing_gemini_scoring_verification() {
         let mut fixture = Fixture::new();
+        fs::write(&fixture.path, r#"{"score":{"engine":"gemini"}}"#).unwrap();
         fixture.vault.credentials.replace(
             serde_json::from_value(serde_json::json!({
                 "google": {"key": "legacy-google-key", "verification": "connected"},
@@ -2017,7 +1905,7 @@ mod tests {
             .data
             .select_score_engine(&fixture.path, &fixture.vault, Engine::Gemini)
             .unwrap();
-        assert_eq!(selected.score.api_key, "scoring-key");
+        assert!(selected.score.api_key.is_empty());
         assert_eq!(selected.recognition.gemini_key, "scoring-key");
         assert_eq!(
             selected.score.verification,
@@ -2189,15 +2077,14 @@ mod tests {
     #[test]
     fn scoring_requires_a_pass_and_rubric_reset_saves_no_other_changes() {
         let mut fixture = Fixture::new();
-        let endpoint = "http://localhost:1425/v1/systemone";
+        fixture
+            .data
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Openai)
+            .unwrap();
         let key = "score-test-key";
         let first = fixture
             .data
-            .save_score(
-                &fixture.path,
-                &fixture.vault,
-                score(endpoint, Auth::Bearer, key),
-            )
+            .save_score(&fixture.path, &fixture.vault, openai_score(key))
             .unwrap();
         assert!(!first.score.enabled);
         assert!(
@@ -2207,11 +2094,13 @@ mod tests {
                 .is_err()
         );
         let result = fixture.accept(
-            score_check(endpoint, Auth::Bearer, key),
-            TestResult::Connected,
+            Config::Openai {
+                api_key: key.into(),
+            },
+            TestResult::Authenticated,
         );
         assert!(!result.score.enabled);
-        assert_eq!(result.score.verification, Some(Verification::Connected));
+        assert_eq!(result.score.verification, Some(Verification::Authenticated));
         fixture
             .data
             .set_score_enabled(&fixture.path, &fixture.vault, true)
@@ -2231,80 +2120,22 @@ mod tests {
         assert!(restarted.score.enabled);
 
         let failure = fixture.accept(
-            score_check(endpoint, Auth::Bearer, key),
+            Config::Openai {
+                api_key: key.into(),
+            },
             TestResult::AuthenticationFailed,
         );
         assert!(!failure.score.enabled);
         assert_eq!(failure.score.verification, None);
         let changed = fixture
             .data
-            .save_score(
-                &fixture.path,
-                &fixture.vault,
-                score("http://localhost:1426/v1/systemone", Auth::None, ""),
-            )
+            .save_score(&fixture.path, &fixture.vault, openai_score(""))
             .unwrap();
         assert_eq!(changed.score.verification, None);
-        assert!(fixture.vault.credentials.borrow().score.key.is_empty());
+        assert!(fixture.vault.credentials.borrow().openai.key.is_empty());
         let prefs = fs::read_to_string(&fixture.path).unwrap();
         assert!(!prefs.contains(key));
         assert!(!prefs.contains("apiKey"));
-    }
-
-    #[test]
-    fn retains_a_hidden_typesafe_key_without_authenticating_or_reusing_verification() {
-        let mut fixture = Fixture::new();
-        let endpoint = "http://localhost:1425/v1/systemone";
-        let key = "fixture-bearer-key";
-        fixture
-            .data
-            .save_score(
-                &fixture.path,
-                &fixture.vault,
-                score(endpoint, Auth::None, key),
-            )
-            .unwrap();
-
-        let mut edit = score(endpoint, Auth::None, "");
-        edit.criteria = "changed low\nchanged high".into();
-        fixture
-            .data
-            .save_score(&fixture.path, &fixture.vault, edit)
-            .unwrap();
-        let restarted = fixture.restart();
-        assert!(restarted.score.auth == Auth::None);
-        assert_eq!(restarted.score.api_key, key);
-
-        fixture.accept(score_check(endpoint, Auth::None, ""), TestResult::Connected);
-        fixture
-            .data
-            .set_score_enabled(&fixture.path, &fixture.vault, true)
-            .unwrap();
-        let settings = Settings {
-            data: Mutex::new(fixture.data),
-        };
-        let active = settings
-            .scoring_config(Engine::TypeSafe, None)
-            .unwrap()
-            .unwrap();
-        assert!(active.api_key.is_empty());
-
-        let mut data = lock(&settings.data).unwrap();
-        let mut bearer = score(endpoint, Auth::Bearer, "");
-        bearer.api_key = None;
-        let restored = data
-            .save_score(&fixture.path, &fixture.vault, bearer)
-            .unwrap();
-        assert_eq!(restored.score.api_key, key);
-        assert_eq!(restored.score.verification, None);
-        assert!(!restored.score.enabled);
-        assert!(!fs::read_to_string(&fixture.path).unwrap().contains(key));
-
-        let mut delete = score(endpoint, Auth::None, "");
-        delete.api_key = Some(String::new());
-        data.save_score(&fixture.path, &fixture.vault, delete)
-            .unwrap();
-        assert!(fixture.vault.credentials.borrow().score.key.is_empty());
     }
 
     #[test]
@@ -2316,144 +2147,195 @@ mod tests {
     }
 
     #[test]
-    fn upgrades_existing_typesafe_settings_without_reusing_an_endpoint_only_test() {
+    fn retired_or_implicit_engine_requires_new_test_and_explicit_opt_in() {
+        for explicit in [false, true] {
+            let mut fixture = Fixture::new();
+            let mut score = serde_json::json!({
+                "endpoint": "https://retired.invalid",
+                "auth": "none",
+                "model": "old",
+                "anonymousVerifiedConnection": "old-verification",
+                "criteria": "low\nhigh",
+                "enabled": true
+            });
+            if explicit {
+                score["engine"] = "typesafe".into();
+            }
+            fs::write(
+                &fixture.path,
+                serde_json::json!({"score":score}).to_string(),
+            )
+            .unwrap();
+            fixture.vault.credentials.replace(
+                serde_json::from_value(serde_json::json!({
+                    "score": {"key":"old-key","verification":"connected"},
+                    "gemini": {"key":"shared-key","verification":"authenticated"},
+                    "gemini_live_verification":"authenticated",
+                    "openai": {"key":"other-key","verification":"authenticated"}
+                }))
+                .unwrap(),
+            );
+            let saved = fixture.restart();
+            assert_eq!(saved.score.engine, Engine::Gemini);
+            assert_eq!(saved.score.criteria, "low\nhigh");
+            assert!(saved.score.api_key.is_empty());
+            assert_eq!(saved.score.verification, None);
+            assert!(!saved.score.enabled);
+            assert_eq!(
+                saved.recognition.gemini_live_verification,
+                Some(Verification::Authenticated)
+            );
+            assert!(!serde_json::to_string(&saved).unwrap().contains("old-key"));
+
+            let settings = Settings {
+                data: Mutex::new(fixture.data),
+            };
+            assert!(matches!(
+                settings.scoring_config(Engine::Gemini, None),
+                Err(jev::ScoreError::Settings)
+            ));
+            fixture.data = settings.data.into_inner().unwrap();
+            // Switching providers and reloading must not revive a cached pass.
+            for engine in [Engine::Openai, Engine::Gemini] {
+                fixture
+                    .data
+                    .select_score_engine(&fixture.path, &fixture.vault, engine)
+                    .unwrap();
+                assert_eq!(fixture.restart().score.verification, None);
+                assert!(
+                    fixture
+                        .data
+                        .set_score_enabled(&fixture.path, &fixture.vault, true)
+                        .is_err()
+                );
+            }
+            let config = Config::Gemini {
+                api_key: "shared-key".into(),
+            };
+            let failed = fixture.accept(config.clone(), TestResult::AuthenticationFailed);
+            assert!(!failed.score.enabled);
+            assert_eq!(fixture.restart().score.verification, None);
+            let tested = fixture.accept(config, TestResult::Authenticated);
+            assert!(!tested.score.enabled);
+            assert_eq!(
+                fixture.restart().score.verification,
+                Some(Verification::Authenticated)
+            );
+            fixture
+                .data
+                .set_score_enabled(&fixture.path, &fixture.vault, true)
+                .unwrap();
+            assert!(fixture.restart().score.enabled);
+            let persisted = fs::read_to_string(&fixture.path).unwrap();
+            for retired in [
+                "typesafe",
+                "endpoint",
+                "auth",
+                "model",
+                "anonymousVerifiedConnection",
+            ] {
+                assert!(!persisted.contains(retired));
+            }
+            let vault = serde_json::to_value(&*fixture.vault.credentials.borrow()).unwrap();
+            assert_eq!(vault["score"]["key"], "old-key");
+        }
+    }
+
+    #[test]
+    fn saved_openai_stays_enabled_and_gemini_key_can_only_change_in_recognition() {
         let mut fixture = Fixture::new();
-        let endpoint = "http://localhost:1425/v1/systemone";
         fs::write(
             &fixture.path,
-            serde_json::to_vec(&serde_json::json!({
-                "score": {
-                    "endpoint": endpoint,
-                    "model": "saved-model",
-                    "auth": "bearer",
-                    "criteria": "saved low\nsaved high",
-                    "enabled": true
-                }
-            }))
-            .unwrap(),
+            r#"{"score":{"engine":"openai","criteria":"low\nhigh","enabled":true}}"#,
         )
         .unwrap();
         fixture.vault.credentials.replace(
             serde_json::from_value(serde_json::json!({
-                "score": {"key": "saved-key", "verification": "authenticated"},
-                "score_endpoint": "3f2fcc8fb9e46fae8a5ea22940eceb94f31ead2ceb051fb08d84f301d8251d01"
+                "gemini": {"key":"shared-key","verification":"authenticated"},
+                "openai": {"key":"openai-key","verification":"authenticated"}
             }))
             .unwrap(),
         );
-        let settings = fixture.restart();
-        assert_eq!(settings.score.engine, Engine::TypeSafe);
-        assert_eq!(settings.score.endpoint, endpoint);
-        assert_eq!(settings.score.model, "saved-model");
-        assert_eq!(settings.score.api_key, "saved-key");
-        assert_eq!(settings.score.criteria, "saved low\nsaved high");
-        assert!(!settings.score.enabled);
-        assert_eq!(settings.score.verification, None);
-    }
-
-    #[test]
-    fn keeps_provider_keys_and_verification_independent_across_selection_and_restart() {
-        let mut fixture = Fixture::new();
-        let endpoint = "http://localhost:1425/v1/systemone";
-        let mut input = score(endpoint, Auth::Bearer, "typesafe-key");
-        fixture
-            .data
-            .save_score(&fixture.path, &fixture.vault, input)
+        let restored = fixture.restart();
+        assert!(restored.score.enabled);
+        assert_eq!(restored.score.api_key, "openai-key");
+        let settings = Settings {
+            data: Mutex::new(fixture.data),
+        };
+        let active = settings
+            .scoring_config(Engine::Openai, None)
+            .unwrap()
             .unwrap();
-        fixture.accept(
-            score_check(endpoint, Auth::Bearer, "typesafe-key"),
-            TestResult::Authenticated,
-        );
-        fixture
-            .data
-            .set_score_enabled(&fixture.path, &fixture.vault, true)
-            .unwrap();
+        assert_eq!(active.api_key, "openai-key");
+        assert_eq!(active.criteria, ["low", "high"]);
+        fixture.data = settings.data.into_inner().unwrap();
 
-        for (engine, config, key, verification) in [
-            (
-                Engine::Gemini,
-                Config::Gemini {
-                    api_key: "gemini-key".into(),
-                },
-                "gemini-key",
-                TestResult::Authenticated,
-            ),
-            (
-                Engine::Openai,
-                Config::Openai {
-                    api_key: "openai-key".into(),
-                },
-                "openai-key",
-                TestResult::RateLimited,
-            ),
-        ] {
-            let selected = fixture
-                .data
-                .select_score_engine(&fixture.path, &fixture.vault, engine)
-                .unwrap();
-            assert!(selected.score.api_key.is_empty());
-            assert!(!selected.score.enabled);
-            assert_eq!(selected.score.criteria, "custom low\ncustom high");
-            let (official_endpoint, official_model) = engine.fixed_connection().unwrap();
-            assert_eq!(selected.score.endpoint, official_endpoint);
-            assert_eq!(selected.score.model, official_model);
-            input = score("https://external.example/scoring", Auth::None, key);
-            input.engine = engine;
-            fixture
-                .data
-                .save_score(&fixture.path, &fixture.vault, input)
-                .unwrap();
-            fixture.accept(config, verification);
-            let restored = fixture.restart().score;
-            assert_eq!(restored.engine, engine);
-            assert_eq!(restored.api_key, key);
-            assert_eq!(restored.endpoint, official_endpoint);
-            assert_eq!(restored.verification, verification.verification());
-        }
-
-        let stale = score(endpoint, Auth::None, "");
-        assert!(
-            fixture
-                .data
-                .save_score(&fixture.path, &fixture.vault, stale)
-                .is_err()
-        );
         let gemini = fixture
             .data
             .select_score_engine(&fixture.path, &fixture.vault, Engine::Gemini)
             .unwrap();
-        assert_eq!(gemini.score.api_key, "gemini-key");
-        assert_eq!(gemini.score.verification, Some(Verification::Authenticated));
-        let typesafe = fixture
-            .data
-            .select_score_engine(&fixture.path, &fixture.vault, Engine::TypeSafe)
-            .unwrap();
-        assert_eq!(typesafe.score.endpoint, endpoint);
-        assert_eq!(typesafe.score.model, "custom-model");
-        assert_eq!(typesafe.score.api_key, "typesafe-key");
-        assert_eq!(
-            typesafe.score.verification,
-            Some(Verification::Authenticated)
+        assert!(gemini.score.enabled);
+        assert_eq!(gemini.score.criteria, "low\nhigh");
+        assert!(
+            fixture
+                .data
+                .save_score(&fixture.path, &fixture.vault, openai_score("stale"))
+                .is_err()
         );
+        let input = ScoreInput {
+            engine: Engine::Gemini,
+            ..openai_score("ignored")
+        };
+        fixture
+            .data
+            .save_score(&fixture.path, &fixture.vault, input)
+            .unwrap();
+        let saved = fixture.restart();
+        assert!(saved.score.api_key.is_empty());
+        assert_eq!(saved.recognition.gemini_key, "shared-key");
+        assert!(saved.score.enabled);
+
+        let openai = fixture
+            .data
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Openai)
+            .unwrap();
+        assert_eq!(openai.score.api_key, "openai-key");
+        assert_eq!(openai.score.criteria, "custom low\ncustom high");
+        assert!(openai.score.enabled);
+        fixture.accept(
+            Config::Openai {
+                api_key: "openai-key".into(),
+            },
+            TestResult::RateLimited,
+        );
+        assert_eq!(fixture.restart().score.verification, None);
+        let gemini = fixture
+            .data
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Gemini)
+            .unwrap();
+        assert_eq!(gemini.score.verification, Some(Verification::Authenticated));
+        assert!(!gemini.score.enabled);
         let preferences = fs::read_to_string(&fixture.path).unwrap();
-        for secret in ["typesafe-key", "gemini-key", "openai-key"] {
+        for secret in ["shared-key", "openai-key"] {
             assert!(!preferences.contains(secret));
         }
     }
 
     #[test]
-    fn rejects_delayed_results_after_editing_the_model_or_switching_away_and_back() {
+    fn rejects_delayed_results_after_editing_the_key_or_switching_away_and_back() {
         let mut fixture = Fixture::new();
-        let endpoint = "http://localhost:1425/v1/systemone";
-        let config = score_check(endpoint, Auth::None, "");
         fixture
             .data
-            .save_score(
-                &fixture.path,
-                &fixture.vault,
-                score(endpoint, Auth::None, ""),
-            )
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Openai)
             .unwrap();
-        fixture.accept(config.clone(), TestResult::Connected);
+        let config = Config::Openai {
+            api_key: "original".into(),
+        };
+        fixture
+            .data
+            .save_score(&fixture.path, &fixture.vault, openai_score("original"))
+            .unwrap();
+        fixture.accept(config.clone(), TestResult::Authenticated);
         fixture
             .data
             .set_score_enabled(&fixture.path, &fixture.vault, true)
@@ -2462,31 +2344,30 @@ mod tests {
             data: Mutex::new(fixture.data),
         };
         let before = settings
-            .scoring_config(Engine::TypeSafe, None)
+            .scoring_config(Engine::Openai, None)
             .unwrap()
             .unwrap()
             .generation;
         {
             let mut data = lock(&settings.data).unwrap();
             let id = data.begin_test(config.clone()).unwrap();
-            for engine in [Engine::Gemini, Engine::TypeSafe] {
+            for engine in [Engine::Gemini, Engine::Openai] {
                 data.select_score_engine(&fixture.path, &fixture.vault, engine)
                     .unwrap();
             }
-            data.finish_test(Service::Score, id, TestResult::Connected);
+            data.finish_test(Service::Openai, id, TestResult::Authenticated);
             assert!(
                 data.accept_test(&fixture.path, &fixture.vault, config.clone(), id)
                     .is_err()
             );
             let id = data.begin_test(config.clone()).unwrap();
-            let mut input = score(endpoint, Auth::None, "");
-            input.model = "new-model".into();
+            let input = openai_score("replacement");
             let changed = data
                 .save_score(&fixture.path, &fixture.vault, input)
                 .unwrap();
             assert!(!changed.score.enabled);
             assert_eq!(changed.score.verification, None);
-            data.finish_test(Service::Score, id, TestResult::Connected);
+            data.finish_test(Service::Openai, id, TestResult::Authenticated);
             assert!(
                 data.accept_test(&fixture.path, &fixture.vault, config, id)
                     .is_err()
@@ -2502,7 +2383,7 @@ mod tests {
     }
 
     #[test]
-    fn migrates_only_nonsecret_preferences_once_and_supports_anonymous_api_without_a_vault() {
+    fn migrates_only_nonsecret_preferences_and_keeps_scoring_off_without_a_vault() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("preferences.json");
         let vault = MemoryVault {
@@ -2533,23 +2414,11 @@ mod tests {
             data.save_recognition(&path, &vault, recognition("lost-key", ""), true)
                 .is_err()
         );
-        let config = data
-            .preferences()
-            .unwrap()
-            .score
-            .connection(&Credentials::default());
-        let id = data.begin_test(config.clone()).unwrap();
-        data.finish_test(Service::Score, id, TestResult::Connected);
-        let result = data.accept_test(&path, &vault, config, id).unwrap();
-        assert_eq!(result.score.verification, Some(Verification::Connected));
-        data.set_score_enabled(&path, &vault, true).unwrap();
-        let mut input = score(&settings.score.endpoint, Auth::None, "");
-        input.model = settings.score.model;
-        let anonymous = data.save_score(&path, &vault, input).unwrap();
-        assert!(anonymous.score.enabled);
+        assert_eq!(settings.score.engine, Engine::Gemini);
+        assert!(data.set_score_enabled(&path, &vault, true).is_err());
         let mut restarted = SettingsData::default();
         restarted.initialize(&path, &vault, None).unwrap();
-        assert!(restarted.snapshot().unwrap().score.enabled);
+        assert!(!restarted.snapshot().unwrap().score.enabled);
         let prefs = fs::read_to_string(path).unwrap();
         assert!(!prefs.contains("should-never-be-read"));
         assert!(!prefs.contains("lost-key"));
@@ -2558,7 +2427,10 @@ mod tests {
     #[test]
     fn unavailable_vault_rejects_explicit_key_deletion_but_allows_detail_edits() {
         let mut fixture = Fixture::new();
-        let endpoint = "http://localhost:1425/v1/systemone";
+        fixture
+            .data
+            .select_score_engine(&fixture.path, &fixture.vault, Engine::Openai)
+            .unwrap();
         fixture
             .data
             .save_recognition(
@@ -2573,7 +2445,7 @@ mod tests {
             .save_score(
                 &fixture.path,
                 &fixture.vault,
-                score(endpoint, Auth::Bearer, "saved-score-key"),
+                openai_score("saved-score-key"),
             )
             .unwrap();
 
@@ -2601,7 +2473,7 @@ mod tests {
             fixture.data.save_score(
                 &fixture.path,
                 &fixture.vault,
-                score(endpoint, Auth::Bearer, "")
+                openai_score("")
             ),
             Err(error) if error == CREDENTIAL_ERROR
         ));
@@ -2629,16 +2501,18 @@ mod tests {
         other
             .initialize(&fixture.path, &fixture.vault, None)
             .unwrap();
-        let endpoint = "http://localhost:7012/v1/systemone";
         fixture
             .data
             .update_from_storage(&fixture.path, &fixture.vault, None, |data, path, vault| {
-                data.save_score(path, vault, score(endpoint, Auth::Bearer, "fresh-key"))
+                data.select_score_engine(path, vault, Engine::Openai)?;
+                data.save_score(path, vault, openai_score("fresh-key"))
             })
             .unwrap();
         fixture.accept(
-            score_check(endpoint, Auth::Bearer, "fresh-key"),
-            TestResult::Connected,
+            Config::Openai {
+                api_key: "fresh-key".into(),
+            },
+            TestResult::Authenticated,
         );
         fixture
             .data
@@ -2649,9 +2523,8 @@ mod tests {
                 data.reset_score_criteria(path, vault)
             })
             .unwrap();
-        assert_eq!(fresh.score.endpoint, endpoint);
+        assert_eq!(fresh.score.engine, Engine::Openai);
         assert_eq!(fresh.score.api_key, "fresh-key");
-        assert_eq!(fresh.score.model, "custom-model");
         assert_eq!(fresh.score.criteria, DEFAULT_CRITERIA);
         assert!(fresh.score.enabled);
         assert!(fixture.restart().score.enabled);

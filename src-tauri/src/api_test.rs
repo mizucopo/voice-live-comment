@@ -11,35 +11,25 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_METADATA_BYTES: usize = 64 * 1024;
 const GROK_KEY_INFO: &str = "https://api.x.ai/v1/api-key";
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Auth {
-    #[default]
-    Bearer,
-    None,
-}
-
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Service {
     #[serde(rename = "gemini-live")]
     GeminiLive,
     Grok,
-    Score,
     Gemini,
     Openai,
 }
 
 impl Service {
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 4;
 
     pub fn index(self) -> usize {
         match self {
             Self::GeminiLive => 0,
             Self::Grok => 1,
-            Self::Score => 2,
-            Self::Gemini => 3,
-            Self::Openai => 4,
+            Self::Gemini => 2,
+            Self::Openai => 3,
         }
     }
 }
@@ -58,12 +48,6 @@ pub enum Config {
     Grok {
         api_key: String,
     },
-    Score {
-        endpoint: String,
-        model: String,
-        auth: Auth,
-        api_key: String,
-    },
     Gemini {
         api_key: String,
     },
@@ -77,7 +61,6 @@ impl Config {
         match self {
             Self::GeminiLive { .. } => Service::GeminiLive,
             Self::Grok { .. } => Service::Grok,
-            Self::Score { .. } => Service::Score,
             Self::Gemini { .. } => Service::Gemini,
             Self::Openai { .. } => Service::Openai,
         }
@@ -97,21 +80,6 @@ impl Config {
             Self::Openai { api_key } => Self::Openai {
                 api_key: api_key.trim().into(),
             },
-            Self::Score {
-                endpoint,
-                model,
-                auth,
-                api_key,
-            } => Self::Score {
-                endpoint: endpoint.trim().into(),
-                model: model.trim().into(),
-                auth,
-                api_key: if auth == Auth::Bearer {
-                    api_key.trim().into()
-                } else {
-                    String::new()
-                },
-            },
         }
     }
 }
@@ -120,14 +88,12 @@ impl Config {
 #[serde(rename_all = "snake_case")]
 pub enum Verification {
     Authenticated,
-    Connected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestResult {
     Authenticated,
-    Connected,
     ConnectionFailed,
     AuthenticationFailed,
     InvalidSettings,
@@ -139,7 +105,6 @@ impl TestResult {
     pub fn verification(self) -> Option<Verification> {
         match self {
             Self::Authenticated => Some(Verification::Authenticated),
-            Self::Connected => Some(Verification::Connected),
             _ => None,
         }
     }
@@ -226,21 +191,8 @@ pub async fn check(config: &Config) -> TestResult {
             Err(ProbeError::ConnectionFailed) => TestResult::ConnectionFailed,
         },
         Config::Grok { api_key } => check_grok(api_key).await,
-        Config::Score {
-            endpoint,
-            model,
-            auth,
-            api_key,
-        } => {
-            let key = match auth {
-                Auth::None => "",
-                Auth::Bearer if api_key.is_empty() => return TestResult::InvalidSettings,
-                Auth::Bearer => api_key,
-            };
-            check_score(Engine::TypeSafe, Some((endpoint, model)), key).await
-        }
-        Config::Gemini { api_key } => check_score(Engine::Gemini, None, api_key).await,
-        Config::Openai { api_key } => check_score(Engine::Openai, None, api_key).await,
+        Config::Gemini { api_key } => check_score(Engine::Gemini, api_key).await,
+        Config::Openai { api_key } => check_score(Engine::Openai, api_key).await,
     }
 }
 
@@ -249,24 +201,19 @@ async fn check_grok(api_key: &str) -> TestResult {
         Ok(probe) => probe,
         Err(result) => return result,
     };
-    let Ok(client) = jev::client(false, TIMEOUT) else {
+    let Ok(client) = jev::client(TIMEOUT) else {
         return TestResult::ConnectionFailed;
     };
     probe.run(&client).await.unwrap_or_else(|result| result)
 }
 
-async fn check_score(
-    engine: Engine,
-    custom_connection: Option<(&str, &str)>,
-    api_key: &str,
-) -> TestResult {
-    let result = match ScoreRequest::new(engine, custom_connection, api_key) {
+async fn check_score(engine: Engine, api_key: &str) -> TestResult {
+    let result = match ScoreRequest::new(engine, api_key) {
         Ok(request) => request.probe(TIMEOUT).await,
         Err(error) => Err(error),
     };
     match result {
-        Ok(true) => TestResult::Authenticated,
-        Ok(false) => TestResult::Connected,
+        Ok(()) => TestResult::Authenticated,
         Err(ScoreError::Settings) => TestResult::InvalidSettings,
         Err(ScoreError::AuthenticationFailed) => TestResult::AuthenticationFailed,
         Err(ScoreError::Timeout) => TestResult::Timeout,
@@ -286,14 +233,10 @@ mod tests {
         thread,
     };
 
-    fn mock_api(
-        status: &'static str,
-        headers: String,
-        body: &'static str,
-    ) -> (Url, thread::JoinHandle<(String, String)>) {
+    fn mock_api(body: &'static str) -> (Url, thread::JoinHandle<(String, String)>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = Url::parse(&format!(
-            "http://{}/v1/systemone",
+            "http://{}/v1/api-key",
             listener.local_addr().unwrap()
         ))
         .unwrap();
@@ -319,7 +262,7 @@ mod tests {
             stream.read_exact(&mut request_body).unwrap();
             write!(
                 stream.get_mut(),
-                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -344,91 +287,29 @@ mod tests {
     }
 
     #[test]
-    fn scoring_probe_requires_a_valid_score_and_sends_only_fictional_content() {
-        const SCORE: &str = r#"{"answers":{"readout":{"type":"score","score":0.9}}}"#;
-        let cases = [
-            (Auth::None, "200 OK", SCORE, TestResult::Connected),
-            (Auth::Bearer, "200 OK", SCORE, TestResult::Connected),
-            (
-                Auth::Bearer,
-                "401 Unauthorized",
-                "",
-                TestResult::AuthenticationFailed,
-            ),
-            (
-                Auth::Bearer,
-                "429 Too Many Requests",
-                SCORE,
-                TestResult::RateLimited,
-            ),
-            (
-                Auth::Bearer,
-                "200 OK",
-                r#"{"answers":{"readout":{"type":"score","score":1.9}}}"#,
-                TestResult::ConnectionFailed,
-            ),
-        ];
-        for (auth, status, response, expected) in cases {
-            let (url, server) = mock_api(status, String::new(), response);
-            let config = Config::Score {
-                endpoint: url.into(),
-                model: "custom-model".into(),
-                auth,
-                api_key: "fixture-key".into(),
-            };
-            assert_eq!(tauri::async_runtime::block_on(check(&config)), expected);
-            let (request, body) = server.join().unwrap();
-            let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert!(request.starts_with("post /v1/systemone http/1.1"));
-            assert_eq!(payload["model"], "custom-model");
+    fn rejects_retired_scoring_probes_and_missing_cloud_keys() {
+        let old_probe = serde_json::json!({
+            "service": "score",
+            "endpoint": "https://example.com",
+            "model": "test",
+            "auth": "bearer",
+            "apiKey": "fixture-key",
+        });
+        assert!(serde_json::from_value::<Config>(old_probe).is_err());
+        assert!(serde_json::from_str::<Service>(r#""score""#).is_err());
+        for config in [
+            Config::Gemini {
+                api_key: " ".into(),
+            },
+            Config::Openai {
+                api_key: " ".into(),
+            },
+        ] {
             assert_eq!(
-                payload["state"],
-                "足場を一段ずつ上がる場面で、先にどのスイッチを押せばよいですか？"
-            );
-            assert_eq!(
-                payload["questions"]["readout"]["criteria"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                2
-            );
-            assert_eq!(
-                request.contains("authorization: bearer fixture-key"),
-                auth == Auth::Bearer
+                tauri::async_runtime::block_on(check(&config.normalized())),
+                TestResult::InvalidSettings
             );
         }
-    }
-
-    #[test]
-    fn rejects_redirects_without_contacting_the_new_destination() {
-        let destination = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let headers = format!(
-            "Location: http://{}/redirect\r\n",
-            destination.local_addr().unwrap()
-        );
-        let (url, server) = mock_api("307 Temporary Redirect", headers, "");
-        let config = Config::Score {
-            endpoint: url.into(),
-            model: "fixture-model".into(),
-            auth: Auth::Bearer,
-            api_key: "fixture-key".into(),
-        };
-        assert_eq!(
-            tauri::async_runtime::block_on(check(&config)),
-            TestResult::ConnectionFailed
-        );
-        assert!(
-            server
-                .join()
-                .unwrap()
-                .0
-                .contains("authorization: bearer fixture-key")
-        );
-        destination.set_nonblocking(true).unwrap();
-        assert_eq!(
-            destination.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
     }
 
     #[test]
@@ -445,18 +326,18 @@ mod tests {
             ("OK", TestResult::ConnectionFailed),
         ];
         for (response, expected) in cases {
-            let (url, server) = mock_api("200 OK", String::new(), response);
+            let (url, server) = mock_api(response);
             let probe = Probe {
                 url,
                 key: "fixture-key",
             };
-            let client = jev::client(true, TIMEOUT).unwrap();
+            let client = jev::client(TIMEOUT).unwrap();
             assert_eq!(
                 tauri::async_runtime::block_on(probe.run(&client)).unwrap_or_else(|error| error),
                 expected
             );
             let (request, body) = server.join().unwrap();
-            assert!(request.starts_with("get /v1/systemone http/1.1"));
+            assert!(request.starts_with("get /v1/api-key http/1.1"));
             assert!(request.contains("authorization: bearer fixture-key"));
             assert!(body.is_empty());
         }

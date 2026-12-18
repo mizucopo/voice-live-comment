@@ -209,9 +209,10 @@
         </button>
       </header>
       <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <symbol id="help-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor">
-          <circle cx="8" cy="8" r="6.25" />
-          <path d="M8 4.5v4.25M8 11v.25" stroke-linecap="round" />
+        <symbol id="help-icon" viewBox="0 0 16 16">
+          <circle cx="8" cy="8" r="7" fill="currentColor" />
+          <path d="M8 4.25v4.25" stroke="#fff" stroke-width="1.4" stroke-linecap="round" />
+          <circle cx="8" cy="11.25" r="0.8" fill="#fff" />
         </symbol>
         <symbol id="plug-icon" viewBox="0 0 24 24">
           <path
@@ -318,88 +319,26 @@
             </span>
           </div>
           <form id="score-form" class="settings-grid">
-            <div id="score-engine-field" class="settings-field settings-select settings-full-width">
+            <div class="settings-field settings-select">
               <label for="score-engine">採点エンジン</label>
               <select id="score-engine">
-                <option value="typesafe">TypeSafe / OpenJev</option>
                 <option value="gemini">Gemini Decision 2</option>
                 <option value="openai">GPT-6 Luna Decisions</option>
               </select>
             </div>
-            <div id="score-typesafe-fields" class="settings-grid settings-full-width">
-              <div class="settings-field settings-full-width">
-                <label for="score-endpoint">接続先 URL</label>
-                <input id="score-endpoint" type="url" required />
-              </div>
+            <div id="score-gemini-fields">
               <div class="settings-field">
-                <label for="score-model">モデル</label>
-                <input id="score-model" maxlength="200" required />
-              </div>
-              <div class="settings-field settings-select">
-                <label for="score-auth">認証</label>
-                <select id="score-auth">
-                  <option value="bearer">Bearer API キー</option>
-                  <option value="none">認証なし</option>
-                </select>
-              </div>
-              <div class="api-key-row settings-full-width">
-                <div id="score-key-field" class="settings-field">
-                  <div class="label-with-help">
-                    <label for="score-key">API キー</label>
-                    <span class="tooltip-host">
-                      <span
-                        class="help-icon"
-                        role="img"
-                        tabindex="0"
-                        aria-label="API キーのヘルプ"
-                        aria-describedby="score-auth-help"
-                      >
-                        <svg width="14" height="14" aria-hidden="true">
-                          <use href="#help-icon" />
-                        </svg>
-                      </span>
-                      <span id="score-auth-help" class="tooltip" role="tooltip">
-                        接続先で発行したAPIキーを入力し、疎通テストを実行してください。
-                      </span>
-                    </span>
-                  </div>
-                  <div class="tooltip-host key-entry">
+                <label for="score-gemini-key">Gemini API キーを共用</label>
+                <div class="api-key-row">
+                  <div class="key-entry">
                     <input
-                      id="score-key"
+                      id="score-gemini-key"
                       type="password"
                       autocomplete="off"
-                      autocapitalize="off"
-                      placeholder="APIキーを入力"
+                      readonly
+                      disabled
                     />
-                    <span id="score-key-help" class="tooltip" role="tooltip">
-                      疎通テストに合格するまで、このAPIは有効になりません。
-                    </span>
                   </div>
-                </div>
-                <div class="tooltip-host score-test-control">
-                  <button
-                    id="test-score"
-                    class="icon-button"
-                    type="button"
-                    aria-label="TypeSafe / OpenJev の疎通テスト"
-                    aria-disabled="true"
-                  >
-                    <svg width="22" height="22" aria-hidden="true"><use href="#plug-icon" /></svg>
-                  </button>
-                  <span class="tooltip tooltip-right" aria-hidden="true">疎通テスト</span>
-                </div>
-              </div>
-              <p
-                id="score-test-result"
-                class="api-test-result settings-full-width"
-                role="status"
-                hidden
-              ></p>
-            </div>
-            <div id="score-gemini-fields" hidden>
-              <div class="settings-field">
-                <div class="api-key-row">
-                  <span>Gemini API キーを共用</span>
                   <div class="tooltip-host">
                     <button
                       id="test-gemini"

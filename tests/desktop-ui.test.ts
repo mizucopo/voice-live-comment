@@ -292,7 +292,7 @@ describe("設定画面", () => {
     selectProvider("grok");
 
     const groups = document.querySelectorAll("#settings-dialog .label-with-help");
-    expect(groups).toHaveLength(7);
+    expect(groups).toHaveLength(6);
     expect(document.querySelector("symbol#help-icon")).not.toBeNull();
     for (const group of groups) {
       const icon = group.querySelector<HTMLElement>('[role="img"]');
@@ -1664,19 +1664,17 @@ describe("スーパーチャット", () => {
 });
 
 describe("デスクトップの混雑時採点", () => {
-  it.each(["typesafe", "gemini", "openai"] as const)(
+  it.each(["gemini", "openai"] as const)(
     "%s で本文だけを採点し、一覧と名前付き読み上げを維持する",
     async (engine) => {
       await openOnDesktop("X11; Linux x86_64");
       const lamp = find("#score-lamp");
       expect(lamp.dataset.lit).toBe("false");
       find<HTMLInputElement>('#readout input[value="author-body"]').click();
+      if (engine === "gemini") settings.recognition.geminiKey = "test-key";
       settings.score = {
         engine,
-        endpoint: "https://example.test/v1/systemone",
-        model: "test-model",
-        apiKey: "test-key",
-        auth: "bearer",
+        apiKey: engine === "openai" ? "test-key" : "",
         criteria: "低い\n優先する",
         enabled: true,
         verification: "authenticated",
@@ -1785,15 +1783,15 @@ describe("デスクトップの混雑時採点", () => {
   });
 
   it("設定画面の採点 API 疎通テストと音声認識では点灯しない", async () => {
-    settings.score.auth = "none";
+    settings.recognition.geminiKey = "test-key";
     await openOnDesktop("X11; Linux x86_64");
     mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "test_api") return { result: "connected", testId: 1 };
+      if (command === "test_api") return { result: "authenticated", testId: 1 };
       if (command === "accept_api_test") return structuredClone(settings);
       return desktopCommand(command, args);
     });
     await openOptions();
-    find<HTMLButtonElement>("#test-score").click();
+    find<HTMLButtonElement>("#test-gemini").click();
     await vi.waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("test_api", expect.anything()),
     );
@@ -1852,9 +1850,9 @@ describe("デスクトップの混雑時採点", () => {
   });
 
   it("読み上げない設定では、混雑時採点がオンでも新着を送信しない", async () => {
-    settings.score.auth = "none";
+    settings.recognition.geminiKey = "test-key";
     settings.score.enabled = true;
-    settings.score.verification = "connected";
+    settings.score.verification = "authenticated";
     await openOnDesktop("X11; Linux x86_64");
     find<HTMLInputElement>('#readout input[value="off"]').click();
     expect(find("#score-lamp").dataset.lit).toBe("false");
@@ -1870,22 +1868,30 @@ describe("デスクトップの混雑時採点", () => {
     expect(mocks.invoke.mock.calls.filter(([name]) => name === "speak_comment")).toEqual([]);
   });
 
-  it("未確認の採点設定を復元してもランプを点灯せず、通常の読み上げを続ける", async () => {
-    settings.score.enabled = true;
-    await openOnDesktop("X11; Linux x86_64");
-    expect(find("#score-lamp").dataset.lit).toBe("false");
-    await connect();
-    const first = chatMessage("first", "説明".repeat(35));
-    const second = chatMessage("second", "質問");
-    snapshot = { ...snapshot, messages: [first, second] };
-    await vi.advanceTimersByTimeAsync(750);
-    expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", expect.anything());
-    expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
-      revision: 0,
-      text: first.text,
-      volume: 100,
-    });
-  });
+  it.each([
+    { enabled: true, verification: null },
+    { enabled: false, verification: "authenticated" },
+  ] as const)(
+    "未確認または無効な採点設定では API に送らず、通常の読み上げを続ける（%o）",
+    async ({ enabled, verification }) => {
+      settings.recognition.geminiKey = "test-key";
+      settings.score.enabled = enabled;
+      settings.score.verification = verification;
+      await openOnDesktop("X11; Linux x86_64");
+      expect(find("#score-lamp").dataset.lit).toBe("false");
+      await connect();
+      const first = chatMessage("first", "説明".repeat(35));
+      const second = chatMessage("second", "質問");
+      snapshot = { ...snapshot, messages: [first, second] };
+      await vi.advanceTimersByTimeAsync(750);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", expect.anything());
+      expect(mocks.invoke).toHaveBeenCalledWith("speak_comment", {
+        revision: 0,
+        text: first.text,
+        volume: 100,
+      });
+    },
+  );
 });
 
 describe("アプリ内BAN", () => {
@@ -2267,7 +2273,7 @@ describe("アプリ内BAN", () => {
       if (command === "ban_user") await write;
       return desktopCommand(command, args);
     });
-    settings.score.verification = "connected";
+    settings.score.verification = "authenticated";
     settings.score.enabled = true;
     await openOnDesktop("X11; Linux x86_64");
     const original = message("original");
@@ -2286,7 +2292,7 @@ describe("アプリ内BAN", () => {
     await vi.advanceTimersByTimeAsync(750);
     expect(find("#chat-messages").textContent).not.toContain(fresh.text);
     expect(mocks.invoke).not.toHaveBeenCalledWith("score_chat_comment", {
-      engine: "typesafe",
+      engine: "gemini",
       body: fresh.text,
       authorChannelId: channel,
     });

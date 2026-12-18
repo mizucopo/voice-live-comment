@@ -1,4 +1,4 @@
-use super::{Auth, Config, Credentials, Engine, RecognitionInput, ScoreInput, SettingsData};
+use super::{Config, Credentials, Engine, RecognitionInput, ScoreInput, SettingsData};
 use super::{Snapshot, SystemVault, TestResult, Vault};
 use keyring::{Entry, Error, credential::CredentialApi};
 use std::{
@@ -29,14 +29,14 @@ fn legacy_account(windows: bool) -> &'static str {
 #[derive(Clone, Copy)]
 enum Provider {
     Gemini,
-    TypeSafe,
+    Openai,
 }
 
 impl Provider {
     fn from_field(field: &str) -> Self {
         match field {
             "provider-a" => Self::Gemini,
-            "provider-b" => Self::TypeSafe,
+            "provider-b" => Self::Openai,
             _ => panic!("unknown credential contract field: {field}"),
         }
     }
@@ -44,7 +44,7 @@ impl Provider {
     fn saved_key(self, credentials: &Credentials) -> &str {
         match self {
             Self::Gemini => &credentials.gemini.key,
-            Self::TypeSafe => &credentials.score.key,
+            Self::Openai => &credentials.openai.key,
         }
     }
 
@@ -67,30 +67,22 @@ impl Provider {
                 },
                 true,
             ),
-            Self::TypeSafe => {
-                if data.preferences()?.score.engine != Engine::TypeSafe {
-                    data.select_score_engine(path, vault, Engine::TypeSafe)?;
+            Self::Openai => {
+                if data.preferences()?.score.engine != Engine::Openai {
+                    data.select_score_engine(path, vault, Engine::Openai)?;
                 }
-                data.save_score(path, vault, typesafe_input(data, Auth::Bearer, key)?)
+                data.save_score(
+                    path,
+                    vault,
+                    ScoreInput {
+                        engine: Engine::Openai,
+                        criteria: data.preferences()?.score.criteria.clone(),
+                        api_key: key,
+                    },
+                )
             }
         }
     }
-}
-
-fn typesafe_input(
-    data: &SettingsData,
-    auth: Auth,
-    api_key: Option<String>,
-) -> Result<ScoreInput, String> {
-    let score = &data.preferences()?.score;
-    Ok(ScoreInput {
-        engine: Engine::TypeSafe,
-        endpoint: score.endpoint.clone(),
-        model: score.model.clone(),
-        criteria: score.criteria.clone(),
-        auth,
-        api_key,
-    })
 }
 
 type ItemId = (String, String);
@@ -293,8 +285,8 @@ impl CredentialHarness {
                 )
             };
             let gemini = threads.spawn(move || write(Provider::Gemini, "new-a"));
-            let typesafe = threads.spawn(move || write(Provider::TypeSafe, "new-b"));
-            (gemini.join().unwrap(), typesafe.join().unwrap())
+            let openai = threads.spawn(move || write(Provider::Openai, "new-b"));
+            (gemini.join().unwrap(), openai.join().unwrap())
         });
         keychain.lock().unwrap().read_race = None;
         outcomes.0?;
@@ -336,7 +328,7 @@ impl CredentialHarness {
         let mut credentials = Credentials::default();
         match Provider::from_field(field) {
             Provider::Gemini => credentials.gemini.key = value.into(),
-            Provider::TypeSafe => credentials.score.key = value.into(),
+            Provider::Openai => credentials.openai.key = value.into(),
         }
         self.keychain
             .lock()
@@ -360,22 +352,16 @@ impl CredentialHarness {
     }
 
     pub fn set_visible(&mut self, field: &str, visible: bool) {
-        assert_eq!(field, "provider-b");
-        let auth = if visible { Auth::Bearer } else { Auth::None };
-        let saved = self
-            .edit(|data, path, vault| {
-                data.save_score(path, vault, typesafe_input(data, auth, None)?)
-            })
-            .unwrap();
-        assert!(saved.score.auth == auth);
+        // The OpenAI key field is visible exactly when its engine is selected.
+        self.set_selected(field, visible);
     }
 
     pub fn set_selected(&mut self, field: &str, selected: bool) {
         assert_eq!(field, "provider-b");
         let engine = if selected {
-            Engine::TypeSafe
-        } else {
             Engine::Openai
+        } else {
+            Engine::Gemini
         };
         let saved = self
             .edit(|data, path, vault| data.select_score_engine(path, vault, engine))
@@ -387,17 +373,19 @@ impl CredentialHarness {
         assert_eq!(field, "provider-b");
         let saved = self
             .edit(|data, path, vault| {
-                let score = &data.preferences()?.score;
-                let result = if score.auth == Auth::Bearer {
-                    TestResult::Authenticated
-                } else {
-                    TestResult::Connected
-                };
-                let config = score.connection(&data.credential_values());
+                if data.preferences()?.score.engine != Engine::Openai {
+                    data.select_score_engine(path, vault, Engine::Openai)?;
+                }
+                let config = data
+                    .preferences()?
+                    .score
+                    .connection(&data.credential_values());
                 let test = data.begin_test(config.clone())?;
-                data.finish_test(config.service(), test, result);
+                data.finish_test(config.service(), test, TestResult::Authenticated);
                 data.accept_test(path, vault, config, test)?;
-                data.set_score_enabled(path, vault, true)?;
+                if !enabled {
+                    data.set_score_enabled(path, vault, true)?;
+                }
                 data.set_score_enabled(path, vault, enabled)
             })
             .unwrap();
@@ -447,12 +435,9 @@ mod tests {
         };
         let saved = Credentials {
             gemini: key("gemini-key"),
-            gemini_live_verification: Some(Verification::Connected),
+            gemini_live_verification: Some(Verification::Authenticated),
             grok: key("grok-key"),
             openai: key("openai-key"),
-            score: key("typesafe-key"),
-            score_endpoint: Some("endpoint-hash".into()),
-            score_verified_model: Some("example-model".into()),
             ..Default::default()
         };
         harness
@@ -463,18 +448,42 @@ mod tests {
         harness.restart();
         assert!(harness.data.credentials.as_ref() == Some(&saved));
         let store = harness.keychain.lock().unwrap();
-        assert_eq!(store.items.len(), 4);
+        assert_eq!(store.items.len(), 3);
         for (account, name) in [
             ("api-gemini", "gemini-key"),
             ("api-grok", "grok-key"),
             ("api-openai", "openai-key"),
-            ("api-typesafe", "typesafe-key"),
         ] {
             let bytes = &store.items[&(PRODUCTION.into(), account.into())];
             let value = std::str::from_utf8(bytes).unwrap();
             assert!(value.contains(name));
             assert_eq!(value.matches("-key").count(), 1);
         }
+    }
+
+    #[test]
+    fn windows_ignores_retired_score_credentials_during_load_and_save() {
+        let mut harness = CredentialHarness::empty(true);
+        let retired: ItemId = (PRODUCTION.into(), "api-typesafe".into());
+        let old_data = b"unreadable legacy credential";
+        harness
+            .keychain
+            .lock()
+            .unwrap()
+            .items
+            .insert(retired.clone(), old_data.to_vec());
+        harness.restart();
+        assert!(harness.get("provider-b").unwrap().is_none());
+        harness.set("provider-b", Some("openai-key")).unwrap();
+        harness.restart();
+        assert_eq!(
+            harness.get("provider-b").unwrap().as_deref(),
+            Some("openai-key")
+        );
+        assert_eq!(
+            harness.keychain.lock().unwrap().items[&retired].as_slice(),
+            old_data
+        );
     }
 
     #[test]

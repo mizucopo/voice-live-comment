@@ -6,6 +6,7 @@ import {
   banUser,
   defaultSettings,
   loadSettings,
+  scoringApiKey,
   type BannedUser,
   type BanSettings,
   type Settings,
@@ -352,7 +353,7 @@ function updateMicrophoneStatus(): void {
 }
 
 function scoringEnabled(): boolean {
-  return Boolean(appSettings.score.enabled && appSettings.score.verification);
+  return appSettings.score.enabled && appSettings.score.verification === "authenticated";
 }
 
 function activeSpeechMode(): SpeechMode {
@@ -360,7 +361,7 @@ function activeSpeechMode(): SpeechMode {
 }
 
 function applySettings(next: Settings): void {
-  const previous = appSettings.score;
+  const previous = appSettings;
   const wasEnabled = scoringEnabled();
   appSettings = next;
   recognitionLog.setEnabled(next.recognition.showRecognitionLog);
@@ -370,12 +371,9 @@ function applySettings(next: Settings): void {
     activeSpeechMode() !== "off" &&
     (wasEnabled !== enabled ||
       (enabled &&
-        (previous.engine !== current.engine ||
-          previous.endpoint !== current.endpoint ||
-          previous.auth !== current.auth ||
-          previous.apiKey !== current.apiKey ||
-          previous.model !== current.model ||
-          previous.criteria !== current.criteria)))
+        (previous.score.engine !== current.engine ||
+          scoringApiKey(previous) !== scoringApiKey(next) ||
+          previous.score.criteria !== current.criteria)))
   ) {
     speechQueue.configure(enabled);
   }
