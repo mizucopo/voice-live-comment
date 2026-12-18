@@ -69,6 +69,7 @@ function element<T extends HTMLElement>(selector: string): T {
   return item;
 }
 
+const version = isTauri() ? await getVersion().catch(() => "") : "";
 const connectionForm = element<HTMLFormElement>("#connection-form");
 const urlInput = element<HTMLInputElement>("#stream-url");
 const connectButton = element<HTMLButtonElement>("#connect");
@@ -78,7 +79,6 @@ const logoutButton = element<HTMLButtonElement>("#logout");
 const loginFeedback = element("#login-feedback");
 const accountStatus = element("#youtube-account-status");
 const settingsAccountStatus = element("#settings-account-status");
-const settingsButton = element<HTMLButtonElement>("#open-settings");
 const settingsError = element("#settings-error");
 const connectionStatus = element("#connection-status");
 const targetTitle = element("#target-title");
@@ -227,9 +227,16 @@ const speechQueue = new ReadoutQueue(
 );
 
 let transcribing = false;
+let canStopRecognition = false;
 const recognition = new DesktopRecognition(
   {
     onStateChange: (state) => {
+      const cancellable = state === "starting" || state === "listening";
+      // Keep an open confirmation when the microphone finishes starting.
+      if (cancellable !== canStopRecognition) {
+        canStopRecognition = cancellable;
+        gui.setStopAction(cancellable ? () => void toggleRecognition() : undefined);
+      }
       if (state === "listening") recognitionLog.record("started");
       if (state === "idle") recognitionLog.record("stopped");
       if (state === "stopping") lastRecognitionError = "";
@@ -1426,7 +1433,8 @@ connectionForm.addEventListener("submit", (event) => {
 disconnectButton.addEventListener("click", () => void disconnect());
 loginButton.addEventListener("click", () => void openLogin());
 logoutButton.addEventListener("click", () => void logout());
-const openSettings = initializeSettingsDialog({
+const gui = initializeSettingsDialog({
+  version,
   onOpen: pauseForSettings,
   onClose: resumeAfterSettings,
   onRecognitionLogChanged: (enabled) => recognitionLog.setEnabled(enabled),
@@ -1436,9 +1444,6 @@ const openSettings = initializeSettingsDialog({
     updateRecognitionControls();
   },
   onBansChanged: applyBans,
-});
-settingsButton.addEventListener("click", () => {
-  void openSettings().catch(() => showMessage(settingsError, "設定を開けませんでした。"));
 });
 refreshMics.addEventListener("click", () => void populateMicrophones());
 microphone.addEventListener("change", () => {
@@ -1481,7 +1486,7 @@ speechVolume.addEventListener("input", () => {
   updateSpeechVolumeValue();
   localStorage.setItem(speechVolume.id, speechVolume.value);
 });
-window.addEventListener("keydown", (event) => {
+function handleRecognitionShortcut(event: KeyboardEvent): void {
   if (
     !hasGlobalShortcut &&
     event.code === "Digit9" &&
@@ -1492,7 +1497,8 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     void toggleRecognition();
   }
-});
+}
+window.addEventListener("keydown", handleRecognitionShortcut);
 const accountFocusListener = isTauri()
   ? listen("tauri://focus", () => refreshAccount(), {
       target: { kind: "Window", label: "main" },
@@ -1504,6 +1510,8 @@ window.addEventListener(
     void accountFocusListener?.then((unlisten) => unlisten?.()).catch(() => undefined);
     cancelAccountCheck();
     clearTimeout(recognitionErrorTimer);
+    window.removeEventListener("keydown", handleRecognitionShortcut);
+    gui.dispose();
     superChatSound.close();
     void recognition.close().catch(() => undefined);
   },
@@ -1511,10 +1519,6 @@ window.addEventListener(
 );
 
 if (isTauri()) {
-  const settingsVersion = element("#settings-version");
-  void getVersion()
-    .then((version) => showMessage(settingsVersion, `バージョン ${version}`))
-    .catch(() => undefined);
   initializeScoreLamp(element("#score-lamp"));
   refreshAccount();
   void listen("toggle-recognition", () => void toggleRecognition())

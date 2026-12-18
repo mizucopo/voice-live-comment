@@ -291,22 +291,99 @@ describe("設定画面", () => {
     await openOptions();
     selectProvider("grok");
 
-    const groups = document.querySelectorAll("#settings-dialog .label-with-help");
-    expect(groups).toHaveLength(6);
-    expect(document.querySelector("symbol#help-icon")).not.toBeNull();
+    const groups = [
+      ...document.querySelectorAll("#settings-dialog .gui-label:has(.gui-help)"),
+    ].filter((group) => !group.closest("[hidden]"));
+    expect(groups).toHaveLength(8);
     for (const group of groups) {
-      const icon = group.querySelector<HTMLElement>('[role="img"]');
+      const icon = group.querySelector<HTMLButtonElement>("button.gui-help");
       if (!icon) throw new Error("補足アイコンがありません");
       const tooltip = group.querySelector('[role="tooltip"]');
       expect(tooltip?.textContent.trim()).toBeTruthy();
       expect(icon.getAttribute("aria-describedby")).toBe(tooltip?.id);
       expect(icon.closest("[hidden]")).toBeNull();
-      expect(icon.querySelector("svg use")?.getAttribute("href")).toBe("#help-icon");
       expect(icon.getAttribute("aria-label")).toBeTruthy();
       expect(icon.tabIndex).toBe(0);
       icon.focus();
       expect(document.activeElement).toBe(icon);
     }
+  });
+
+  // jsdom does not dispatch the top modal's native cancel on Escape.
+  function escape(top?: HTMLDialogElement, options: KeyboardEventInit = {}) {
+    const down = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      ...options,
+    });
+    if (
+      document.body.dispatchEvent(down) &&
+      top?.dispatchEvent(new Event("cancel", { cancelable: true }))
+    )
+      top.close();
+    document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true }));
+  }
+
+  it("Esc はリセット確認、設定の順に閉じ、変更を保存して認識を再開する", async () => {
+    settings.recognition.grokKey = "fixture";
+    settings.recognition.grokVerification = "authenticated";
+    localStorage.setItem("provider", "grok");
+    await openOnDesktop("Windows");
+    mocks.recognitionState("listening");
+    await openOptions();
+    const dialog = find<HTMLDialogElement>("#settings-dialog");
+    const dictionary = find<HTMLTextAreaElement>("#dictionary");
+    dictionary.value = "誤認識→表記";
+    dictionary.dispatchEvent(new Event("input"));
+    find<HTMLButtonElement>("#reset-score-criteria").click();
+    const reset = find<HTMLDialogElement>("#reset-score-dialog");
+    expect(reset.open).toBe(true);
+    escape(reset);
+    expect(reset.open).toBe(false);
+    expect(dialog.open).toBe(true);
+    expect(mocks.startRecognition).not.toHaveBeenCalled();
+    escape(dialog);
+    await vi.waitFor(() => expect(dialog.open).toBe(false));
+    expect(settings.recognition.dictionary).toBe("誤認識→表記");
+    await vi.waitFor(() => expect(mocks.startRecognition).toHaveBeenCalledOnce());
+    expect(document.querySelector("dialog[open]")).toBeNull();
+  });
+
+  it("認識を中止するのは Esc の確認で中止を選んだときだけで、処理終了時にも確認を閉じる", () => {
+    const confirmation = find<HTMLDialogElement>(".gui-confirm");
+    escape();
+    expect(confirmation.open).toBe(false);
+    mocks.recognitionState("starting");
+    escape(undefined, { repeat: true });
+    escape(undefined, { isComposing: true });
+    expect(confirmation.open).toBe(false);
+    const background = vi.fn();
+    document.body.addEventListener("keydown", background);
+    document.body.addEventListener("keyup", background);
+    escape();
+    expect(confirmation.open).toBe(true);
+    mocks.recognitionState("listening");
+    expect(confirmation.open).toBe(true);
+    escape(confirmation);
+    expect(confirmation.open).toBe(false);
+    expect(background).not.toHaveBeenCalled();
+    document.body.removeEventListener("keydown", background);
+    document.body.removeEventListener("keyup", background);
+    escape();
+    confirmation.querySelector<HTMLButtonElement>("[autofocus]")!.click();
+    expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    escape();
+    confirmation.querySelector<HTMLButtonElement>(".gui-danger")!.click();
+    expect(mocks.stopRecognition).toHaveBeenCalledOnce();
+    expect(confirmation.open).toBe(false);
+    mocks.recognitionState("listening");
+    escape();
+    expect(confirmation.open).toBe(true);
+    mocks.recognitionState("stopping");
+    expect(confirmation.open).toBe(false);
+    escape();
+    expect(confirmation.open).toBe(false);
   });
 
   it.each(["Windows", "Macintosh", "X11; Linux x86_64"])(
@@ -318,15 +395,20 @@ describe("設定画面", () => {
       });
       await openOnDesktop(userAgent);
       await openOptions();
-      const version = find("#settings-dialog #settings-version");
+      const version = find("#settings-dialog .gui-version");
       expect(version.hidden).toBe(false);
-      expect(version.textContent).toBe("バージョン 4.1.3");
+      expect(version.previousElementSibling).toBe(find("#settings"));
+      expect(version.nextElementSibling).toBeNull();
+      expect(find("#settings-dialog > header .gui-close").getAttribute("aria-label")).toBe(
+        "設定を閉じる",
+      );
+      expect(version.textContent).toBe("v4.1.3");
       await closeOptions();
 
       mocks.getVersion.mockResolvedValue("4.1.4");
       await restartDesktop();
       await openOptions();
-      expect(find("#settings-dialog #settings-version").textContent).toBe("バージョン 4.1.4");
+      expect(find("#settings-dialog .gui-version").textContent).toBe("v4.1.4");
     },
   );
 
@@ -334,7 +416,7 @@ describe("設定画面", () => {
     mocks.getVersion.mockRejectedValue(new Error("unavailable"));
     await openOnDesktop("Windows");
     await openOptions();
-    expect(find("#settings-version").hidden).toBe(true);
+    expect(find(".gui-version").hidden).toBe(true);
     await closeOptions();
   });
 });
@@ -748,7 +830,6 @@ describe("音声認識サービスの選択", () => {
     });
     settings.recognition.grokKey = "test-key";
     settings.recognition.grokVerification = "authenticated";
-    const addWindowListener = vi.spyOn(window, "addEventListener");
     localStorage.setItem("provider", saved);
     await openOnDesktop(userAgent);
 
@@ -766,16 +847,13 @@ describe("音声認識サービスの選択", () => {
     expect(mocks.toggleRecognition).toBeTypeOf("function");
     mocks.toggleRecognition?.();
     await vi.waitFor(() => expect(find("#shortcut").textContent).toContain("この画面内"));
-    const keyboardListener = addWindowListener.mock.calls.find(
-      ([event]) => event === "keydown",
-    )?.[1];
     const keydown = new KeyboardEvent("keydown", {
       code: "Digit9",
       shiftKey: true,
       ctrlKey: true,
       cancelable: true,
     });
-    if (typeof keyboardListener === "function") keyboardListener(keydown);
+    window.dispatchEvent(keydown);
     expect(keydown.defaultPrevented).toBe(true);
     expect(mocks.startRecognition).not.toHaveBeenCalled();
 
@@ -826,7 +904,7 @@ describe("音声認識サービスの選択", () => {
       selectProvider(engine);
       expect(language.closest("[hidden]") === null).toBe(languageVisible);
       expect(wordBoost.closest("[hidden]") === null).toBe(boostVisible);
-      expect(find("#word-boost-help").closest("[hidden]") === null).toBe(boostVisible);
+      expect(find("#word-boost-field .gui-help").closest("[hidden]") === null).toBe(boostVisible);
       expect(find("#threshold").closest("[hidden]")).toBeNull();
       expect(find("#dictionary").closest("[hidden]")).toBeNull();
       expect(find("#provider-status").hidden).toBe(true);
@@ -1056,6 +1134,8 @@ describe("Voice Live Comment の配信接続", () => {
     rejectConnection(new Error("専用 Chrome に接続できません"));
     await vi.advanceTimersByTimeAsync(0);
     expect(find("#connection-status").textContent).toBe("専用 Chrome に接続できません");
+    await openOptions();
+    await closeOptions();
     expect(connectButton.hidden).toBe(false);
     expect(connectButton.disabled).toBe(false);
     expect(disconnectButton.hidden).toBe(true);
