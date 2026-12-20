@@ -123,9 +123,11 @@ beforeEach(() => {
   // The shared GUI creates its dialogs when mounted.
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true;
+    this.querySelector<HTMLElement>("[autofocus]")?.focus();
   };
   HTMLDialogElement.prototype.close = function () {
     this.open = false;
+    this.dispatchEvent(new Event("close"));
   };
 
   stored = defaultSettings();
@@ -895,21 +897,28 @@ describe("設定モーダル", () => {
     stored.score.criteria = "カスタム低\nカスタム高";
     await open();
     const modal = find<HTMLDialogElement>("settings-dialog");
-    const confirmation = find<HTMLDialogElement>("reset-score-dialog");
     enter("score-criteria", "編集中の文章");
     enter("openai-key", "edited-key");
 
     click("reset-score-criteria");
-    expect(confirmation.open).toBe(true);
-    expect(document.activeElement).toBe(find("cancel-score-reset"));
-    esc("reset-score-dialog");
+    const confirmation = document.querySelector<HTMLDialogElement>(".gui-confirm[open]")!;
+    expect(confirmation.getAttribute("aria-label")).toBe("採点基準だけを初期値に戻しますか？");
+    const [cancel, confirm] = confirmation.querySelectorAll("button");
+    if (!cancel || !confirm) throw new Error("採点基準をリセットするか選択できません");
+    expect(document.activeElement).toBe(cancel);
+    expect(cancel.textContent).toBe("いいえ");
+    expect(confirm.textContent).toBe("はい");
+    expect(confirm.classList.contains("gui-primary")).toBe(true);
+    cancel.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
     expect(confirmation.open).toBe(false);
     expect(modal.open).toBe(true);
     expect(find<HTMLTextAreaElement>("score-criteria").value).toBe("編集中の文章");
     expect(invoke).not.toHaveBeenCalledWith("reset_score_criteria");
 
     click("reset-score-criteria");
-    click("confirm-score-reset");
+    document.querySelector<HTMLButtonElement>(".gui-confirm[open] .gui-primary")!.click();
     await vi.waitFor(() =>
       expect(find<HTMLTextAreaElement>("score-criteria").value).toBe(DEFAULT_SCORE_CRITERIA),
     );

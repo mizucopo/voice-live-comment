@@ -11,7 +11,6 @@ import {
   type BanSettings,
   type Settings,
 } from "./app-settings.js";
-import { initializeAppUpdateDialog } from "./app-update.js";
 import { appleModelStatus, type AppleModelStatus } from "./apple-recognition.js";
 import { ChatAvatars } from "./chat-avatars.js";
 import {
@@ -23,6 +22,7 @@ import {
 import { ChatView } from "./chat-view.js";
 import { DesktopRecognition } from "./desktop-recognition.js";
 import { scoreComment } from "./jev-score.js";
+import { startUpdater } from "./lib/updater.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";
 import { RecognitionLog } from "./recognition-log.js";
@@ -85,11 +85,7 @@ const targetTitle = element("#target-title");
 const chatEmpty = element("#chat-empty");
 const chatMessages = element<HTMLOListElement>("#chat-messages");
 const chatAvatars = new ChatAvatars(chatMessages);
-const banDialog = element<HTMLDialogElement>("#ban-user-dialog");
-const banQuestion = element("#ban-user-question");
-const banError = element("#ban-user-error");
-const confirmBan = element<HTMLButtonElement>("#confirm-ban");
-const cancelBan = element<HTMLButtonElement>("#cancel-ban");
+const workspace = element("main");
 const microphone = element<HTMLSelectElement>("#microphone");
 const refreshMics = element<HTMLButtonElement>("#refresh-mics");
 const provider = element<HTMLSelectElement>("#provider");
@@ -179,7 +175,6 @@ const pendingAutomatic: string[] = [];
 const histories = new Map<string, { seen: Set<string>; excluded: Set<string> }>();
 let bannedChannelIds = new Set<string>();
 let unbannedAt: Record<string, number> = {};
-let banTarget: { user: BannedUser; messageId: string; comment: string } | undefined;
 let savingBanChannelId: string | undefined;
 const chatView = new ChatView(chatMessages, openBanDialog);
 const superChatSound = new SuperChatSound();
@@ -317,22 +312,20 @@ function listeningLabel(): string {
   return transcribing ? "認識中（文字起こし中）" : "認識中";
 }
 
-const refreshAppUpdate = isTauri()
-  ? initializeAppUpdateDialog(
-      () =>
-        connecting ||
-        !!connection ||
-        changingAccount ||
-        !!pendingSend ||
-        initializingSettings ||
-        acquiringRecognitionSettings ||
-        recognitionSettingsLocked ||
-        recognition.state !== "idle" ||
-        !!settingsActivity ||
-        banDialog.open,
-      () => recognitionThreshold.finishPendingSave(),
-    )
-  : () => undefined;
+function isBusyForUpdate(): boolean {
+  return (
+    connecting ||
+    !!connection ||
+    changingAccount ||
+    !!pendingSend ||
+    initializingSettings ||
+    acquiringRecognitionSettings ||
+    recognitionSettingsLocked ||
+    recognition.state !== "idle" ||
+    !!savingBanChannelId ||
+    !!document.querySelector(".gui-confirm[open]")
+  );
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -988,48 +981,38 @@ function renderChat(): void {
   chatEmpty.hidden = rows.length > 0;
 }
 
-function openBanDialog(user: BannedUser, messageId: string, comment: string): void {
-  banTarget = { user, messageId, comment };
-  banQuestion.textContent = `${user.name}をBANしますか？`;
-  showMessage(banError);
-  banDialog.showModal();
-  refreshAppUpdate();
-  cancelBan.focus();
+function openBanDialog(user: BannedUser, messageId: string, comment: string, retry = false): void {
+  const description = "このアプリでコメントを非表示にし、読み上げ・採点の対象から外します。";
+  gui.confirm({
+    title: `${user.name}をBANしますか？`,
+    message: retry
+      ? "BANを保存できませんでした。もう一度お試しください。" + description
+      : description,
+    confirmLabel: "BAN",
+    danger: true,
+    onConfirm: () => void saveBan(user, messageId, comment),
+  });
 }
 
-function cancelBanDialog(): void {
-  if (confirmBan.disabled) return;
-  banTarget = undefined;
-  banDialog.close();
-}
-
-cancelBan.addEventListener("click", cancelBanDialog);
-banDialog.addEventListener("close", refreshAppUpdate);
-banDialog.addEventListener("cancel", (event) => {
-  event.preventDefault();
-  cancelBanDialog();
-});
-confirmBan.addEventListener("click", async () => {
-  if (!banTarget || confirmBan.disabled) return;
-  const { user, messageId, comment } = banTarget;
-  confirmBan.disabled = cancelBan.disabled = true;
+async function saveBan(user: BannedUser, messageId: string, comment: string): Promise<void> {
   const avatar = chatAvatars.captureForBan(chat.banAvatarUrls(messageId, user.channelId));
+  // The shared confirmation closes before saving. Keep settings and other bans
+  // from racing the pending write.
+  workspace.inert = true;
   savingBanChannelId = user.channelId;
   updateChat();
   speechQueue.enqueue([]);
   try {
-    const settings = await banUser(user, comment, avatar);
-    banTarget = undefined;
-    banDialog.close();
-    applyBans(settings);
+    applyBans(await banUser(user, comment, avatar));
   } catch {
-    showMessage(banError, "BANを保存できませんでした。もう一度お試しください。");
+    openBanDialog(user, messageId, comment, true);
   } finally {
     savingBanChannelId = undefined;
-    confirmBan.disabled = cancelBan.disabled = false;
+    workspace.inert = false;
     updateChat();
+    refreshAppUpdate();
   }
-});
+}
 
 function stopSpeech(): void {
   speechQueue.reset(scoringEnabled() && activeSpeechMode() !== "off");
@@ -1445,6 +1428,15 @@ const gui = initializeSettingsDialog({
   },
   onBansChanged: applyBans,
 });
+const refreshAppUpdate = isTauri()
+  ? startUpdater(isBusyForUpdate, version ? { gui } : {})
+  : () => undefined;
+function refreshAfterConfirmation(event: Event): void {
+  if (event.target instanceof HTMLDialogElement && event.target.matches(".gui-confirm")) {
+    refreshAppUpdate();
+  }
+}
+document.addEventListener("close", refreshAfterConfirmation, true);
 refreshMics.addEventListener("click", () => void populateMicrophones());
 microphone.addEventListener("change", () => {
   preferredMicrophone = microphone.value;
@@ -1463,7 +1455,10 @@ provider.addEventListener("change", () => {
   if (provider.value === "apple") void refreshAppleModel();
 });
 appleDownload.addEventListener("click", () => void refreshAppleModel(true));
-recognitionButton.addEventListener("click", () => void toggleRecognition());
+recognitionButton.addEventListener("click", () => {
+  if (canStopRecognition) gui.confirmStop();
+  else void toggleRecognition();
+});
 editor.addEventListener("input", updateControls);
 sendButton.addEventListener("click", async () => {
   await transmit(editor.value.trim(), false);
@@ -1511,6 +1506,7 @@ window.addEventListener(
     cancelAccountCheck();
     clearTimeout(recognitionErrorTimer);
     window.removeEventListener("keydown", handleRecognitionShortcut);
+    document.removeEventListener("close", refreshAfterConfirmation, true);
     gui.dispose();
     superChatSound.close();
     void recognition.close().catch(() => undefined);

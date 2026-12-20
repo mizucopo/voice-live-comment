@@ -74,10 +74,11 @@ button:where(:not(.gui-button)):disabled {
   outline-offset: 3px;
 }
 
-.workspace {
+.workspace.gui-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(12rem, 1fr) auto;
+  gap: 0;
   height: 100dvh;
   min-height: 680px;
   padding: 0 1.5rem;
@@ -646,7 +647,7 @@ textarea {
   cursor: default;
 }
 
-footer {
+.workspace > footer {
   padding: var(--gui-space) 0;
 }
 
@@ -842,14 +843,6 @@ footer {
   justify-content: flex-end;
 }
 
-#ban-user-dialog {
-  width: 29rem;
-}
-
-#ban-user-question {
-  margin-block-end: var(--gui-gap);
-}
-
 fieldset {
   min-width: 0;
   padding: 0;
@@ -903,7 +896,7 @@ legend {
 }
 
 @media (max-width: 850px) {
-  .workspace {
+  .workspace.gui-main {
     padding-inline: var(--gui-space);
   }
 

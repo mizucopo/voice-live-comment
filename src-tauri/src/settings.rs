@@ -1,5 +1,4 @@
 use crate::{
-    Desktop,
     api_test::{self, Config, Service, TestResult, Verification},
     chat_avatar::{MAX_IMAGE_BYTES, valid_saved_avatar},
     jev::{self, Engine},
@@ -431,12 +430,6 @@ trait Vault {
 #[derive(Default)]
 pub struct Settings {
     data: Mutex<SettingsData>,
-}
-
-impl Settings {
-    pub fn recognition_active(&self) -> Result<bool, String> {
-        Ok(lock(&self.data)?.recognition_active)
-    }
 }
 
 #[derive(Default)]
@@ -1188,20 +1181,15 @@ pub async fn unban_user(
 pub async fn set_recognition_active(
     window: WebviewWindow,
     state: State<'_, Arc<Settings>>,
-    desktop: State<'_, Arc<Desktop>>,
     active: bool,
 ) -> Result<Snapshot, String> {
     require_main(&window)?;
-    let activity = active
-        .then(|| desktop.update_gate.begin_work())
-        .transpose()?;
     with_data(
         Arc::clone(&state),
         window.app_handle().clone(),
         None,
         false,
         move |data, _, _| {
-            let _activity = activity;
             data.recognition_active = active;
             data.snapshot()
         },

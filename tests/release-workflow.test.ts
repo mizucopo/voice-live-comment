@@ -32,19 +32,18 @@ if sys.argv[1] == "version":
     version = control.read_version(SourceTree(), "working-tree", policy)
     print(json.dumps({"version": version, "tag": control.publication(policy, version)["release_tag"]}))
 elif sys.argv[1] == "assets":
-    from unittest.mock import patch
+    from tempfile import TemporaryDirectory
 
-    spec = importlib.util.spec_from_file_location("updater", ".github/scripts/tauri-updater.py")
-    updater = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(updater)
     version = json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"]
     publication = control.publication(policy, version)
-    release = updater.ReleaseUpdater(
-        {"generated_version": version, "publication": publication}, "voice-live-comment-" + version,
-    )
-    # Use the signature filename to identify each pair without needing a release signing key.
-    with patch.object(updater, "verify_signature", side_effect=lambda package, signature, *_: signature.name):
-        print(json.dumps({"zips": release.zips, "manifest": release.manifest(Path("."))}))
+    with TemporaryDirectory() as tmp:
+        event = Path(tmp) / "event.json"
+        event.write_text(json.dumps({"repository": {"full_name": "mizucopo/voice-live-comment"}}))
+        trailers = control.tauri_tag_trailers(publication, version, "1", "a" * 40, event)
+    receipt = json.loads(trailers.split(": ", 1)[1])
+    receipt["tag"] = publication["release_tag"]
+    _, required, _ = control.tauri_release_state(receipt, [])
+    print(json.dumps({"version": version, "required": required}))
 else:
     print(json.dumps(control.classification(json.load(sys.stdin))))
 `,
@@ -56,31 +55,21 @@ else:
 }
 
 describe("Tauri のリリース設定", () => {
-  it("Windows と macOS の ZIP を残し、更新先には Linux の AppImage と macOS のアーカイブだけを載せる", () => {
+  it("安定版の配布検証は全4環境の製品 ZIP を要求する", () => {
     const result = inspectRelease("assets");
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    const { zips, manifest } = JSON.parse(result.stdout) as {
-      zips: string[];
-      manifest: { version: string; platforms: unknown };
+    const { version, required } = JSON.parse(result.stdout) as {
+      version: string;
+      required: string[];
     };
-    const prefix = `voice-live-comment-${manifest.version}`;
-    const download = `https://github.com/mizucopo/voice-live-comment/releases/download/${manifest.version}`;
-    expect(zips.sort()).toEqual([
+    const prefix = `voice-live-comment-${version}`;
+    expect(required.sort()).toEqual([
+      `${prefix}-linux-x86_64.zip`,
       `${prefix}-macos-arm64.zip`,
       `${prefix}-windows-arm64.zip`,
       `${prefix}-windows-x64.zip`,
     ]);
-    expect(manifest.platforms).toEqual({
-      "linux-x86_64": {
-        url: `${download}/${prefix}-linux-x86_64.AppImage`,
-        signature: `${prefix}-linux-x86_64.AppImage.sig`,
-      },
-      "darwin-aarch64": {
-        url: `${download}/${prefix}-darwin-aarch64.app.tar.gz`,
-        signature: `${prefix}-darwin-aarch64.app.tar.gz.sig`,
-      },
-    });
   });
 
   it("3 つのバージョンソースを照合し、番号を配布タグに使う", () => {

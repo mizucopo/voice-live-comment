@@ -232,17 +232,6 @@ impl Chrome {
         drop(self.account_browser.take());
     }
 
-    pub fn ready_for_restart(&mut self) -> Result<bool, String> {
-        if self.session.is_some() {
-            return Ok(false);
-        }
-        // Leave the profile lock available for the next account check if the update is cancelled.
-        match &mut self.login {
-            Some(login) => login.has_exited(),
-            None => Ok(true),
-        }
-    }
-
     pub fn account(
         &mut self,
         profile: &Path,
