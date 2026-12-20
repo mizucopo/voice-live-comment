@@ -46,6 +46,12 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: mocks.getVersion }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
   isTauri: () => mocks.isTauri,
+  Resource: class {
+    constructor(readonly rid: number) {}
+    async close() {
+      await mocks.invoke("plugin:resources|close", { rid: this.rid });
+    }
+  },
   Channel: class {
     constructor(readonly onmessage: (event: LiveFinal) => void) {}
   },
@@ -199,9 +205,12 @@ async function enableAutomatic(): Promise<void> {
 Object.assign(HTMLDialogElement.prototype, {
   showModal(this: HTMLDialogElement) {
     this.open = true;
+    this.querySelector<HTMLElement>("[autofocus]")?.focus();
   },
   close(this: HTMLDialogElement) {
+    if (!this.open) return;
     this.open = false;
+    this.dispatchEvent(new Event("close"));
   },
 });
 
@@ -283,18 +292,46 @@ afterEach(() => {
   mocks.microphones = [];
 });
 
+// jsdom does not dispatch the top modal's native cancel on Escape.
+function escape(top?: HTMLDialogElement, options: KeyboardEventInit = {}) {
+  const down = new KeyboardEvent("keydown", {
+    key: "Escape",
+    bubbles: true,
+    cancelable: true,
+    ...options,
+  });
+  if (
+    (top ?? document.body).dispatchEvent(down) &&
+    top?.dispatchEvent(new Event("cancel", { cancelable: true }))
+  )
+    top.close();
+  document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true }));
+}
+
 describe("設定画面", () => {
-  it("設定の共通アイコンにフォーカスでき、各項目の補足説明を参照できる", async () => {
+  it("設定では補足のある5項目だけにフォーカス可能なヘルプを表示する", async () => {
     settings.recognition.grokKey = "grok-test-key";
     settings.recognition.grokVerification = "authenticated";
+    settings.score.engine = "openai";
     await openOnDesktop("Macintosh");
     await openOptions();
     selectProvider("grok");
 
-    const groups = [
-      ...document.querySelectorAll("#settings-dialog .gui-label:has(.gui-help)"),
-    ].filter((group) => !group.closest("[hidden]"));
-    expect(groups).toHaveLength(8);
+    const dialog = find("#settings-dialog");
+    const groups = [...dialog.querySelectorAll(".gui-label:has(.gui-help)")];
+    expect(groups.map((group) => group.querySelector("label, h3")?.textContent)).toEqual([
+      "Gemini API キー",
+      "採点API",
+      "ワードブースト",
+      "カスタム辞書",
+      "採点基準（低い順）",
+    ]);
+    expect(dialog.textContent).not.toContain("疎通テストに合格するまで、このAPIは有効になりません");
+    expect(dialog.textContent).not.toContain("0.00 にすると音量による除外なし");
+    expect(dialog.textContent).not.toContain(
+      "選択した採点APIの疎通テストに合格すると有効にできます",
+    );
+    expect(find("#score-enabled").hasAttribute("aria-describedby")).toBe(false);
     for (const group of groups) {
       const icon = group.querySelector<HTMLButtonElement>("button.gui-help");
       if (!icon) throw new Error("補足アイコンがありません");
@@ -309,22 +346,6 @@ describe("設定画面", () => {
     }
   });
 
-  // jsdom does not dispatch the top modal's native cancel on Escape.
-  function escape(top?: HTMLDialogElement, options: KeyboardEventInit = {}) {
-    const down = new KeyboardEvent("keydown", {
-      key: "Escape",
-      bubbles: true,
-      cancelable: true,
-      ...options,
-    });
-    if (
-      document.body.dispatchEvent(down) &&
-      top?.dispatchEvent(new Event("cancel", { cancelable: true }))
-    )
-      top.close();
-    document.body.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true }));
-  }
-
   it("Esc はリセット確認、設定の順に閉じ、変更を保存して認識を再開する", async () => {
     settings.recognition.grokKey = "fixture";
     settings.recognition.grokVerification = "authenticated";
@@ -337,7 +358,7 @@ describe("設定画面", () => {
     dictionary.value = "誤認識→表記";
     dictionary.dispatchEvent(new Event("input"));
     find<HTMLButtonElement>("#reset-score-criteria").click();
-    const reset = find<HTMLDialogElement>("#reset-score-dialog");
+    const reset = find<HTMLDialogElement>(".gui-confirm[open]");
     expect(reset.open).toBe(true);
     escape(reset);
     expect(reset.open).toBe(false);
@@ -351,46 +372,46 @@ describe("設定画面", () => {
   });
 
   it("認識を中止するのは Esc の確認で中止を選んだときだけで、処理終了時にも確認を閉じる", () => {
-    const confirmation = find<HTMLDialogElement>(".gui-confirm");
+    const confirmation = () => document.querySelector<HTMLDialogElement>(".gui-confirm[open]");
     escape();
-    expect(confirmation.open).toBe(false);
+    expect(confirmation()).toBeNull();
     mocks.recognitionState("starting");
     escape(undefined, { repeat: true });
     escape(undefined, { isComposing: true });
-    expect(confirmation.open).toBe(false);
+    expect(confirmation()).toBeNull();
     const background = vi.fn();
     document.body.addEventListener("keydown", background);
     document.body.addEventListener("keyup", background);
     escape();
-    expect(confirmation.open).toBe(true);
+    expect(confirmation()).not.toBeNull();
     mocks.recognitionState("listening");
-    expect(confirmation.open).toBe(true);
-    escape(confirmation);
-    expect(confirmation.open).toBe(false);
+    expect(confirmation()).not.toBeNull();
+    escape(confirmation()!);
+    expect(confirmation()).toBeNull();
     expect(background).not.toHaveBeenCalled();
     document.body.removeEventListener("keydown", background);
     document.body.removeEventListener("keyup", background);
     escape();
-    confirmation.querySelector<HTMLButtonElement>("[autofocus]")!.click();
+    confirmation()!.querySelector<HTMLButtonElement>("[autofocus]")!.click();
     expect(mocks.stopRecognition).not.toHaveBeenCalled();
     escape();
-    confirmation.querySelector<HTMLButtonElement>(".gui-danger")!.click();
+    confirmation()!.querySelector<HTMLButtonElement>(".gui-danger")!.click();
     expect(mocks.stopRecognition).toHaveBeenCalledOnce();
-    expect(confirmation.open).toBe(false);
+    expect(confirmation()).toBeNull();
     mocks.recognitionState("listening");
     escape();
-    expect(confirmation.open).toBe(true);
+    expect(confirmation()).not.toBeNull();
     mocks.recognitionState("stopping");
-    expect(confirmation.open).toBe(false);
+    expect(confirmation()).toBeNull();
     escape();
-    expect(confirmation.open).toBe(false);
+    expect(confirmation()).toBeNull();
   });
 
   it.each(["Windows", "Macintosh", "X11; Linux x86_64"])(
     "%s で更新確認に失敗しても実行中の版を表示し、再起動後は新しい版に切り替わる",
     async (userAgent) => {
       mocks.invoke.mockImplementation(async (command, args) => {
-        if (command === "check_app_update") throw new Error("offline");
+        if (command === "check_update") throw new Error("offline");
         return desktopCommand(command, args);
       });
       await openOnDesktop(userAgent);
@@ -402,13 +423,23 @@ describe("設定画面", () => {
       expect(find("#settings-dialog > header .gui-close").getAttribute("aria-label")).toBe(
         "設定を閉じる",
       );
-      expect(version.textContent).toBe("v4.1.3");
+      const button = find<HTMLButtonElement>(".gui-version button");
+      expect(button.textContent).toBe("v4.1.3");
+      expect(button.getAttribute("aria-label")).toBe("新しいバージョンを確認 (v4.1.3)");
+      button.click();
+      await vi.advanceTimersByTimeAsync(0);
+      const notice = find<HTMLDialogElement>(".gui-notice");
+      expect(notice.textContent).toContain("バージョンを確認できませんでした");
+      expect(document.activeElement?.textContent).toBe("OK");
+      escape(notice);
+      expect(notice.open).toBe(false);
+      expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true);
       await closeOptions();
 
       mocks.getVersion.mockResolvedValue("4.1.4");
       await restartDesktop();
       await openOptions();
-      expect(find("#settings-dialog .gui-version").textContent).toBe("v4.1.4");
+      expect(find("#settings-dialog .gui-version button").textContent).toBe("v4.1.4");
     },
   );
 
@@ -417,19 +448,13 @@ describe("設定画面", () => {
     await openOnDesktop("Windows");
     await openOptions();
     expect(find(".gui-version").hidden).toBe(true);
+    expect(mocks.invoke).toHaveBeenCalledWith("check_update", { legacySkip: null });
     await closeOptions();
   });
 });
 
 describe("アプリのアップデート", () => {
-  const linuxRelease = {
-    currentVersion: "4.1.3",
-    version: "4.1.4",
-    action: "install",
-    macosLaunchApproval: false,
-  };
-  const windowsRelease = { ...linuxRelease, action: "openReleasePage" };
-  const macosRelease = { ...linuxRelease, macosLaunchApproval: true };
+  const release = { rid: 8, currentVersion: "4.1.3", version: "4.1.4", skipped: false };
 
   function updateButton(label: string): HTMLButtonElement {
     const buttons = document.querySelectorAll<HTMLButtonElement>("#app-update-dialog button");
@@ -444,7 +469,7 @@ describe("アプリのアップデート", () => {
     "起動時の確認を一度だけ行い、新版がなければ表示しない (%s)",
     async (result) => {
       mocks.invoke.mockImplementation(async (command, args) => {
-        if (command !== "check_app_update") return desktopCommand(command, args);
+        if (command !== "check_update") return desktopCommand(command, args);
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (result instanceof Error) throw result;
         return result;
@@ -456,16 +481,16 @@ describe("アプリのアップデート", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(document.querySelector("#app-update-dialog")).toBeNull();
       expect(
-        mocks.invoke.mock.calls.filter(([command]) => command === "check_app_update"),
+        mocks.invoke.mock.calls.filter(([command]) => command === "check_update"),
       ).toHaveLength(1);
     },
   );
 
   it("配信の切断と進行中の送信が終わるまでダイアログを表示しない", async () => {
     mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") {
+      if (command === "check_update") {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        return windowsRelease;
+        return release;
       }
       if (command === "disconnect_chat") {
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -492,13 +517,11 @@ describe("アプリのアップデート", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
     expect(find("#app-update-dialog dl div:first-child dd").textContent).toBe(
-      windowsRelease.currentVersion,
+      release.currentVersion,
     );
-    expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe(
-      windowsRelease.version,
-    );
-    expect(find("#app-update-dialog [role=note]").hidden).toBe(true);
-    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
+    expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe(release.version);
+    expect(find("#app-update-dialog [role=note]").textContent).toContain("手動");
+    expect(mocks.invoke).not.toHaveBeenCalledWith("download_update", expect.anything());
   });
 
   it("音声認識の停止と設定ロックの解除が終わるまで待つ", async () => {
@@ -507,9 +530,9 @@ describe("アプリのアップデート", () => {
     localStorage.setItem("provider", "gemini-live");
     mocks.startRecognition.mockImplementation(async () => mocks.recognitionState("listening"));
     mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") {
+      if (command === "check_update") {
         await new Promise((resolve) => setTimeout(resolve, 100));
-        return windowsRelease;
+        return release;
       }
       if (command === "set_recognition_active" && args?.active === false) {
         await new Promise((resolve) => setTimeout(resolve, 200));
@@ -523,6 +546,7 @@ describe("アプリのアップデート", () => {
     expect(document.querySelector("#app-update-dialog")).toBeNull();
 
     find<HTMLButtonElement>("#toggle-recognition").click();
+    find(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(199);
     expect(document.querySelector("#app-update-dialog")).toBeNull();
     await vi.advanceTimersByTimeAsync(1);
@@ -532,253 +556,63 @@ describe("アプリのアップデート", () => {
     expect(mocks.startRecognition).toHaveBeenCalledOnce();
   });
 
-  describe.each([
-    ["Windows", windowsRelease],
-    ["X11; Linux x86_64", linuxRelease],
-    ["Macintosh", macosRelease],
-  ])("%s", (userAgent, release) => {
-    it.each(["あとで", "閉じる", "Escape"])(
-      "あとで・閉じる・Esc は同じ版を次回起動時に再表示する (%s)",
-      async (control) => {
-        mocks.invoke.mockImplementation(async (command, args) =>
-          command === "check_app_update" ? release : desktopCommand(command, args),
-        );
-        await openOnDesktop(userAgent);
-        const dialog = find<HTMLDialogElement>("#app-update-dialog");
-        expect(dialog.open).toBe(true);
-        if (control === "Escape") dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
-        else updateButton(control).click();
-
-        expect(dialog.open).toBe(false);
-        mocks.recognitionState("listening");
-        mocks.recognitionState("idle");
-        await vi.advanceTimersByTimeAsync(60_000);
-        expect(document.querySelector("#app-update-dialog")).toBeNull();
-        expect(mocks.invoke).not.toHaveBeenCalledWith("skip_app_update", expect.anything());
-        expect(mocks.invoke).not.toHaveBeenCalledWith("open_app_release_page", expect.anything());
-        expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
-        await restartDesktop();
-        expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
-      },
-    );
-
-    it("スキップした版は再起動後も表示せず、その後の新版を表示する", async () => {
-      let latest = release.version;
-      let skipped: unknown;
+  it.each(["Windows", "X11; Linux x86_64", "Macintosh"])(
+    "%s でスキップした版を設定から再確認し、指定した ZIP の保存結果を表示する",
+    async (userAgent) => {
+      let skipped = false;
       mocks.invoke.mockImplementation(async (command, args) => {
-        if (command === "check_app_update") {
-          return latest === skipped ? null : { ...release, version: latest };
-        }
-        if (command === "skip_app_update") skipped = args?.version;
+        if (command === "check_update") return { ...release, skipped };
+        if (command === "skip_update") skipped = true;
+        if (command === "download_update") return "/downloads/app.zip";
         return desktopCommand(command, args);
       });
       await openOnDesktop(userAgent);
+      expect(document.activeElement).toBe(updateButton("あとで"));
       updateButton("このバージョンはスキップ").click();
       await vi.advanceTimersByTimeAsync(0);
-      expect(mocks.invoke).toHaveBeenCalledWith("skip_app_update", { version: latest });
-      expect(mocks.invoke).not.toHaveBeenCalledWith("open_app_release_page", expect.anything());
-      expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
-      expect(document.querySelector("#app-update-dialog")).toBeNull();
-
+      expect(mocks.invoke).toHaveBeenCalledWith("skip_update", {
+        rid: release.rid,
+        version: release.version,
+      });
       await restartDesktop();
       expect(document.querySelector("#app-update-dialog")).toBeNull();
-      latest = "4.1.5";
-      await restartDesktop();
-      expect(find<HTMLDialogElement>("#app-update-dialog").open).toBe(true);
-      expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe(latest);
-    });
-  });
+      await openOptions();
+      const version = find(".gui-version button");
+      version.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.activeElement).toBe(updateButton("あとで"));
+      escape(find<HTMLDialogElement>("#app-update-dialog"));
+      expect(document.querySelector("#app-update-dialog")).toBeNull();
+      expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("download_update", expect.anything());
+      version.click();
+      await vi.advanceTimersByTimeAsync(0);
+      updateButton("ダウンロード").click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.invoke).toHaveBeenCalledWith("download_update", { rid: release.rid });
+      expect(find("#app-update-dialog [role=status]").textContent).toContain("/downloads/app.zip");
+      updateButton("閉じる").click();
+      expect(mocks.invoke).toHaveBeenCalledWith("plugin:resources|close", { rid: release.rid });
+      await closeOptions();
+    },
+  );
 
-  it("Windows では表示中の版のリリースページを開き、失敗した場合は再試行できる", async () => {
-    const openPage = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue(undefined);
+  it("起動時の更新案内は採点基準の確認を閉じるまで待ち、設定の上に開く", async () => {
     mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") return windowsRelease;
-      if (command === "open_app_release_page") return openPage(args);
-      return desktopCommand(command, args);
+      if (command !== "check_update") return desktopCommand(command, args);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return release;
     });
     await openOnDesktop("Windows");
-    const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    const button = updateButton("リリースページを開く");
-    expect(find("#app-update-dialog dl div:first-child dd").textContent).toBe("4.1.3");
-    expect(find("#app-update-dialog dl div:last-child dd").textContent).toBe("4.1.4");
-    expect(openPage).not.toHaveBeenCalled();
-
-    button.click();
-    button.dispatchEvent(new Event("click"));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openPage).toHaveBeenCalledExactlyOnceWith({ version: "4.1.4" });
-    expect(dialog.open).toBe(true);
-    expect(find("#app-update-dialog [role=status]").textContent).toContain(
-      "リリースページを開けませんでした",
-    );
-    expect(button.disabled).toBe(false);
-
-    button.click();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(openPage).toHaveBeenCalledTimes(2);
-    expect(openPage).toHaveBeenLastCalledWith({ version: "4.1.4" });
-    expect(dialog.open).toBe(false);
-    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
-    expect(mocks.invoke).not.toHaveBeenCalledWith("skip_app_update", expect.anything());
-  });
-
-  it("Linux では適用直前に状態を再確認し、署名検証に失敗した場合はダイアログ内で知らせる", async () => {
-    const install = vi.fn(async (_args: Record<string, unknown> | undefined) => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      return Promise.reject(
-        "アップデートを取得または検証できませんでした。現在のバージョンを引き続き使用できます。",
-      );
-    });
-    mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") return linuxRelease;
-      if (command === "install_app_update") return install(args);
-      return desktopCommand(command, args);
-    });
-    await openOnDesktop("X11; Linux x86_64");
-    const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    const button = updateButton("更新して再起動");
-    const status = find("#app-update-dialog [role=status]");
-    expect(find("#app-update-dialog [role=note]").hidden).toBe(true);
-    expect(install).not.toHaveBeenCalled();
-    mocks.recognitionState("listening");
-    button.click();
-    expect(install).not.toHaveBeenCalled();
-    expect(dialog.open).toBe(false);
-
-    mocks.recognitionState("idle");
-    expect(dialog.open).toBe(true);
-    expect(install).not.toHaveBeenCalled();
-    button.click();
-    button.dispatchEvent(new Event("click"));
-    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
-    expect(button.disabled).toBe(true);
-    expect(dialog.open).toBe(true);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(status.textContent).toContain("取得しています");
-    expect(install).toHaveBeenCalledExactlyOnceWith({ version: linuxRelease.version });
-
-    await vi.advanceTimersByTimeAsync(100);
-    expect(dialog.open).toBe(true);
-    expect(button.disabled).toBe(false);
-    expect(status.textContent).toContain("現在のバージョンを引き続き使用できます");
-  });
-
-  it("macOS の更新失敗時は起動許可を促さず、再試行で適用できたら再び案内する", async () => {
-    const install = vi
-      .fn()
-      .mockRejectedValueOnce("署名を検証できませんでした。")
-      .mockResolvedValue(false);
-    mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") return macosRelease;
-      if (command === "install_app_update") return install();
-      return desktopCommand(command, args);
-    });
-    await openOnDesktop("Macintosh");
-
-    const approval = find("#app-update-dialog [role=note]");
-    const feedback = find("#app-update-dialog [role=status]");
-    expect(approval.hidden).toBe(false);
-    expect(approval.textContent).toContain("インストール済み");
-    expect(approval.textContent).toContain("Voice Live Comment");
-    expect(approval.textContent).toContain("このまま開く");
-    const button = updateButton("更新して再起動");
-    button.click();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(approval.hidden).toBe(true);
-    expect(feedback.textContent).toContain("署名を検証できませんでした");
-    expect(button.disabled).toBe(false);
-    button.click();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(approval.hidden).toBe(false);
-    expect(feedback.textContent).toContain("更新が完了しました");
-    expect(button.disabled).toBe(true);
-    expect(updateButton("このバージョンはスキップ").disabled).toBe(true);
-    expect(updateButton("閉じる").disabled).toBe(false);
+    await openOptions();
+    find("#reset-score-criteria").click();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(document.querySelector("#app-update-dialog")).toBeNull();
+    escape(find<HTMLDialogElement>(".gui-confirm[open]"));
+    expect(document.activeElement).toBe(updateButton("あとで"));
     updateButton("あとで").click();
-    expect(document.querySelector("#app-update-dialog")).toBeNull();
-  });
-
-  it("スキップの保存に失敗した場合は同じ版で再試行できる", async () => {
-    const save = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("write failed"))
-      .mockResolvedValue(undefined);
-    mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") return windowsRelease;
-      if (command === "skip_app_update") return save(args);
-      return desktopCommand(command, args);
-    });
-    await openOnDesktop("Windows");
-
-    const skip = updateButton("このバージョンはスキップ");
-    skip.click();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(find("#app-update-dialog [role=status]").textContent).toContain("保存できませんでした");
-    expect(skip.disabled).toBe(false);
-    skip.click();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(save).toHaveBeenLastCalledWith({ version: windowsRelease.version });
-    expect(document.querySelector("#app-update-dialog")).toBeNull();
-  });
-
-  async function prepareUpdateWhileSaving(): Promise<void> {
-    mocks.invoke.mockImplementation(async (command, args) => {
-      if (command === "check_app_update") {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        return linuxRelease;
-      }
-      if (command === "install_app_update") return true;
-      if (command === "save_recognition_threshold") {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      return desktopCommand(command, args);
-    });
-    await openOnDesktop("X11; Linux x86_64");
-    const threshold = find<HTMLInputElement>("#recognition-threshold");
-    threshold.valueAsNumber = 0.8;
-    threshold.dispatchEvent(new Event("change"));
-    await vi.advanceTimersByTimeAsync(50);
-    updateButton("更新して再起動").click();
-    expect(updateButton("更新して再起動").disabled).toBe(true);
-    expect(find("#app-update-dialog [role=status]").textContent).toContain("準備しています");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
-  }
-
-  it("しきい値の保存中に音声認識が始まったら、停止後も再操作まで更新を保留する", async () => {
-    await prepareUpdateWhileSaving();
-    const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    mocks.recognitionState("listening");
-    expect(dialog.open).toBe(false);
-    mocks.recognitionState("idle");
-    await vi.advanceTimersByTimeAsync(50);
-    expect(dialog.open).toBe(true);
-    expect(find("#app-update-dialog [role=status]").textContent).toContain("保留");
-    expect(mocks.invoke).not.toHaveBeenCalledWith("install_app_update", expect.anything());
-
-    updateButton("更新して再起動").click();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.invoke).toHaveBeenCalledWith("install_app_update", {
-      version: linuxRelease.version,
-    });
-  });
-
-  it("認識しきい値の保存が終わってから更新を適用し、再起動中は操作を受け付けない", async () => {
-    await prepareUpdateWhileSaving();
-    await vi.advanceTimersByTimeAsync(50);
-    expect(mocks.invoke).toHaveBeenCalledWith("install_app_update", {
-      version: linuxRelease.version,
-    });
-    const dialog = find<HTMLDialogElement>("#app-update-dialog");
-    expect(find("#app-update-dialog [role=status]").textContent).toContain("再起動しています");
-    expect(dialog.querySelector("button:enabled")).toBeNull();
-    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
-    expect(dialog.open).toBe(true);
+    expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("reset_score_criteria");
   });
 });
 
@@ -1995,7 +1829,7 @@ describe("アプリ内BAN", () => {
   function openBan(): void {
     find<HTMLElement>('[data-message-id="original"] summary').click();
     find<HTMLButtonElement>('[data-message-id="original"] button').click();
-    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
+    expect(find(".gui-confirm[open] .gui-danger").textContent).toBe("BAN");
   }
 
   function layoutChat(rowHeight = 48) {
@@ -2093,7 +1927,7 @@ describe("アプリ内BAN", () => {
         loaded,
       );
       openBan();
-      find<HTMLButtonElement>("#confirm-ban").click();
+      find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
       await vi.advanceTimersByTimeAsync(100);
       expect(drawImage).toHaveBeenCalledTimes(loaded ? 1 : 0);
       expect(mocks.invoke).toHaveBeenCalledWith("ban_user", {
@@ -2176,10 +2010,10 @@ describe("アプリ内BAN", () => {
     const neighborTop = rowRect(neighbor).top;
     ban.click();
     await receive(message("sixth", "はる", otherChannel));
-    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(true);
-    expect(find("#ban-user-question").textContent).toBe("はるをBANしますか？");
+    expect(find(".gui-confirm[open] .gui-danger").textContent).toBe("BAN");
+    expect(find(".gui-confirm[open] h2").textContent).toBe("はるをBANしますか？");
     expect(Math.abs(rowRect(original).top - banAnchorTop)).toBeLessThan(1);
-    find<HTMLButtonElement>("#confirm-ban").click();
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "ban_user")).toEqual([
       ["ban_user", { user: { channelId: channel, name: "はる" }, comment: "コメント original" }],
@@ -2215,7 +2049,7 @@ describe("アプリ内BAN", () => {
     await connect();
     list.scrollTop = 96;
     openBan();
-    find<HTMLButtonElement>("#confirm-ban").click();
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(list.scrollTop).toBe(96);
     expect(list.scrollTop).toBe(maxScrollTop());
@@ -2255,7 +2089,7 @@ describe("アプリ内BAN", () => {
     expect(list.scrollTop).toBe(0);
 
     find<HTMLButtonElement>('[data-message-id="original"] button').click();
-    find<HTMLButtonElement>("#confirm-ban").click();
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(actions.isConnected).toBe(false);
     expect(list.children).toHaveLength(250);
@@ -2271,11 +2105,12 @@ describe("アプリ内BAN", () => {
     await connect();
     expect(find<HTMLButtonElement>('[data-message-id="unknown"] button').disabled).toBe(true);
     openBan();
-    find("#ban-user-dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
-    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    expect(document.activeElement?.textContent).toBe("キャンセル");
+    escape(find<HTMLDialogElement>(".gui-confirm[open]"));
+    expect(document.querySelector(".gui-confirm[open]")).toBeNull();
     find<HTMLButtonElement>('[data-message-id="original"] button').click();
-    find<HTMLButtonElement>("#cancel-ban").click();
-    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    find<HTMLButtonElement>(".gui-confirm[open] [autofocus]").click();
+    expect(document.querySelector(".gui-confirm[open]")).toBeNull();
     expect(find("#chat-messages").children).toHaveLength(2);
     expect(mocks.invoke.mock.calls.some(([command]) => command === "ban_user")).toBe(false);
   });
@@ -2286,7 +2121,7 @@ describe("アプリ内BAN", () => {
     await connect();
     openBan();
     await receive(message("newer"));
-    find<HTMLButtonElement>("#confirm-ban").click();
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(0);
     await openOptions();
     const preview = find("#banned-users .ban-comment");
@@ -2302,9 +2137,9 @@ describe("アプリ内BAN", () => {
     snapshot = { ...initialSnapshot, messages: [original, sameName] };
     await connect();
     openBan();
-    find<HTMLButtonElement>("#confirm-ban").click();
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    expect(document.querySelector(".gui-confirm[open]")).toBeNull();
     expect(find("#chat-messages").textContent).not.toContain(original.text);
     expect(find("#chat-messages").textContent).toContain(sameName.text);
 
@@ -2360,7 +2195,8 @@ describe("アプリ内BAN", () => {
     snapshot = { ...initialSnapshot, messages: [original] };
     await connect();
     openBan();
-    find<HTMLButtonElement>("#confirm-ban").click();
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
+    expect(find("main").inert).toBe(true);
     expect(find("#chat-messages").textContent).not.toContain(original.text);
 
     const fresh = { ...message("fresh"), text: "採点に送ってはいけない本文".repeat(7) };
@@ -2382,7 +2218,7 @@ describe("アプリ内BAN", () => {
     });
     expect(find("#chat-messages").textContent).toContain(other.text);
     finishWrite();
-    await vi.waitFor(() => expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false));
+    await vi.waitFor(() => expect(find("main").inert).toBe(false));
     expect(find("#chat-messages").children).toHaveLength(1);
   });
 
@@ -2395,11 +2231,13 @@ describe("アプリ内BAN", () => {
     snapshot = { ...initialSnapshot, messages: [original] };
     await connect();
     openBan();
-    find<HTMLButtonElement>("#confirm-ban").click();
-    await vi.waitFor(() => expect(find("#ban-user-error").hidden).toBe(false));
+    find<HTMLButtonElement>(".gui-confirm[open] .gui-danger").click();
+    await vi.waitFor(() =>
+      expect(find(".gui-confirm[open]").textContent).toContain("BANを保存できませんでした"),
+    );
     expect(find("#chat-messages").textContent).toContain(original.text);
-    find<HTMLButtonElement>("#cancel-ban").click();
-    expect(find<HTMLDialogElement>("#ban-user-dialog").open).toBe(false);
+    find<HTMLButtonElement>(".gui-confirm[open] [autofocus]").click();
+    expect(document.querySelector(".gui-confirm[open]")).toBeNull();
     expect(settings.bannedUsers).toEqual([]);
   });
 });
@@ -3793,6 +3631,10 @@ describe("認識中の表示と音声認識ログ", () => {
     mocks.recognitionState("listening");
     mocks.progress("sent");
     find("#toggle-recognition").click();
+    expect(document.activeElement?.textContent).toBe("続ける");
+    expect(mocks.stopRecognition).not.toHaveBeenCalled();
+    expect(find<HTMLInputElement>("#automatic").checked).toBe(true);
+    find(".gui-confirm[open] .gui-danger").click();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.stopRecognition).toHaveBeenCalledOnce();
     expect(find<HTMLInputElement>("#automatic").checked).toBe(false);

@@ -818,7 +818,7 @@ mod tests {
         };
         assert!(lock_profile(path).is_err());
         chrome.login.as_mut().unwrap().process.wait().unwrap();
-        assert!(chrome.ready_for_restart().unwrap());
+        assert!(chrome.login.as_mut().unwrap().has_exited().unwrap());
         assert!(lock_profile(path).is_err());
         let handed_off = chrome.take_exited_login().unwrap().unwrap();
         assert!(chrome.login.is_none());

@@ -1,29 +1,13 @@
 mod api_test;
-mod app_update;
-#[cfg(target_os = "linux")]
-mod appimage;
 mod apple_speech;
 mod chat_avatar;
 mod chrome;
 mod gemini_live;
 mod jev;
-#[cfg(target_os = "macos")]
-mod macos_app_update;
 mod settings;
 mod speech;
-#[cfg(not(test))]
+mod update_commands;
 mod update_policy;
-
-#[cfg(test)]
-mod update_policy {
-    // The shared constructor requires a real desktop AppHandle. Use the same
-    // policy with a temporary directory in tests that run on Tauri's mock runtime.
-    pub(super) fn test_offer(current: &Version, version: &str, dir: &Path) -> Option<UpdateOffer> {
-        UpdateOffer::for_app(current, version, Some(dir), None)
-    }
-
-    include!("update_policy.rs");
-}
 
 #[cfg(feature = "credential-contract-test")]
 #[doc(hidden)]
@@ -47,7 +31,6 @@ struct Desktop {
     posting: Mutex<Posting>,
     speech: speech::Speech,
     shortcut_available: AtomicBool,
-    update_gate: update_policy::UpdateGate,
 }
 
 #[derive(Default)]
@@ -114,28 +97,18 @@ fn chrome_profile(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 async fn open_login(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
-    let activity = state.update_gate.begin_work()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     lock(&state.posting)?.automatic = false;
-    worker(move || {
-        let _activity = activity;
-        lock(&state.browser)?.open_login(&profile)
-    })
-    .await
+    worker(move || lock(&state.browser)?.open_login(&profile)).await
 }
 
 #[tauri::command]
 async fn logout_youtube(app: AppHandle, state: State<'_, Arc<Desktop>>) -> Result<(), String> {
-    let activity = state.update_gate.begin_work()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     lock(&state.posting)?.automatic = false;
-    worker(move || {
-        let _activity = activity;
-        lock(&state.browser)?.logout(&profile)
-    })
-    .await
+    worker(move || lock(&state.browser)?.logout(&profile)).await
 }
 
 #[tauri::command]
@@ -148,14 +121,7 @@ async fn youtube_account(
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     worker(move || match state.browser.try_lock() {
-        Ok(mut browser) => {
-            // Background polls yield to updates. An update starting during a poll
-            // waits for this browser lock in ready_to_restart before downloading.
-            if state.update_gate.begin_work().is_err() {
-                return Ok(AccountStatus::Busy);
-            }
-            browser.account(&profile, request_id, include_handle)
-        }
+        Ok(mut browser) => browser.account(&profile, request_id, include_handle),
         Err(TryLockError::WouldBlock) => Ok(AccountStatus::Busy),
         Err(TryLockError::Poisoned(_)) => Err("専用 Chrome の状態を確認できません。".into()),
     })
@@ -168,12 +134,10 @@ async fn connect_chat(
     state: State<'_, Arc<Desktop>>,
     url: String,
 ) -> Result<Connection, String> {
-    let activity = state.update_gate.begin_work()?;
     let profile = chrome_profile(&app)?;
     let state = Arc::clone(&state);
     let session = lock(&state.posting)?.replace_session();
     worker(move || {
-        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         lock(&state.posting)?.check(session)?;
         browser.disconnect();
@@ -194,7 +158,6 @@ fn posting_destination_fingerprint(target: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn disconnect_chat(state: State<'_, Arc<Desktop>>, session: u32) -> Result<(), String> {
-    let activity = state.update_gate.begin_work()?;
     let state = Arc::clone(&state);
     let next_session = {
         let mut posting = lock(&state.posting)?;
@@ -202,7 +165,6 @@ async fn disconnect_chat(state: State<'_, Arc<Desktop>>, session: u32) -> Result
         posting.replace_session()
     };
     worker(move || {
-        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         if lock(&state.posting)?.session == next_session {
             browser.disconnect();
@@ -246,7 +208,6 @@ async fn submit_comment(
     text: String,
     attempted: tauri::ipc::Channel<()>,
 ) -> Result<SendOutcome, String> {
-    let activity = state.update_gate.begin_work()?;
     let state = Arc::clone(&state);
     let text = text.trim().to_owned();
     if text.is_empty() || text.encode_utf16().count() > 200 {
@@ -254,7 +215,6 @@ async fn submit_comment(
     }
 
     worker(move || {
-        let _activity = activity;
         let mut browser = lock(&state.browser)?;
         browser.send(
             &text,
@@ -311,10 +271,29 @@ fn microphone_permission(
     }
 }
 
+fn configure_tls() {
+    // The updater and HTTP plugin enable different providers. Gemini's WebSocket
+    // relies on the process default, which rustls cannot infer with both enabled.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub fn run() {
+    configure_tls();
     let state = Arc::new(Desktop::default());
     let context = tauri::generate_context!();
-    let builder = app_update::with_updater(tauri::Builder::default(), context.config());
+    let builder = tauri::Builder::default();
+    // Keep the existing single-instance behavior for macOS and Linux distributions.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let builder = if tauri::is_dev() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+    };
     #[cfg(target_os = "linux")]
     let builder = builder.on_permission_request(|webview, kind| {
         let Ok(url) = webview.url() else {
@@ -329,10 +308,10 @@ pub fn run() {
     });
     builder
         .manage(Arc::clone(&state))
-        .manage(app_update::AppUpdate::default())
         .manage(Arc::new(settings::Settings::default()))
         .manage(apple_speech::Native::default())
         .manage(gemini_live::Sessions::default())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -354,11 +333,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            app_update::check_app_update,
-            #[cfg(windows)]
-            app_update::open_app_release_page,
-            app_update::install_app_update,
-            app_update::skip_app_update,
+            update_commands::check_update,
+            update_commands::skip_update,
+            update_commands::download_update,
             apple_speech::apple_model,
             apple_speech::apple_start,
             apple_speech::apple_feed,
@@ -415,6 +392,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::Posting;
+
+    #[test]
+    fn websocket_and_updater_can_build_tls_clients_together() {
+        super::configure_tls();
+        let _ = rustls::ClientConfig::builder();
+        reqwest::Client::builder().https_only(true).build().unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

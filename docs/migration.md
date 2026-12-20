@@ -1,8 +1,19 @@
 # 旧版からの移行ガイド
 
-[Chrome 拡張機能版](#chrome-拡張機能版からデスクトップアプリへ) · [Windows](#windows) · [Linux の旧 ZIP 版](#linux-の旧-zip-版から-appimage-へ) · [macOS・Linux の署名鍵](#macos-と-linux-の更新署名鍵の切り替え) · [音声認識と採点](#音声認識と採点の再設定)
+[デスクトップ版の初回更新](#デスクトップ版の初回更新) · [Chrome 拡張機能版](#chrome-拡張機能版からデスクトップアプリへ) · [Windows](#windows) · [音声認識と採点](#音声認識と採点の再設定)
 
-移行後は [README のアップデート手順](../README.md#アップデート)で更新できます。公開済みの旧版は [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) の各リリースページから取得できます。
+## デスクトップ版の初回更新
+
+Windows で「リリースページを開く」、macOS・Linux で「更新して再起動」を使っていた版は、更新の確認に `latest.json` を使います。今後のリリースにはこのファイルが含まれないため、初回だけ手動で移行してください。署名鍵を切り替えるための移行版 5.3.1 を経由する必要はありません。
+
+1. Windows の旧インストーラー版や 4.1.0 より前の版をお使いの場合は、先に [Windows の注意点](#windows)を確認してください。
+2. [最新安定版の Assets](https://github.com/mizucopo/voice-live-comment/releases/latest) から [OS に合う ZIP](../README.md#インストール) をダウンロードし、新しいフォルダに展開します。
+3. 作業を保存して旧版を終了し、旧版と同じユーザーで新版を起動します。Windows は `voice-live-comment.exe`、macOS は `Voice Live Comment.app` を使います。Linux は [AppImage に実行権限を付けて起動](../README.md#linux-での起動)します。
+4. 設定の末尾でバージョンを確認し、API キーの疎通結果や専用 Chrome のログイン状態を確認します。必要に応じてショートカットのリンク先を変更します。
+
+macOS の Homebrew 版は、アプリを終了して `brew update`、`brew upgrade --cask voice-live-comment` の順で更新できます。
+
+次の安定版からは[アプリの更新画面](../README.md#アップデート)で ZIP を保存できます。公開済みの旧版は [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) の各リリースページから取得できます。
 
 ## Chrome 拡張機能版からデスクトップアプリへ
 
@@ -11,13 +22,11 @@
 
 ## Windows
 
-### 5.0.0 より前の ZIP 版からの更新
+### 4.1.0 より前の版からの更新
 
-5.0.0 より前の ZIP 版には「リリースページを開く」が表示されないため、GitHub Releases から直接 ZIP をダウンロードします。
-
-1. **4.1.0 より前の版から更新する場合**は、使う API キーをパスワード管理アプリなどから再入力できることを確認します。
+1. 使う API キーをパスワード管理アプリなどから再入力できることを確認します。
 2. Voice Live Comment を終了し、[最新版の Windows 用 ZIP](https://github.com/mizucopo/voice-live-comment/releases/latest) を新しいフォルダに展開して `voice-live-comment.exe` を起動します。
-3. **4.1.0 より前の版から更新した場合**は、「API設定」で必要なキーを入力し直し、使う API ごとに[疎通テスト](settings.md#api-の疎通テストと保存)を実行します。
+3. 「API設定」で必要なキーを入力し直し、使う API ごとに[疎通テスト](settings.md#api-の疎通テストと保存)を実行します。
 
 4.1.0 から、資格情報マネージャーに API キーを用途別に保存します。新版は旧版がまとめて保存した項目を読み取らず、削除もしません。旧版にしか保存していないキーは未設定になります。
 
@@ -32,30 +41,6 @@
 3. 設定と専用 Chrome のログイン状態を確認し、ショートカットのリンク先を新しい実行ファイルに変更します。
 
 旧版をアンインストールする場合は、**アプリのデータを削除するオプションを選ばないでください**。
-
-## Linux の旧 ZIP 版から AppImage へ
-
-1. 旧版を終了し、[最新版](https://github.com/mizucopo/voice-live-comment/releases/latest)から Linux x86_64 用の AppImage をダウンロードします。
-2. 旧 ZIP を展開した場所とは別の、書き込み可能なフォルダに AppImage を保存します。
-3. [Linux での起動手順](../README.md#linux-での起動)に従って実行権限を付け、旧版と同じユーザーで起動して設定を確認します。以降はこの AppImage を使います。
-
-## macOS と Linux の更新署名鍵の切り替え
-
-macOS ARM64 の ZIP 版・Homebrew 版、Linux x86_64 の AppImage で **5.3.0 以前**をお使いの方が対象です。
-
-Homebrew で 3.16.1 より前の版をお使いの場合は、初回だけアプリを終了し、`brew update` の後に `brew upgrade --cask voice-live-comment` を実行して対応版へ更新します。
-
-### 移行版が案内された場合
-
-[移行版 5.3.1](https://github.com/mizucopo/voice-live-comment/releases/tag/5.3.1) が表示されたら「更新して再起動」を選びます。5.3.1 を経由すると、新しい署名鍵で配布される版をアプリ内で検証できます。
-
-### 手動で更新する場合
-
-移行版 5.3.1 を飛ばして新しい版の署名を検証できない場合や、アプリ内更新に対応していない旧版をお使いの場合は、アプリを終了してから手動で更新します。
-
-- **macOS の ZIP 版**は[最新版の ZIP](https://github.com/mizucopo/voice-live-comment/releases/latest) を展開し、[インストール手順](../README.md#インストール)に従ってアプリを入れ替えます。
-- **macOS の Homebrew 版**は `brew upgrade --cask voice-live-comment` を実行します。
-- **Linux** は[最新版の AppImage](https://github.com/mizucopo/voice-live-comment/releases/latest) を保存し、[Linux での起動手順](../README.md#linux-での起動)に従って起動します。
 
 ## 音声認識と採点の再設定
 

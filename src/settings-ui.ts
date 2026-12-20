@@ -120,10 +120,7 @@ export function initializeSettingsDialog({
   sections.hidden = false;
   if (!version) dialog.querySelector<HTMLElement>(".gui-version")!.hidden = true;
   for (const note of sections.querySelectorAll<HTMLElement>("[data-help]")) {
-    const help = createHelp(note.textContent.trim(), note.dataset.help);
-    const toggle = note.parentElement?.querySelector('[role="switch"]');
-    toggle?.setAttribute("aria-describedby", help.querySelector('[role="tooltip"]')!.id);
-    note.replaceWith(help);
+    note.replaceWith(createHelp(note.textContent.trim(), note.dataset.help));
   }
 
   function apiField(service: Service, id: string, label: string, name: string, help = "") {
@@ -162,21 +159,9 @@ export function initializeSettingsDialog({
       "Gemini Transcribe Live 1",
       "Gemini Transcribe Live 1 と Gemini Decision 2 で共用します。疎通テストは個別に実行します。",
     ),
-    grok: apiField(
-      "grok",
-      "grok-key",
-      "Grok STT API キー",
-      "Grok STT",
-      "疎通テストに合格するまで、このAPIは有効になりません。",
-    ),
+    grok: apiField("grok", "grok-key", "Grok STT API キー", "Grok STT"),
     gemini: apiField("gemini", "score-gemini-key", "Gemini API キーを共用", "Gemini Decision 2"),
-    openai: apiField(
-      "openai",
-      "openai-key",
-      "OpenAI API キー",
-      "GPT-6 Luna Decisions",
-      "疎通テストに合格するまで、このAPIは有効になりません。",
-    ),
+    openai: apiField("openai", "openai-key", "OpenAI API キー", "GPT-6 Luna Decisions"),
   };
   const pageStatus = element("settings-status");
   const credentialStatus = element("credential-status");
@@ -200,9 +185,6 @@ export function initializeSettingsDialog({
   const scoreCriteria = element<HTMLTextAreaElement>("score-criteria");
   const scoreEnabled = element<HTMLInputElement>("score-enabled");
   const resetScoreButton = element<HTMLButtonElement>("reset-score-criteria");
-  const resetDialog = element<HTMLDialogElement>("reset-score-dialog");
-  const confirmReset = element<HTMLButtonElement>("confirm-score-reset");
-  const cancelReset = element<HTMLButtonElement>("cancel-score-reset");
   const bannedUsers = element<HTMLUListElement>("banned-users");
   const bannedUsersEmpty = element("banned-users-empty");
   const bannedUsersStatus = element("banned-users-status");
@@ -645,27 +627,24 @@ export function initializeSettingsDialog({
   });
 
   resetScoreButton.addEventListener("click", () => {
-    resetDialog.showModal();
-    cancelReset.focus();
-  });
-  cancelReset.addEventListener("click", () => resetDialog.close());
-  resetDialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    resetDialog.close();
-  });
-  confirmReset.addEventListener("click", () => {
-    resetDialog.close();
-    editedScore.delete("criteria");
-    flushAutosave();
-    scoreCriteria.readOnly = true;
-    writeScoreAction(async () => {
-      try {
-        settings = await resetScoreCriteria();
-        scoreCriteria.value = settings.score.criteria;
-        recordValidation(scoreCriteria);
-      } finally {
-        scoreCriteria.readOnly = false;
-      }
+    gui.confirm({
+      title: "採点基準だけを初期値に戻しますか？",
+      cancelLabel: "いいえ",
+      confirmLabel: "はい",
+      onConfirm() {
+        editedScore.delete("criteria");
+        flushAutosave();
+        scoreCriteria.readOnly = true;
+        writeScoreAction(async () => {
+          try {
+            settings = await resetScoreCriteria();
+            scoreCriteria.value = settings.score.criteria;
+            recordValidation(scoreCriteria);
+          } finally {
+            scoreCriteria.readOnly = false;
+          }
+        });
+      },
     });
   });
 
@@ -706,8 +685,7 @@ export function initializeSettingsDialog({
   );
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    if (resetDialog.open) resetDialog.close();
-    else void requestClose();
+    void requestClose();
   });
 
   async function prepare(): Promise<void> {
