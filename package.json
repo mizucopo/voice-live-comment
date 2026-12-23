@@ -1,6 +1,6 @@
 {
   "name": "voice-live-comment",
-  "version": "8.0.0",
+  "version": "8.0.1",
   "description": "Voice Live Comment",
   "private": true,
   "type": "module",
@@ -29,7 +29,7 @@
     "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "~2.13.0",
+    "@tauri-apps/cli": "~2.13.1",
     "@types/node": "^26.6.6",
     "jsdom": "^31.0.1",
     "oxlint": "^1.95.0",
