@@ -486,6 +486,44 @@ describe("アプリのアップデート", () => {
     },
   );
 
+  it.each([null, new Error("offline")])(
+    "手動更新確認の通知は採点基準の確認が閉じるまで待つ (%s)",
+    async (result) => {
+      let checks = 0;
+      let respond!: () => void;
+      mocks.invoke.mockImplementation(async (command, args) => {
+        if (command !== "check_update") return desktopCommand(command, args);
+        if (++checks === 1) return null;
+        return new Promise((resolve, reject) => {
+          respond = () => (result instanceof Error ? reject(result) : resolve(result));
+        });
+      });
+      await openOnDesktop("Windows");
+      await openOptions();
+      find(".gui-version button").click();
+      find("#reset-score-criteria").click();
+      const prompt = find<HTMLDialogElement>(".gui-confirm[open]");
+      const focus = document.activeElement;
+      respond();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".gui-notice[open]")).toBeNull();
+      expect(document.activeElement).toBe(focus);
+      escape(prompt);
+      await vi.advanceTimersByTimeAsync(0);
+      const notice = find<HTMLDialogElement>(".gui-notice[open]");
+      expect(notice.textContent).toContain(
+        result instanceof Error ? "バージョンを確認できませんでした" : "最新版を使用しています",
+      );
+      expect(document.activeElement?.textContent).toBe("OK");
+      escape(notice);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector(".gui-notice[open]")).toBeNull();
+      expect(find<HTMLDialogElement>("#settings-dialog").open).toBe(true);
+      expect(checks).toBe(2);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("reset_score_criteria");
+    },
+  );
+
   it("配信の切断と進行中の送信が終わるまでダイアログを表示しない", async () => {
     mocks.invoke.mockImplementation(async (command, args) => {
       if (command === "check_update") {
