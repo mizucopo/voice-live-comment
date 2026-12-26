@@ -10,7 +10,7 @@ import {
   type ScoreUpdate,
   type Settings,
 } from "../src/app-settings.js";
-import { DEFAULT_SCORE_CRITERIA } from "../src/jev-score.js";
+import { DEFAULT_SCORE_CRITERIA } from "../src/scoring.js";
 import { initializeSettingsDialog } from "../src/settings-ui.js";
 
 const invoke = vi.hoisted(() =>
