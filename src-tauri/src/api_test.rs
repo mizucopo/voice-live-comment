@@ -139,6 +139,10 @@ impl<'a> Probe<'a> {
             return Ok(TestResult::AuthenticationFailed);
         }
 
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            return Ok(TestResult::RateLimited);
+        }
+
         if !status.is_success() {
             return Ok(TestResult::ConnectionFailed);
         }
@@ -233,13 +237,21 @@ mod tests {
         thread,
     };
 
-    fn mock_api(body: &'static str) -> (Url, thread::JoinHandle<(String, String)>) {
+    fn mock_endpoint() -> (Url, TcpListener) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = Url::parse(&format!(
             "http://{}/v1/api-key",
             listener.local_addr().unwrap()
         ))
         .unwrap();
+        (url, listener)
+    }
+
+    fn mock_api(
+        status: StatusCode,
+        body: &'static str,
+    ) -> (Url, thread::JoinHandle<(String, String)>) {
+        let (url, listener) = mock_endpoint();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -262,7 +274,7 @@ mod tests {
             stream.read_exact(&mut request_body).unwrap();
             write!(
                 stream.get_mut(),
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
@@ -313,20 +325,43 @@ mod tests {
     }
 
     #[test]
-    fn requires_provider_authentication_evidence_and_rejects_disabled_grok_keys() {
+    fn classifies_grok_key_status_and_authentication_evidence() {
         let cases = [
             (
+                StatusCode::OK,
                 r#"{"api_key_blocked":false,"api_key_disabled":false,"team_blocked":false}"#,
                 TestResult::Authenticated,
             ),
             (
+                StatusCode::OK,
                 r#"{"api_key_blocked":false,"api_key_disabled":true,"team_blocked":false}"#,
                 TestResult::AuthenticationFailed,
             ),
-            ("OK", TestResult::ConnectionFailed),
+            (StatusCode::OK, "OK", TestResult::ConnectionFailed),
+            (
+                StatusCode::BAD_REQUEST,
+                "",
+                TestResult::AuthenticationFailed,
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                "",
+                TestResult::AuthenticationFailed,
+            ),
+            (StatusCode::FORBIDDEN, "", TestResult::AuthenticationFailed),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "busy",
+                TestResult::RateLimited,
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                TestResult::ConnectionFailed,
+            ),
         ];
-        for (response, expected) in cases {
-            let (url, server) = mock_api(response);
+        for (status, response, expected) in cases {
+            let (url, server) = mock_api(status, response);
             let probe = Probe {
                 url,
                 key: "fixture-key",
@@ -334,12 +369,27 @@ mod tests {
             let client = scoring::client(TIMEOUT).unwrap();
             assert_eq!(
                 tauri::async_runtime::block_on(probe.run(&client)).unwrap_or_else(|error| error),
-                expected
+                expected,
+                "HTTP {status}"
             );
             let (request, body) = server.join().unwrap();
             assert!(request.starts_with("get /v1/api-key http/1.1"));
             assert!(request.contains("authorization: bearer fixture-key"));
             assert!(body.is_empty());
         }
+    }
+
+    #[test]
+    fn reports_timeout_when_grok_does_not_respond() {
+        let (url, _listener) = mock_endpoint();
+        let probe = Probe {
+            url,
+            key: "fixture-key",
+        };
+        let client = scoring::client(Duration::from_millis(100)).unwrap();
+        assert_eq!(
+            tauri::async_runtime::block_on(probe.run(&client)),
+            Err(TestResult::Timeout)
+        );
     }
 }
