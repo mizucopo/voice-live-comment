@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { DEFAULT_SCORE_CRITERIA } from "./jev-score.js";
+import { DEFAULT_SCORE_CRITERIA } from "./scoring.js";
 import { DEFAULT_RECOGNITION_VOLUME_THRESHOLD } from "./recognition-volume-gate.js";
 
 export type Verification = "authenticated";

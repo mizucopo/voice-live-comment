@@ -21,7 +21,7 @@ import {
 } from "./chat-readout.js";
 import { ChatView } from "./chat-view.js";
 import { DesktopRecognition } from "./desktop-recognition.js";
-import { scoreComment } from "./jev-score.js";
+import { scoreComment } from "./scoring.js";
 import { startUpdater } from "./lib/updater.js";
 import type { MicrophoneState } from "./microphone-monitor.js";
 import { ReadoutQueue } from "./readout-queue.js";

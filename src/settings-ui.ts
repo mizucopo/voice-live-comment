@@ -22,7 +22,7 @@ import {
   type TestResult,
 } from "./app-settings.js";
 import { createApiKeyField, createHelp, mountGui } from "./lib/tauri-gui.js";
-import { scoreCriteriaError } from "./jev-score.js";
+import { scoreCriteriaError } from "./scoring.js";
 import {
   formatRecognitionVolumeThreshold,
   thresholdFromDisplay,

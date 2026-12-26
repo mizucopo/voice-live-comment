@@ -1,8 +1,9 @@
 use crate::{
     api_test::{self, Config, Service, TestResult, Verification},
     chat_avatar::{MAX_IMAGE_BYTES, valid_saved_avatar},
-    jev::{self, Engine},
-    lock, worker,
+    lock,
+    scoring::{self, Engine, ScoreError},
+    worker,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -864,7 +865,7 @@ impl SettingsData {
         }
         let mut credentials = self.credential_values();
         let criteria = input.criteria.trim().to_owned();
-        if !jev::valid_criteria(&jev::parse_criteria(&criteria)) {
+        if !scoring::valid_criteria(&scoring::parse_criteria(&criteria)) {
             return Err(
                 "採点基準を低い順に 2〜10 行、1 行あたり 1000 文字以内で入力してください。".into(),
             );
@@ -1265,19 +1266,19 @@ impl Settings {
         &self,
         engine: Engine,
         author_channel_id: Option<&str>,
-    ) -> Result<Option<ScoringConfig>, jev::ScoreError> {
-        let data = lock(&self.data).map_err(|_| jev::ScoreError::Settings)?;
-        let preferences = data.preferences().map_err(|_| jev::ScoreError::Settings)?;
+    ) -> Result<Option<ScoringConfig>, ScoreError> {
+        let data = lock(&self.data).map_err(|_| ScoreError::Settings)?;
+        let preferences = data.preferences().map_err(|_| ScoreError::Settings)?;
         let score = &preferences.score;
         if score.engine != engine || is_banned(preferences, author_channel_id) {
             return Ok(None);
         }
         let credentials = data.credential_values();
         if !score.enabled || score.verification(&credentials).is_none() {
-            return Err(jev::ScoreError::Settings);
+            return Err(ScoreError::Settings);
         }
         Ok(Some(ScoringConfig {
-            criteria: jev::parse_criteria(&score.criteria),
+            criteria: scoring::parse_criteria(&score.criteria),
             api_key: score.credential(&credentials).key.clone(),
             generation: data.scoring_generation,
         }))
@@ -1287,9 +1288,9 @@ impl Settings {
         &self,
         generation: u64,
         author_channel_id: Option<&str>,
-    ) -> Result<bool, jev::ScoreError> {
-        let data = lock(&self.data).map_err(|_| jev::ScoreError::Settings)?;
-        let preferences = data.preferences().map_err(|_| jev::ScoreError::Settings)?;
+    ) -> Result<bool, ScoreError> {
+        let data = lock(&self.data).map_err(|_| ScoreError::Settings)?;
+        let preferences = data.preferences().map_err(|_| ScoreError::Settings)?;
         Ok(data.scoring_generation == generation && !is_banned(preferences, author_channel_id))
     }
 }
@@ -1714,7 +1715,7 @@ mod tests {
         ));
         assert!(matches!(
             settings.scoring_config(Engine::Gemini, None),
-            Err(jev::ScoreError::Settings)
+            Err(ScoreError::Settings)
         ));
         lock(&settings.data)
             .unwrap()
@@ -1722,7 +1723,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             settings.scoring_config(Engine::Gemini, Some(DEMO_CHANNEL_ID)),
-            Err(jev::ScoreError::Settings)
+            Err(ScoreError::Settings)
         ));
     }
 
@@ -2182,7 +2183,7 @@ mod tests {
             };
             assert!(matches!(
                 settings.scoring_config(Engine::Gemini, None),
-                Err(jev::ScoreError::Settings)
+                Err(ScoreError::Settings)
             ));
             fixture.data = settings.data.into_inner().unwrap();
             // Switching providers and reloading must not revive a cached pass.

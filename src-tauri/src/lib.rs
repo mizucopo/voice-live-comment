@@ -3,7 +3,7 @@ mod apple_speech;
 mod chat_avatar;
 mod chrome;
 mod gemini_live;
-mod jev;
+mod scoring;
 mod settings;
 mod speech;
 mod update_commands;
@@ -355,7 +355,7 @@ pub fn run() {
             submit_comment,
             speak_comment,
             cancel_speech,
-            jev::score_chat_comment,
+            scoring::score_chat_comment,
             settings::load_settings,
             settings::save_recognition_settings,
             settings::save_recognition_threshold,

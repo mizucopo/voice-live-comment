@@ -1,6 +1,6 @@
 use crate::{
     gemini_live::{self, ProbeError},
-    jev::{self, Engine, ScoreError, ScoreRequest},
+    scoring::{self, Engine, ScoreError, ScoreRequest},
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -201,7 +201,7 @@ async fn check_grok(api_key: &str) -> TestResult {
         Ok(probe) => probe,
         Err(result) => return result,
     };
-    let Ok(client) = jev::client(TIMEOUT) else {
+    let Ok(client) = scoring::client(TIMEOUT) else {
         return TestResult::ConnectionFailed;
     };
     probe.run(&client).await.unwrap_or_else(|result| result)
@@ -331,7 +331,7 @@ mod tests {
                 url,
                 key: "fixture-key",
             };
-            let client = jev::client(TIMEOUT).unwrap();
+            let client = scoring::client(TIMEOUT).unwrap();
             assert_eq!(
                 tauri::async_runtime::block_on(probe.run(&client)).unwrap_or_else(|error| error),
                 expected
