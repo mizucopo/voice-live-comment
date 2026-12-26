@@ -4,29 +4,61 @@ YouTube Live のチャットを読みながら、音声認識でコメントを�
 
 ## インストール
 
-1. Google Chrome をインストールします。アプリはライブチャットの閲覧・投稿に専用 Chrome を使います。
-2. [GitHub Releases の最新版](https://github.com/mizucopo/voice-live-comment/releases/latest)の Assets から、OS に合う配布 ZIP をダウンロードします。Source code にはビルド済みアプリが含まれません。
-   - Windows は Intel・AMD 搭載機では末尾が `windows-x64.zip`、Arm 搭載機では `windows-arm64.zip` のファイルを選びます。ZIP を展開し、`voice-live-comment.exe` を開きます。Microsoft Edge WebView2 Runtime が必要です。
-   - Apple シリコンの Mac は `macos-arm64.zip` を選びます。展開した `Voice Live Comment.app` を「アプリケーション」へ移動して開きます。
-   - Linux x86_64 は `linux-x86_64.zip` で終わるファイルを選びます。ZIP を展開し、[Linux での起動](#linux-での起動)に従って AppImage に実行権限を付けます。
+### Homebrew（Apple Silicon Mac）
+
+[Homebrew](https://brew.sh/ja/) を用意し、ターミナルで次のコマンドを実行します。初回は 1 行目で Tap を追加します。
+
+```sh
+brew tap mizucopo/tap
+brew install --cask mizucopo/tap/voice-live-comment
+```
+
+Homebrew に信頼の確認を求められた場合は、[配布元の Cask](https://github.com/mizucopo/homebrew-tap/blob/main/Casks/voice-live-comment.rb) を確認し、表示された `brew trust` の案内に従ってください。
+
+Finder の「アプリケーション」フォルダーから `Voice Live Comment.app` を開き、[初回起動](#初回起動)の手順で Google Chrome とマイクを準備します。次回からは [Homebrew で更新](#homebrew-で更新する)できます。
+
+### GitHub Releases の配布 ZIP
+
+[GitHub Releases の最新版](https://github.com/mizucopo/voice-live-comment/releases/latest)の Assets から、OS と CPU に合う配布 ZIP をダウンロードします。Source code にはビルド済みアプリが含まれません。
+
+- Windows は Intel・AMD 搭載機では末尾が `windows-x64.zip`、Arm 搭載機では `windows-arm64.zip` のファイルを選びます。ZIP を展開し、`voice-live-comment.exe` を開きます。Microsoft Edge WebView2 Runtime が必要です。
+- Apple Silicon Mac は `macos-arm64.zip` を選びます。展開した `Voice Live Comment.app` を「アプリケーション」へ移動して開きます。
+- Linux x86_64 は `linux-x86_64.zip` で終わるファイルを選びます。ZIP を展開し、[Linux での起動](#linux-での起動)に従って AppImage に実行権限を付けます。
 
 ### 初回起動
 
-ミント色の吹き出しに音声波形が入ったアイコンが目印です。マイクの使用を許可し、メイン画面で使うマイクを選びます。
+ミント色の吹き出しに音声波形が入ったアイコンが目印です。Mac で開発元を確認できないと表示された場合は、[起動が保留されたときの手順](#mac-で起動が保留されたとき)を確認してください。
+
+ライブチャットの閲覧・投稿には [Google Chrome](https://www.google.com/chrome/) を別途インストールしてください。アプリが専用のプロファイルで Chrome を起動します。
+
+音声認識を使う場合はマイクの使用を許可し、メイン画面の「マイク」で入力デバイスを選びます。声を出して「マイク入力」のメーターが動くことを確認します。
 
 右上の歯車から設定を開きます。「採点API」などの横にある補足アイコン（ネイビーの丸に白い「！」）にポインターを合わせるか、Tab キーで移動すると補足説明が開きます。
 
 Gemini Transcribe Live 1 または Grok STT を使う場合は API キーが必要で、利用料金が発生する場合があります。macOS 26 以降の対応 Mac では、API キーなしで「Apple（ローカル）」を利用できます。
 
-コメントを投稿できる YouTube アカウントを用意し、[配信への接続と投稿](#配信への接続と投稿)に進みます。
+[配信への接続と投稿](#配信への接続と投稿)に進みます。公開ライブのチャットはログインせずに閲覧できます。コメントを送る場合は、投稿できる YouTube アカウントを用意してください。
+
+#### Mac で起動が保留されたとき
+
+Mac 版はアドホック署名で、Apple の公証を受けていません。macOS が開発元を確認できずに起動を保留したときは、[配布元](https://github.com/mizucopo/voice-live-comment/releases)を信頼でき、改ざんがないと確認できた場合のみ、[Apple の案内](https://support.apple.com/ja-jp/102445)に従ってください。
+
+「システム設定」→「プライバシーとセキュリティ」で Voice Live Comment の「このまま開く」を選びます。再度の警告でアプリ名を確かめて「開く」を選びます。Gatekeeper 全体の設定は変更しません。
 
 ### アップデート
 
-**旧方式からの初回更新は Windows・macOS・Linux ともに手動です。** 「リリースページを開く」や「更新して再起動」を使っていた版では、新しい配布 ZIP を検出できません。[最新版の Assets](https://github.com/mizucopo/voice-live-comment/releases/latest) からお使いの環境に合う ZIP をダウンロードし、新しいフォルダに展開します。作業を保存して旧版を終了し、[インストール手順](#インストール)に従って新版を起動して設定を確認してください。古い版から移る際の注意点は[移行ガイド](docs/migration.md)にまとめています。
+#### Homebrew で更新する
 
-Homebrew で導入した場合は、引き続き Homebrew で更新できます。アプリを終了し、`brew update`、`brew upgrade --cask voice-live-comment` の順に実行します。
+Homebrew でインストールした場合は、アプリを終了してからターミナルで次のコマンドを実行します。
+
+```sh
+brew update
+brew upgrade --cask mizucopo/tap/voice-live-comment
+```
 
 #### アプリから配布 ZIP を保存する
+
+**旧方式からの初回更新は Windows・macOS・Linux ともに手動です。** 「リリースページを開く」や「更新して再起動」を使っていた版では、新しい配布 ZIP を検出できません。[移行ガイド](docs/migration.md#デスクトップ版の初回更新)に従って最新版に切り替えてください。
 
 起動時に最新の安定版を確認します。新しい版があるときは、配信接続・音声認識・コメント送信などが終わってから更新画面を開きます。
 
@@ -37,10 +69,6 @@ Homebrew で導入した場合は、引き続き Homebrew で更新できます�
 - 「ダウンロード」を選び、保存先とファイル名を指定します。保存が完了したら、旧版を終了し、ZIP を展開して新版を起動してください。アプリの入れ替えと再起動は自動では行いません。
 
 保存のキャンセルやエラーについては[更新画面の操作](docs/tauri-updater.md)を参照してください。
-
-#### Mac で起動が保留されたとき
-
-macOS が開発元を確認できず、起動を保留した場合は、[配布元](https://github.com/mizucopo/voice-live-comment/releases)を信頼でき、改ざんがないと確認できた場合のみ、[Apple の案内](https://support.apple.com/ja-jp/102445)に従って「システム設定」→「プライバシーとセキュリティ」で Voice Live Comment の「このまま開く」を選びます。再度の警告でアプリ名を確かめて「開く」を選びます。Gatekeeper 全体の設定は変更しません。
 
 ### Linux での起動
 
