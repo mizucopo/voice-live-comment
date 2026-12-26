@@ -391,6 +391,16 @@ describe("設定モーダル", () => {
     expect(find("grok-key").getAttribute("aria-invalid")).toBe("true");
     expect(find("openai-key-status").textContent).toBe("未確認");
 
+    invoke.mockResolvedValueOnce({ result: "rate_limited", testId: 4 });
+    invoke.mockResolvedValueOnce(stored);
+    click("test-grok");
+    await vi.waitFor(() =>
+      expect(find("grok-key-status").textContent).toContain(
+        "API の利用制限に達しました。時間をおいて再試行してください。",
+      ),
+    );
+    expect(find("grok-key").getAttribute("aria-invalid")).toBe("true");
+
     enter("grok-key", "");
     expect(find("grok-key-status").textContent).toBe("");
     expect(find<HTMLButtonElement>("test-grok").disabled).toBe(true);
