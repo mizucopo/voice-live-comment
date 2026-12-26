@@ -7,11 +7,11 @@
 Windows で「リリースページを開く」、macOS・Linux で「更新して再起動」を使っていた版は、更新の確認に `latest.json` を使います。今後のリリースにはこのファイルが含まれないため、初回だけ手動で移行してください。署名鍵を切り替えるための移行版 5.3.1 を経由する必要はありません。
 
 1. Windows の旧インストーラー版や 4.1.0 より前の版をお使いの場合は、先に [Windows の注意点](#windows)を確認してください。
-2. [最新安定版の Assets](https://github.com/mizucopo/voice-live-comment/releases/latest) から [OS に合う ZIP](../README.md#インストール) をダウンロードし、新しいフォルダに展開します。
+2. [最新安定版の Assets](https://github.com/mizucopo/voice-live-comment/releases/latest) から [OS に合う ZIP](../README.md#github-releases-の配布-zip) をダウンロードし、新しいフォルダに展開します。
 3. 作業を保存して旧版を終了し、旧版と同じユーザーで新版を起動します。Windows は `voice-live-comment.exe`、macOS は `Voice Live Comment.app` を使います。Linux は [AppImage に実行権限を付けて起動](../README.md#linux-での起動)します。
 4. 設定の末尾でバージョンを確認し、API キーの疎通結果や専用 Chrome のログイン状態を確認します。必要に応じてショートカットのリンク先を変更します。
 
-macOS の Homebrew 版は、アプリを終了して `brew update`、`brew upgrade --cask voice-live-comment` の順で更新できます。
+macOS の Homebrew 版は引き続き [Homebrew で更新](../README.md#homebrew-で更新する)できます。
 
 次の安定版からは[アプリの更新画面](../README.md#アップデート)で ZIP を保存できます。公開済みの旧版は [GitHub Releases](https://github.com/mizucopo/voice-live-comment/releases) の各リリースページから取得できます。
 
