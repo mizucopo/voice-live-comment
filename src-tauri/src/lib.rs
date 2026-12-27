@@ -274,7 +274,7 @@ fn microphone_permission(
 fn configure_tls() {
     // The updater and HTTP plugin enable different providers. Gemini's WebSocket
     // relies on the process default, which rustls cannot infer with both enabled.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 pub fn run() {
@@ -394,10 +394,17 @@ mod tests {
     use super::Posting;
 
     #[test]
-    fn websocket_and_updater_can_build_tls_clients_together() {
+    fn websocket_updater_and_http_plugin_can_build_tls_clients_together() {
         super::configure_tls();
-        let _ = rustls::ClientConfig::builder();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let _ = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap();
         reqwest::Client::builder().https_only(true).build().unwrap();
+        tauri_plugin_http::reqwest::Client::builder()
+            .https_only(true)
+            .build()
+            .unwrap();
     }
 
     #[cfg(target_os = "linux")]
