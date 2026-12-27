@@ -1,6 +1,6 @@
 [package]
 name = "voice-live-comment"
-version = "8.0.2"
+version = "8.0.3"
 description = "Voice Live Comment"
 authors = ["\u307f\u305a"]
 edition = "2024"
@@ -24,7 +24,7 @@ base64 = "0.23"
 futures-util = { version = "0.3", features = ["sink"] }
 png = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 semver = "1"
 tauri = { version = "~2.13.0", features = [] }
 serde = { version = "1", features = ["derive"] }
