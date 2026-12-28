@@ -1,6 +1,10 @@
 use super::{Config, Credentials, Engine, RecognitionInput, ScoreInput, SettingsData};
 use super::{Snapshot, SystemVault, TestResult, Vault};
-use keyring::{Entry, Error, credential::CredentialApi};
+#[cfg(not(target_os = "linux"))]
+use keyring::credential::CredentialApi;
+use keyring::{Entry, Error};
+#[cfg(target_os = "linux")]
+use keyring_core::{self as keyring, api::CredentialApi};
 use std::{
     any::Any,
     collections::HashMap,
@@ -11,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(test, target_os = "linux"))]
+mod linux;
 #[cfg(all(test, windows))]
 mod windows;
 
@@ -174,6 +180,19 @@ impl CredentialApi for FakeCredential {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn get_credential(&self) -> keyring::Result<Option<Arc<keyring::Credential>>> {
+        self.access(|keychain| {
+            keychain.items.get(&self.id).ok_or(Error::NoEntry)?;
+            Ok(None)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn get_specifiers(&self) -> Option<ItemId> {
+        Some(self.id.clone())
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -183,10 +202,15 @@ fn entry_factory(
     keychain: &Arc<Mutex<FakeKeychain>>,
 ) -> impl Fn(&str, &str) -> keyring::Result<Entry> {
     |service: &str, account: &str| {
-        Ok(Entry::new_with_credential(Box::new(FakeCredential {
+        let credential = FakeCredential {
             keychain: Arc::clone(keychain),
             id: (service.to_owned(), account.to_owned()),
-        })))
+        };
+        #[cfg(target_os = "linux")]
+        let credential = Arc::new(credential);
+        #[cfg(not(target_os = "linux"))]
+        let credential = Box::new(credential);
+        Ok(Entry::new_with_credential(credential))
     }
 }
 
