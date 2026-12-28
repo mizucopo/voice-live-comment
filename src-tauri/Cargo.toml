@@ -33,7 +33,9 @@ sha2 = "0.11"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-http = "2"
-tauri-plugin-single-instance = "2.5.5"
+# Use the v2 async D-Bus port until a stable release includes zbus 6.
+# https://github.com/tauri-apps/plugins-workspace/pull/3759 (Apache-2.0 OR MIT)
+tauri-plugin-single-instance = { git = "https://github.com/tauri-apps/plugins-workspace", rev = "f88a7fdae2e6467803a5ac7fd5cc58f066b4eb58", version = "2.5.5" }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -58,4 +60,10 @@ keyring = { version = "3.6", features = ["windows-native"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3.6", features = ["crypto-rust", "sync-secret-service", "vendored"] }
+keyring-core = "1.1"
+# Require the RUSTSEC-2026-0724 fix and retain the zbus 5 unixexec transport.
+zbus = { version = "6.9", default-features = false, features = ["unixexec"] }
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+secret-service = { version = "6", features = ["crypto-rust"] }

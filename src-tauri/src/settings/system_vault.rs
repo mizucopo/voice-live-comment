@@ -1,5 +1,7 @@
 use super::{CREDENTIAL_ERROR, Credential, Credentials, Vault, Verification};
 use keyring::Entry;
+#[cfg(target_os = "linux")]
+use keyring_core as keyring;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const COMBINED: &str = "api-credentials";
@@ -44,7 +46,30 @@ struct Change {
     after: Option<Vec<u8>>,
 }
 
-impl SystemVault<'_> {
+#[cfg(target_os = "linux")]
+fn secret_service_entry(service: &str, account: &str) -> keyring::Result<Entry> {
+    use keyring::api::CredentialStoreApi;
+    use std::collections::HashMap;
+    use zbus_secret_service_keyring_store::Store;
+
+    // Match keyring 3 items exactly. Omitting the target would also select
+    // unrelated targets and older items without a target.
+    let modifiers = HashMap::from([("target", "default"), ("secret-content-type", "text/plain")]);
+    Store::new()?.build(service, account, Some(&modifiers))
+}
+
+impl<'a> SystemVault<'a> {
+    pub(super) fn new(service: &'a str) -> Self {
+        Self {
+            service,
+            #[cfg(target_os = "linux")]
+            open: &secret_service_entry,
+            #[cfg(not(target_os = "linux"))]
+            open: &Entry::new,
+            windows: cfg!(windows),
+        }
+    }
+
     fn entry(&self, account: &str) -> Result<Entry, String> {
         (self.open)(self.service, account).map_err(|_| CREDENTIAL_ERROR.to_owned())
     }

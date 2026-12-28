@@ -1010,11 +1010,7 @@ async fn with_data<T: Send + 'static>(
     let path = preferences_path(&app)?;
     worker(move || {
         let mut data = lock(&state.data)?;
-        let vault = SystemVault {
-            service: &app.config().identifier,
-            open: &keyring::Entry::new,
-            windows: cfg!(target_os = "windows"),
-        };
+        let vault = SystemVault::new(&app.config().identifier);
         if persists || legacy.is_some() {
             data.update_from_storage(&path, &vault, legacy, action)
         } else {
