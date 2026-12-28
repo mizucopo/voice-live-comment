@@ -1,6 +1,5 @@
 export const DEFAULT_RECOGNITION_VOLUME_THRESHOLD = 0.05;
 export const DISABLED_RECOGNITION_VOLUME_THRESHOLD = 0;
-export const MIN_RECOGNITION_VOLUME_THRESHOLD = 0;
 // With filtering off, speech tracking still needs a boundary for silence.
 export const UNGATED_SPEECH_THRESHOLD = 0.01;
 export const MAX_RECOGNITION_VOLUME_THRESHOLD = 0.2;
@@ -26,10 +25,6 @@ export function normalizeRecognitionVolumeThreshold(value: unknown): number {
   );
 
   return Math.round((clamped + Number.EPSILON) * 1000) / 1000;
-}
-
-export function isRecognitionVolumeGateDisabled(value: unknown): boolean {
-  return normalizeRecognitionVolumeThreshold(value) === DISABLED_RECOGNITION_VOLUME_THRESHOLD;
 }
 
 export function formatRecognitionVolumeThreshold(value: unknown): string {

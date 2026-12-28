@@ -20,7 +20,6 @@ export class Vad {
   readonly RECOGNITION_TARGET_DURATION_MS: number;
   private readonly recognitionVolumeGate: RecognitionVolumeGate;
   readonly SPEECH_END_GRACE_MS: number;
-  readonly FRAME_SIZE: number;
 
   constructor({
     recognitionVolumeThreshold = DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
@@ -36,7 +35,6 @@ export class Vad {
       recognitionTargetDurationMs,
     });
     this.SPEECH_END_GRACE_MS = 3000;
-    this.FRAME_SIZE = 480; // 30ms at 16kHz
   }
 
   async init(): Promise<void> {

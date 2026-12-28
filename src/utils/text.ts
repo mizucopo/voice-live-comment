@@ -1,16 +1,4 @@
 /**
- * テキストをトリムし、連続する空白を1つにまとめる
- * @param {string} text - 処理対象のテキスト
- * @returns {string} トリム済みのテキスト
- */
-export function trimText(text: unknown): string {
-  if (!text || typeof text !== "string") {
-    return "";
-  }
-  return text.trim().replace(/\s+/g, " ");
-}
-
-/**
  * 辞書テキストをパースして置換ルール配列に変換する
  * @param {string} text - 辞書テキスト（1行に1ルール、`→`区切り）
  * @returns {Array<{from: string, to: string}>} 置換ルール配列
