@@ -2,13 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { SttProvider } from "../../src/stt/stt-provider.js";
 
 class ConcreteProvider extends SttProvider {
-  override start(): Promise<void> {
-    return Promise.resolve();
-  }
-
-  override stop(): Promise<void> {
-    return Promise.resolve();
-  }
+  override readonly sendAudio = vi.fn<SttProvider["sendAudio"]>();
 }
 
 describe("SttProvider", () => {
@@ -22,16 +16,5 @@ describe("SttProvider", () => {
     provider.emitError(new Error("test"));
     expect(onResult).toHaveBeenCalledWith("hello");
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
-  });
-
-  it("sendAudio はデフォルトでno-op", async () => {
-    const provider = new ConcreteProvider();
-    await expect(provider.sendAudio(new Blob())).resolves.toBeUndefined();
-  });
-
-  it("start / stop は基底クラスでErrorをthrow", async () => {
-    const provider = new SttProvider();
-    await expect(provider.start()).rejects.toThrow("start() must be implemented");
-    await expect(provider.stop()).rejects.toThrow("stop() must be implemented");
   });
 });

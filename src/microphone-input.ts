@@ -34,10 +34,6 @@ export class MicrophoneInput {
   private resampler: AudioResampler | null = null;
   private filter = new RecognitionAudioFilter();
 
-  get mediaStream(): MediaStream | null {
-    return this.stream;
-  }
-
   async start(deviceId?: string, signal?: AbortSignal, onEnded?: () => void): Promise<void> {
     signal?.throwIfAborted();
     const mediaDevices = navigator.mediaDevices;
