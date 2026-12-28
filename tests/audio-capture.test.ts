@@ -428,27 +428,6 @@ describe("AudioCapture", () => {
     await capture.stop();
   });
 
-  it("16kHzへのリサンプリングが正しく動作する", () => {
-    const inputLength = 4800; // 100ms at 48kHz
-    const input = new Float32Array(inputLength);
-    for (let i = 0; i < inputLength; i++) input[i] = Math.sin(i);
-
-    const output = AudioCapture.resampleTo16k(input, 48000);
-    expect(output.length).toBe(1600); // 100ms at 16kHz
-  });
-
-  it("16kHz変換で高周波成分が音声帯域に混入しない", () => {
-    const input = Float32Array.from(
-      { length: 4800 },
-      (_, i) => 0.1 * Math.sin((2 * Math.PI * 12000 * i) / 48000),
-    );
-
-    const output = AudioCapture.resampleTo16k(input, 48000).subarray(160);
-    const rms = Math.sqrt(output.reduce((sum, sample) => sum + sample * sample, 0) / output.length);
-
-    expect(rms).toBeLessThan(0.001);
-  });
-
   it("onPcmData コールバックが登録できる", () => {
     const cb = vi.fn();
     capture.onPcmData(cb);

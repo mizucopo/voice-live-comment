@@ -1,4 +1,3 @@
-import { AudioResampler } from "./audio-resampler.js";
 import {
   finishBeforeAbort,
   MicrophoneInput,
@@ -310,10 +309,6 @@ export class AudioCapture {
     }
     this.ownedInput?.stop();
     return Promise.resolve();
-  }
-
-  static resampleTo16k(data: Float32Array, inputRate: number): Float32Array<ArrayBuffer> {
-    return new AudioResampler(inputRate).process(data);
   }
 
   static float32FramesToPcm16Blob(frames: readonly Float32Array[]): Blob {

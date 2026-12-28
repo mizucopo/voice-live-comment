@@ -45,6 +45,7 @@ describe("AudioResampler", () => {
     for (const frequency of [8200, 12000]) {
       const output = new AudioResampler(inputRate).process(tone(inputRate, frequency, 0.1));
 
+      expect(output).toHaveLength(1600); // 16kHzで100ms分
       expect(rms(output.subarray(160))).toBeLessThan(0.001);
     }
   });
