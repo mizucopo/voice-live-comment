@@ -13,16 +13,6 @@ export class GrokSttProvider extends SttProvider {
     private readonly onProgress?: ReportProgress,
   ) {
     super();
-    this.recordingFormat = "pcm16";
-  }
-
-  override start(): Promise<void> {
-    this.emitStart();
-    return Promise.resolve();
-  }
-
-  override stop(): Promise<void> {
-    return Promise.resolve();
   }
 
   override async sendAudio(audioBlob: Blob): Promise<void> {

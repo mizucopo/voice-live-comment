@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vite
 import { GrokSttProvider } from "../../src/stt/grok-stt-provider.js";
 
 describe("GrokSttProvider", () => {
+  const audioBlob = new Blob([new Int16Array([1, -1])], { type: "audio/l16;rate=16000" });
   let provider: GrokSttProvider;
   let mockFetch: Mock<typeof fetch>;
 
@@ -21,7 +22,6 @@ describe("GrokSttProvider", () => {
     const onResult = vi.fn();
     provider.onResult(onResult);
 
-    const audioBlob = new Blob(["fake-audio"], { type: "audio/l16;rate=16000" });
     await provider.sendAudio(audioBlob);
 
     expect(mockFetch).toHaveBeenCalledExactlyOnceWith(
@@ -33,7 +33,6 @@ describe("GrokSttProvider", () => {
     );
     const body = mockFetch.mock.calls[0]?.[1]?.body;
     if (!(body instanceof FormData)) throw new Error("multipartリクエストが送信されていません");
-    expect(provider.recordingFormat).toBe("pcm16");
     expect(body.get("language")).toBe("ja");
     expect(body.get("audio_format")).toBe("pcm");
     expect(body.get("sample_rate")).toBe("16000");
@@ -52,7 +51,7 @@ describe("GrokSttProvider", () => {
     const onError = vi.fn<(error: Error) => void>();
     provider.onError(onError);
 
-    await provider.sendAudio(new Blob(["fake-audio"], { type: "audio/webm" }));
+    await provider.sendAudio(audioBlob);
 
     expect(onError).toHaveBeenCalledWith(expect.any(Error));
     expect(mockFetch).not.toHaveBeenCalled();
@@ -69,7 +68,7 @@ describe("GrokSttProvider", () => {
     const onError = vi.fn<(error: Error) => void>();
     provider.onError(onError);
 
-    await provider.sendAudio(new Blob(["fake-audio"], { type: "audio/webm" }));
+    await provider.sendAudio(audioBlob);
 
     expect(onError).toHaveBeenCalledExactlyOnceWith(new Error("Grok STT API error 401"));
   });
@@ -79,15 +78,10 @@ describe("GrokSttProvider", () => {
     const onError = vi.fn<(error: Error) => void>();
     provider.onError(onError);
 
-    await provider.sendAudio(new Blob(["fake-audio"], { type: "audio/webm" }));
+    await provider.sendAudio(audioBlob);
 
     expect(onError).toHaveBeenCalledExactlyOnceWith(
       new Error("Grok STT API に接続できませんでした。"),
     );
-  });
-
-  it("start / stop はno-op（外部APIはsendAudioのみ使用）", async () => {
-    await expect(provider.start()).resolves.toBeUndefined();
-    await expect(provider.stop()).resolves.toBeUndefined();
   });
 });

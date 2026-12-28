@@ -1,11 +1,10 @@
-import { AudioCapture } from "./audio-capture.js";
+import { AudioCapture, type AudioCaptureOptions } from "./audio-capture.js";
 import { Vad } from "./vad.js";
 import {
   DEFAULT_RECOGNITION_TARGET_DURATION_MS,
   DEFAULT_RECOGNITION_VOLUME_THRESHOLD,
   calculateFrameDurationMs,
 } from "./recognition-volume-gate.js";
-import type { AudioCaptureOptions, RecordingFormat } from "./audio-capture.js";
 import type { SttProvider } from "./stt/stt-provider.js";
 import type { ReportProgress } from "./recognition-log.js";
 
@@ -31,9 +30,7 @@ export type VadPort = {
 };
 
 export type ExternalPipelineOptions = {
-  AudioCaptureClass?: new (
-    options: AudioCaptureOptions & { recordingFormat: RecordingFormat },
-  ) => AudioCapturePort;
+  AudioCaptureClass?: new (options: AudioCaptureOptions) => AudioCapturePort;
   VadClass?: new (options: { recognitionVolumeThreshold: number }) => VadPort;
   recognitionVolumeThreshold?: number;
   readVolumeThreshold?: () => number;
@@ -54,10 +51,7 @@ export async function createExternalPipeline(
     openInput,
   }: ExternalPipelineOptions = {},
 ): Promise<{ stop: () => Promise<void> }> {
-  const audioCapture = new AudioCaptureClass({
-    recordingFormat: provider.recordingFormat,
-    ...(openInput ? { openInput } : {}),
-  });
+  const audioCapture = new AudioCaptureClass(openInput ? { openInput } : {});
   const vad = new VadClass({ recognitionVolumeThreshold });
   const recognitionTargetDurationMs =
     vad.RECOGNITION_TARGET_DURATION_MS ?? DEFAULT_RECOGNITION_TARGET_DURATION_MS;

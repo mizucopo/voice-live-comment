@@ -6,7 +6,6 @@ import {
   type AudioCapturePort,
   type VadPort,
 } from "../src/external-pipeline.js";
-import { type RecordingFormat } from "../src/audio-capture.js";
 import { SttProvider } from "../src/stt/stt-provider.js";
 import { MockAudioContext } from "./setup.js";
 
@@ -21,13 +20,7 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 class FakeProvider extends SttProvider {
-  override recordingFormat: RecordingFormat;
-  override readonly sendAudio = vi.fn().mockResolvedValue(undefined);
-
-  constructor(recordingFormat: RecordingFormat = "webm") {
-    super();
-    this.recordingFormat = recordingFormat;
-  }
+  override readonly sendAudio = vi.fn<SttProvider["sendAudio"]>().mockResolvedValue(undefined);
 }
 
 describe("createExternalPipeline", () => {
@@ -39,7 +32,7 @@ describe("createExternalPipeline", () => {
     async ({ frequency, sendsAudio }) => {
       vi.useFakeTimers();
       const createProcessor = vi.spyOn(MockAudioContext.prototype, "createScriptProcessor");
-      const provider = new FakeProvider("pcm16");
+      const provider = new FakeProvider();
       const pipeline = await createExternalPipeline(provider);
 
       try {
@@ -61,6 +54,9 @@ describe("createExternalPipeline", () => {
         vi.advanceTimersByTime(3000);
 
         expect(provider.sendAudio).toHaveBeenCalledTimes(sendsAudio ? 1 : 0);
+        if (sendsAudio) {
+          expect(provider.sendAudio.mock.calls[0]?.[0].type).toBe("audio/l16;rate=16000");
+        }
       } finally {
         await pipeline.stop();
         createProcessor.mockRestore();
@@ -69,32 +65,9 @@ describe("createExternalPipeline", () => {
     },
   );
 
-  it("providerの録音形式をAudioCaptureに渡す", async () => {
-    const provider = new FakeProvider("pcm16");
-    let audioCaptureOptions: { recordingFormat: RecordingFormat } | undefined;
+  it("認識音量しきい値をVADに渡す", async () => {
+    const provider = new FakeProvider();
     let vadOptions: { recognitionVolumeThreshold: number } | undefined;
-
-    class FakeAudioCapture implements AudioCapturePort {
-      constructor(options: { recordingFormat: RecordingFormat }) {
-        audioCaptureOptions = options;
-      }
-
-      onPcmData(_callback: (frame: Float32Array<ArrayBuffer>) => void): void {}
-
-      startRecording(): void {}
-
-      stopRecording(): Blob {
-        return new Blob([], { type: "audio/l16;rate=16000" });
-      }
-
-      start(): Promise<void> {
-        return Promise.resolve();
-      }
-
-      stop(): Promise<void> {
-        return Promise.resolve();
-      }
-    }
 
     class FakeVad implements VadPort {
       constructor(options: { recognitionVolumeThreshold: number }) {
@@ -114,13 +87,12 @@ describe("createExternalPipeline", () => {
       destroy(): void {}
     }
 
-    await createExternalPipeline(provider, {
-      AudioCaptureClass: FakeAudioCapture,
+    const pipeline = await createExternalPipeline(provider, {
       VadClass: FakeVad,
       recognitionVolumeThreshold: 0.12,
     });
+    await pipeline.stop();
 
-    expect(audioCaptureOptions).toEqual({ recordingFormat: "pcm16" });
     expect(vadOptions).toEqual({ recognitionVolumeThreshold: 0.12 });
   });
 
@@ -141,7 +113,7 @@ describe("createExternalPipeline", () => {
       startRecording(): void {}
 
       stopRecording(): Blob {
-        return new Blob([], { type: "audio/webm;codecs=opus" });
+        return new Blob([], { type: "audio/l16;rate=16000" });
       }
 
       start(): Promise<void> {
@@ -202,7 +174,7 @@ describe("createExternalPipeline", () => {
       onPcmData(_callback: (frame: Float32Array<ArrayBuffer>) => void): void {}
 
       stopRecording(): Blob {
-        return new Blob([], { type: "audio/webm;codecs=opus" });
+        return new Blob([], { type: "audio/l16;rate=16000" });
       }
 
       start(): Promise<void> {
@@ -259,7 +231,7 @@ describe("createExternalPipeline", () => {
       startRecording(): void {}
 
       stopRecording(): Blob {
-        return new Blob(["audio"], { type: "audio/webm;codecs=opus" });
+        return new Blob([new Int16Array([1])], { type: "audio/l16;rate=16000" });
       }
 
       start(): Promise<void> {

@@ -1,51 +1,5 @@
 import { beforeEach, vi } from "vitest";
 
-// MediaRecorder モック
-export class MockMediaRecorder {
-  stream: MediaStream;
-  options: MediaRecorderOptions | undefined;
-  state: RecordingState;
-  ondataavailable: ((event: { data: Blob; timecode?: number }) => void) | null;
-  onstop: (() => void) | null;
-  requestData: ReturnType<typeof vi.fn>;
-  timeslice: number | undefined;
-
-  constructor(stream: MediaStream, options?: MediaRecorderOptions) {
-    this.stream = stream;
-    this.options = options;
-    this.state = "inactive";
-    this.ondataavailable = null;
-    this.onstop = null;
-    this.requestData = vi.fn();
-  }
-  start(timeslice?: number): void {
-    this.state = "recording";
-    this.timeslice = timeslice;
-  }
-  stop(): void {
-    this.state = "inactive";
-  }
-  simulateChunk(data: BlobPart, options: { timecode?: number } = {}): void {
-    if (this.ondataavailable) {
-      this.ondataavailable({
-        data: new Blob([data], { type: "audio/webm;codecs=opus" }),
-        ...(options.timecode === undefined ? {} : { timecode: options.timecode }),
-      });
-    }
-  }
-}
-
-Object.defineProperty(globalThis, "MockMediaRecorder", {
-  configurable: true,
-  value: MockMediaRecorder,
-  writable: true,
-});
-Object.defineProperty(globalThis, "MediaRecorder", {
-  configurable: true,
-  value: MockMediaRecorder,
-  writable: true,
-});
-
 // AudioContext モック
 export class MockAudioContext {
   sampleRate: number;
