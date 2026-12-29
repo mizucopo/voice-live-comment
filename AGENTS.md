@@ -4,16 +4,24 @@ Read [project instructions](.codex/project.md) for local requirements. They take
 
 ## Task guides
 
-Consult the guides relevant to the task.
+Select the guide for the operation. For Codex, use `mzz-finish-pr` for implementation and `mzz-apply-copier-pr` for routine template updates. For commit, PR creation or local Copier work alone, use the corresponding `mz-` skill and stop there. Follow the commit guidelines before staging or committing and use the fetched PR base for publication policy. Tauri checks apply to both `src/` and `src-tauri/`, including Rust-only changes. Consult the development guide for those checks and the app lockfile, and the domain guide before changing terminology or architecture.
 
-- For Codex, select the [repository skill](docs/agents/skills.md) matching the requested scope. Use `mzz-finish-pr` for implementation and `mzz-apply-copier-pr` for routine template updates. For commit, PR creation or local Copier work alone, use the corresponding `mz-` skill and stop there.
-- Before staging or committing, follow the [commit guidelines](docs/agents/commits.md).
-- Use [CONTRIBUTING.md](CONTRIBUTING.md) from the fetched PR base for publication policy.
-- [Tauri checks](.codex/languages/typescript.md) apply to both `src/` and `src-tauri/`, even for Rust-only app changes.
-- [Rust setup](.codex/languages/rust.md) covers the app lockfile in `src-tauri/`.
-- Before changing terminology or architecture, read [the domain guide](docs/agents/domain.md).
-- For GitHub Issues, follow [issue management](docs/agents/issue-tracker.md) and check [Issue and PR label purposes](docs/agents/triage-labels.md). Preserve legacy holds during migration.
-- Check labels before selecting or starting work. `blocked` overrides `ready-for-agent` and any other readiness label. Skip blocked issues in both manual and automated work. Only verify the conditions for unblocking and follow the documented steps to remove the label.
+- [Project instructions](.codex/project.md)
+  - [Domain guide](docs/agents/domain.md)
+    - [Product terminology](CONTEXT.md)
+- [Repository skills](docs/agents/skills.md)
+- [Issue management](docs/agents/issue-tracker.md)
+  - [Issue and PR labels](docs/agents/triage-labels.md)
+- [README and documentation](docs/agents/readme.md)
+- [Commit guidelines](docs/agents/commits.md)
+- [PR and release classification policy](CONTRIBUTING.md)
+  - [Create a PR from existing commits](docs/agents/create-pr.md)
+  - [PR description template](.github/pull_request_template.md)
+  - [Required CI and Codex review](docs/agents/codex-review.md)
+
+## Issue selection
+
+- Check labels before selecting or starting work. `blocked` overrides `ready-for-agent` and any other readiness label. Skip blocked issues in both manual and automated work. Only verify the conditions for unblocking and follow the documented steps to remove the label. Preserve legacy holds during migration.
 - Never start automatically on issue creation or `ready-for-agent` alone. Require a single owner-authorized `implementation:cloud` or `implementation:local` label. Recheck eligibility and independence before implementation, before every external write and at PR completion.
 - Run independent Issues in parallel even in the same repository when work and verification are isolated. Serialize conflicting, dependent or uncertain work. When `main` advances, repeat all checks and external review for each automated Issue PR.
 
