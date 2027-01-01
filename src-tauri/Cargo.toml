@@ -61,8 +61,8 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring-core = "1.1"
-# Require the RUSTSEC-2026-0740 fix and retain the unixexec transport.
-zbus = { version = "6.10", default-features = false, features = ["unixexec"] }
+# Require the RUSTSEC-2026-0752 fix and retain the unixexec transport.
+zbus = { version = "6.12", default-features = false, features = ["unixexec"] }
 zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

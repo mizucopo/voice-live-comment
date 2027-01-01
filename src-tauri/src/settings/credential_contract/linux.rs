@@ -1,5 +1,6 @@
 //! Run only on a private session bus with a disposable, unlocked Secret Service.
-use super::{Credentials, SystemVault, Vault};
+use super::{Credentials, Provider, SettingsData, SystemVault, Vault};
+use crate::settings::CREDENTIAL_ERROR;
 use secret_service::{EncryptionType, blocking::SecretService};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -38,10 +39,31 @@ fn round_trip() -> Result<(), String> {
     let empty = Credentials::default();
     assert!(vault.read()? == empty);
 
+    // Settings must not treat an unreadable item as an empty store and overwrite it.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("preferences.json");
+    let mut data = SettingsData::default();
+    let invalid = seed(current.clone(), b"invalid-json");
+    data.initialize(&path, &vault, None)?;
+    assert!(data.snapshot()?.credential_error);
+    let save = |data: &mut SettingsData, value: Option<&str>| {
+        data.update_from_storage(&path, &vault, None, |data, path, vault| {
+            Provider::Gemini.save(data, path, vault, value)
+        })
+    };
+    let result = save(&mut data, Some("replacement"));
+    assert!(matches!(result, Err(error) if error == CREDENTIAL_ERROR));
+    assert!(invalid.get_secret().unwrap() == b"invalid-json");
+    invalid.delete().unwrap();
+
     // Seed the keyring 3 schema directly, independently of the new store.
     let mut previous = current.clone();
     previous.insert("application", "rust-keyring");
     let original = seed(previous, br#"{"gemini":{"key":"first"}}"#);
+    data.initialize(&path, &vault, None)?;
+    let recovered = data.snapshot()?;
+    assert!(!recovered.credential_error);
+    assert!(recovered.recognition.gemini_key == "first");
     let before = vault.read()?;
     assert!(before.gemini.key == "first");
     let mut updated = before.clone();
@@ -56,12 +78,12 @@ fn round_trip() -> Result<(), String> {
     assert!(collection.search_items(current.clone()).unwrap().is_empty());
     assert!(vault.read()? == empty);
 
-    vault.write(&empty, &updated)?;
+    save(&mut data, Some(&updated.gemini.key))?;
     let created = collection.search_items(current).unwrap();
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].get_secret_content_type().unwrap(), "text/plain");
     assert!(vault.read()? == updated);
-    vault.write(&updated, &empty)?;
+    save(&mut data, None)?;
     assert!(vault.read()? == empty);
     assert!(targetless.get_secret().unwrap() == b"targetless");
     assert!(unrelated.get_secret().unwrap() == b"other");
